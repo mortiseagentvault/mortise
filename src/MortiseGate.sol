@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.28;
+
+import {
+    IExecutor,
+    MODULE_TYPE_VALIDATOR,
+    MODULE_TYPE_EXECUTOR,
+    MODULE_TYPE_HOOK
+} from "erc7579/interfaces/IERC7579Module.sol";
+import {IERC7579Account, Execution} from "erc7579/interfaces/IERC7579Account.sol";
+import {ModeLib} from "erc7579/lib/ModeLib.sol";
+import {ExecutionLib} from "erc7579/lib/ExecutionLib.sol";
+import {ReentrancyGuardTransient} from "solady/utils/ReentrancyGuardTransient.sol";
+import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
+import {SafeCastLib} from "solady/utils/SafeCastLib.sol";
+import {
+    Action,
+    CallRule,
+    Plan,
+    IMortiseAdapter,
+    IMortiseModule,
+    ANY_TOKEN,
+    ANY_FAMILY_VAULT
+} from "./interfaces/IMortise.sol";
+import {SAFE7579} from "./interfaces/ISafe.sol";
+
+interface IERC20Allowance {
+    function allowance(address owner, address spender) external view returns (uint256);
+}
+
+interface IPermit2Allowance {
+    // Same ABI as Permit2's (uint160 amount, uint48 expiration, uint48 nonce) return values.
+    struct PackedAllowance {
+        uint160 amount;
+        uint48 expiration;
+        uint48 nonce;
+    }
+
+    function allowance(address owner, address token, address spender) external view returns (PackedAllowance memory);
+}
+
+/// @title MortiseGate
+/// @notice The only executor of a Mortise vault. Agents and catalog modules propose actions; the Gate
+/// checks each one against the vault's own settings and runs it through an allowed adapter.
+/// @dev Settings change only when the vault itself calls, i.e. when the root key signs.
+contract MortiseGate is IExecutor, ReentrancyGuardTransient {
+    address public constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
+    address public constant ENTRY_POINT = 0x0000000071727De22E5E9d8BAf0edAc6f37da032;
+    address private constant ETH = address(0);
+    bytes4 private constant ERC20_APPROVE = 0x095ea7b3; // approve(address,uint256)
+    bytes4 private constant PERMIT2_APPROVE = 0x87517c45; // approve(address,address,uint160,uint48)
+
+    struct Cap {
+        uint128 limit;
+        uint128 used;
+        uint64 period;
+        uint64 windowStart;
+    }
+
+    mapping(address vault => bool) public installed;
+    mapping(address vault => uint256) public epoch;
+    mapping(address vault => address) public parentVault;
+    mapping(address vault => address) public proposedParent;
+    mapping(address vault => uint256) public childCount;
+
+    // Settings are keyed by keccak256(vault, epoch) so a reinstall starts from empty settings.
+    mapping(bytes32 key => mapping(address agent => bool)) private _isAgent;
+    mapping(bytes32 key => mapping(address module => bool)) private _isModule;
+    mapping(bytes32 key => mapping(address module => bytes)) private _moduleState;
+    mapping(bytes32 key => mapping(address actor => mapping(address adapter => bool))) private _canUse;
+    mapping(bytes32 key => mapping(address adapter => mapping(bytes32 market => bool))) private _isMarket;
+    mapping(bytes32 key => mapping(address actor => mapping(address token => Cap))) private _caps;
+    mapping(bytes32 key => mapping(address tokenIn => mapping(address tokenOut => uint256))) private _minRate;
+
+    event AgentSet(address indexed vault, address indexed agent, bool enabled);
+    event ModuleSet(address indexed vault, address indexed module, bool enabled);
+    event AdapterAccessSet(address indexed vault, address indexed actor, address indexed adapter, bool allowed);
+    event MarketSet(address indexed vault, address indexed adapter, bytes32 indexed market, bool allowed);
+    event CapSet(address indexed vault, address indexed actor, address indexed token, uint128 limit, uint64 period);
+    event MinRateSet(address indexed vault, address indexed tokenIn, address indexed tokenOut, uint256 rate);
+    event ProposedParentSet(address indexed child, address indexed proposedParent);
+    event FamilyLinked(address indexed child, address indexed parentVault, uint256 childCount);
+    event FamilyUnlinked(address indexed child, address indexed parentVault, uint256 childCount);
+    event ActionExecuted(address indexed vault, address indexed actor, address indexed adapter, bytes32 market);
+
+    error NotInstalled(address vault);
+    error NotAgent(address agent);
+    error NotModule(address module);
+    error AdapterNotAllowed(address adapter);
+    error MarketNotAllowed(address adapter, bytes32 market);
+    error EmptyPlan();
+    error ForbiddenTarget(address target);
+    error UndeclaredEth();
+    error UndeclaredToken(address token);
+    error BalanceUnreadable(address token);
+    error CapExceeded(address token, uint256 used, uint256 limit);
+    error InvalidPeriod();
+    error SwapNotSettled();
+    error NoMinRate(address tokenIn, address tokenOut);
+    error BelowMinRate(uint256 spent, uint256 received);
+    error AllowanceLeft(address token, address spender);
+    error NotProposedParent(address child);
+    error NotLinked(address child);
+    error DuplicateToken(address token);
+    error CallNotAllowed(address target, bytes4 selector);
+    error MalformedCall(address target);
+
+    /*//////////////////////////////////////////////////////////////
+                               MODULE
+    //////////////////////////////////////////////////////////////*/
+
+    function onInstall(bytes calldata) external {
+        if (installed[msg.sender]) revert AlreadyInitialized(msg.sender);
+        installed[msg.sender] = true;
+        epoch[msg.sender] += 1;
+    }
+
+    function onUninstall(bytes calldata) external {
+        installed[msg.sender] = false;
+        address parent = parentVault[msg.sender];
+        if (parent != address(0)) {
+            delete parentVault[msg.sender];
+            childCount[parent] -= 1;
+            emit FamilyUnlinked(msg.sender, parent, childCount[parent]);
+        }
+        if (proposedParent[msg.sender] != address(0)) {
+            delete proposedParent[msg.sender];
+            emit ProposedParentSet(msg.sender, address(0));
+        }
+    }
+
+    function isModuleType(uint256 moduleTypeId) external pure returns (bool) {
+        return moduleTypeId == MODULE_TYPE_EXECUTOR;
+    }
+
+    function isInitialized(address vault) external view returns (bool) {
+        return installed[vault];
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                              EXECUTION
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice Runs actions proposed by an agent of the vault. The agent pays its own gas.
+    /// @return results The return data of every call, per action.
+    function execute(address vault, Action[] calldata actions)
+        external
+        nonReentrant
+        returns (bytes[][] memory results)
+    {
+        bytes32 key = _activeKey(vault);
+        if (!_isAgent[key][msg.sender]) revert NotAgent(msg.sender);
+        results = new bytes[][](actions.length);
+        for (uint256 i; i < actions.length; ++i) {
+            results[i] = _runAction(vault, key, msg.sender, actions[i].adapter, actions[i].data);
+        }
+    }
+
+    /// @notice Runs whatever an enabled catalog module proposes now. Anyone may trigger it.
+    /// @return results The return data of every call, per action.
+    function trigger(address vault, address module) external nonReentrant returns (bytes[][] memory results) {
+        bytes32 key = _activeKey(vault);
+        if (!_isModule[key][module]) revert NotModule(module);
+        (Action[] memory actions, bytes memory nextState) =
+            IMortiseModule(module).propose(vault, _moduleState[key][module]);
+        _moduleState[key][module] = nextState;
+        results = new bytes[][](actions.length);
+        for (uint256 i; i < actions.length; ++i) {
+            results[i] = _runAction(vault, key, module, actions[i].adapter, actions[i].data);
+        }
+    }
+
+    function _runAction(address vault, bytes32 key, address actor, address adapter, bytes memory data)
+        private
+        returns (bytes[] memory results)
+    {
+        if (!_canUse[key][actor][adapter]) revert AdapterNotAllowed(adapter);
+        Plan memory p = IMortiseAdapter(adapter).plan(vault, data);
+        if (!_isMarket[key][adapter][p.market]) revert MarketNotAllowed(adapter, p.market);
+        if (p.calls.length == 0) revert EmptyPlan();
+
+        _requireUnique(p.tokens);
+        _checkCalls(vault, adapter, p);
+
+        uint256[] memory before = _balances(vault, p.tokens);
+        // Logged before the calls; nonReentrant and the target check keep the log order intact.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit ActionExecuted(vault, actor, adapter, p.market);
+        results =
+            IERC7579Account(vault).executeFromExecutor(ModeLib.encodeSimpleBatch(), ExecutionLib.encodeBatch(p.calls));
+        uint256[] memory afterward = _balances(vault, p.tokens);
+
+        for (uint256 i; i < p.tokens.length; ++i) {
+            if (afterward[i] < before[i]) _charge(key, actor, p.tokens[i], before[i] - afterward[i]);
+        }
+        if (p.isSwap) _checkSwap(key, p, before, afterward);
+        _checkApprovals(vault, p.calls);
+    }
+
+    /// @dev Every call must match one of the adapter's rules, carry ETH only when ETH is declared, and never
+    /// target the vault, the Gate, Safe7579, the EntryPoint or a validator, executor or hook of the vault.
+    function _checkCalls(address vault, address adapter, Plan memory p) private view {
+        CallRule[] memory rules = IMortiseAdapter(adapter).rules();
+        bool ethDeclared = _contains(p.tokens, ETH);
+        for (uint256 i; i < p.calls.length; ++i) {
+            Execution memory c = p.calls[i];
+            if (_isForbidden(vault, c.target)) revert ForbiddenTarget(c.target);
+            if (c.value != 0 && !ethDeclared) revert UndeclaredEth();
+            bytes4 sel = _selector(c);
+            if (!_matches(vault, rules, p.tokens, c.target, sel)) revert CallNotAllowed(c.target, sel);
+        }
+    }
+
+    function _isForbidden(address vault, address target) private view returns (bool) {
+        if (
+            target == vault || target == address(this) || target == address(0) || target == SAFE7579
+                || target == ENTRY_POINT
+        ) return true;
+        IERC7579Account account = IERC7579Account(vault);
+        return account.isModuleInstalled(MODULE_TYPE_VALIDATOR, target, "")
+            || account.isModuleInstalled(MODULE_TYPE_EXECUTOR, target, "")
+            || account.isModuleInstalled(MODULE_TYPE_HOOK, target, "");
+    }
+
+    function _matches(address vault, CallRule[] memory rules, address[] memory tokens, address target, bytes4 sel)
+        private
+        view
+        returns (bool)
+    {
+        for (uint256 i; i < rules.length; ++i) {
+            CallRule memory r = rules[i];
+            if (r.selector != sel) continue;
+            if (r.target == ANY_TOKEN) {
+                if (_contains(tokens, target)) return true;
+            } else if (r.target == ANY_FAMILY_VAULT) {
+                if (_isFamily(vault, target)) return true;
+            } else if (r.target == target) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function _checkSwap(bytes32 key, Plan memory p, uint256[] memory before, uint256[] memory afterward) private view {
+        uint256 i = _indexOf(p.tokens, p.swapIn);
+        uint256 o = _indexOf(p.tokens, p.swapOut);
+        if (i == o || afterward[i] >= before[i] || afterward[o] <= before[o]) revert SwapNotSettled();
+        uint256 spent = before[i] - afterward[i];
+        uint256 received = afterward[o] - before[o];
+        uint256 rate = _minRate[key][p.swapIn][p.swapOut];
+        if (rate == 0) revert NoMinRate(p.swapIn, p.swapOut);
+        // rate is the minimum amount of swapOut per 1e18 raw units of swapIn.
+        if (received * 1e18 < spent * rate) revert BelowMinRate(spent, received);
+    }
+
+    /// @dev Every ERC-20 approve and every Permit2 approve in the plan must be fully spent by its end.
+    function _checkApprovals(address vault, Execution[] memory calls) private view {
+        for (uint256 i; i < calls.length; ++i) {
+            Execution memory c = calls[i];
+            bytes4 sel = _selector(c);
+            if (sel == ERC20_APPROVE) {
+                address spender = _addressArg(c, 0);
+                if (IERC20Allowance(c.target).allowance(vault, spender) != 0) revert AllowanceLeft(c.target, spender);
+            } else if (c.target == PERMIT2 && sel == PERMIT2_APPROVE) {
+                address token = _addressArg(c, 0);
+                address spender = _addressArg(c, 1);
+                if (IPermit2Allowance(PERMIT2).allowance(vault, token, spender).amount != 0) {
+                    revert AllowanceLeft(token, spender);
+                }
+            }
+        }
+    }
+
+    function _charge(bytes32 key, address actor, address token, uint256 amount) private {
+        Cap storage c = _caps[key][actor][token];
+        // Caps are time windows by design; a few seconds of sequencer drift do not matter here.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp >= uint256(c.windowStart) + c.period) {
+            c.windowStart = SafeCastLib.toUint64(block.timestamp);
+            c.used = 0;
+        }
+        uint256 used = uint256(c.used) + amount;
+        if (used > c.limit) revert CapExceeded(token, used, c.limit);
+        c.used = SafeCastLib.toUint128(used);
+    }
+
+    function _balances(address vault, address[] memory tokens) private view returns (uint256[] memory b) {
+        b = new uint256[](tokens.length);
+        for (uint256 i; i < tokens.length; ++i) {
+            if (tokens[i] == ETH) {
+                b[i] = vault.balance;
+            } else {
+                (bool ok, uint256 amount) = SafeTransferLib.checkBalanceOf(tokens[i], vault);
+                if (!ok) revert BalanceUnreadable(tokens[i]);
+                b[i] = amount;
+            }
+        }
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                    SETTINGS (CALLED BY THE VAULT ITSELF)
+    //////////////////////////////////////////////////////////////*/
+
+    function setAgent(address agent, bool enabled) external {
+        _isAgent[_activeKey(msg.sender)][agent] = enabled;
+        emit AgentSet(msg.sender, agent, enabled);
+    }
+
+    function setModule(address module, bool enabled, bytes calldata initState) external {
+        bytes32 key = _activeKey(msg.sender);
+        _isModule[key][module] = enabled;
+        _moduleState[key][module] = enabled ? initState : bytes("");
+        emit ModuleSet(msg.sender, module, enabled);
+    }
+
+    function setAdapterAccess(address actor, address adapter, bool allowed) external {
+        _canUse[_activeKey(msg.sender)][actor][adapter] = allowed;
+        emit AdapterAccessSet(msg.sender, actor, adapter, allowed);
+    }
+
+    function setMarket(address adapter, bytes32 market, bool allowed) external {
+        _isMarket[_activeKey(msg.sender)][adapter][market] = allowed;
+        emit MarketSet(msg.sender, adapter, market, allowed);
+    }
+
+    function setCap(address actor, address token, uint128 limit, uint64 period) external {
+        if (period == 0) revert InvalidPeriod();
+        Cap storage c = _caps[_activeKey(msg.sender)][actor][token];
+        // A new period starts a fresh window at the next spend.
+        if (c.period != period) {
+            c.period = period;
+            c.windowStart = 0;
+            c.used = 0;
+        }
+        c.limit = limit;
+        emit CapSet(msg.sender, actor, token, limit, period);
+    }
+
+    function setMinRate(address tokenIn, address tokenOut, uint256 rate) external {
+        _minRate[_activeKey(msg.sender)][tokenIn][tokenOut] = rate;
+        emit MinRateSet(msg.sender, tokenIn, tokenOut, rate);
+    }
+
+    /// @notice A sub-vault names its parent; the link exists once the parent accepts.
+    function proposeParent(address parent) external {
+        _activeKey(msg.sender);
+        proposedParent[msg.sender] = parent;
+        emit ProposedParentSet(msg.sender, parent);
+    }
+
+    function acceptChild(address child) external {
+        _activeKey(msg.sender);
+        // One level only: the parent has no parent, the child has no parent and no children, and a vault
+        // is never its own parent.
+        if (
+            child == msg.sender || proposedParent[child] != msg.sender || parentVault[msg.sender] != address(0)
+                || parentVault[child] != address(0) || childCount[child] != 0
+        ) revert NotProposedParent(child);
+        delete proposedParent[child];
+        parentVault[child] = msg.sender;
+        childCount[msg.sender] += 1;
+        emit ProposedParentSet(child, address(0));
+        emit FamilyLinked(child, msg.sender, childCount[msg.sender]);
+    }
+
+    /// @notice Either side can end the link.
+    function unlink(address child) external {
+        address parent = parentVault[child];
+        if (parent == address(0) || (msg.sender != child && msg.sender != parent)) revert NotLinked(child);
+        delete parentVault[child];
+        childCount[parent] -= 1;
+        emit FamilyUnlinked(child, parent, childCount[parent]);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                                VIEWS
+    //////////////////////////////////////////////////////////////*/
+
+    function isFamily(address a, address b) external view returns (bool) {
+        return a == b || _isFamily(a, b);
+    }
+
+    function isAgent(address vault, address agent) external view returns (bool) {
+        return installed[vault] && _isAgent[_key(vault)][agent];
+    }
+
+    function isModule(address vault, address module) external view returns (bool) {
+        return installed[vault] && _isModule[_key(vault)][module];
+    }
+
+    function moduleState(address vault, address module) external view returns (bytes memory) {
+        return _moduleState[_key(vault)][module];
+    }
+
+    function canUse(address vault, address actor, address adapter) external view returns (bool) {
+        return installed[vault] && _canUse[_key(vault)][actor][adapter];
+    }
+
+    function isMarket(address vault, address adapter, bytes32 market) external view returns (bool) {
+        return installed[vault] && _isMarket[_key(vault)][adapter][market];
+    }
+
+    function cap(address vault, address actor, address token) external view returns (Cap memory) {
+        return _caps[_key(vault)][actor][token];
+    }
+
+    function minRate(address vault, address tokenIn, address tokenOut) external view returns (uint256) {
+        return _minRate[_key(vault)][tokenIn][tokenOut];
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                               HELPERS
+    //////////////////////////////////////////////////////////////*/
+
+    function _activeKey(address vault) private view returns (bytes32) {
+        if (!installed[vault]) revert NotInstalled(vault);
+        return _key(vault);
+    }
+
+    function _key(address vault) private view returns (bytes32) {
+        return keccak256(abi.encode(vault, epoch[vault]));
+    }
+
+    /// @dev True when a and b are different vaults of the same family.
+    function _isFamily(address a, address b) private view returns (bool) {
+        if (a == b) return false;
+        address pa = parentVault[a];
+        address pb = parentVault[b];
+        return pa == b || pb == a || (pa != address(0) && pa == pb);
+    }
+
+    /// @dev The first four bytes of the call data, or bytes4(0) for empty call data.
+    function _selector(Execution memory c) private pure returns (bytes4 sel) {
+        bytes memory data = c.callData;
+        if (data.length == 0) return bytes4(0);
+        if (data.length < 4) revert MalformedCall(c.target);
+        assembly ("memory-safe") {
+            sel := and(mload(add(data, 32)), shl(224, 0xffffffff))
+        }
+    }
+
+    /// @dev The address in argument slot `index` of the call data.
+    function _addressArg(Execution memory c, uint256 index) private pure returns (address arg) {
+        bytes memory data = c.callData;
+        if (data.length < 36 + 32 * index) revert MalformedCall(c.target);
+        assembly ("memory-safe") {
+            arg := and(mload(add(add(data, 36), mul(index, 32))), 0xffffffffffffffffffffffffffffffffffffffff)
+        }
+    }
+
+    function _contains(address[] memory list, address item) private pure returns (bool) {
+        for (uint256 i; i < list.length; ++i) {
+            if (list[i] == item) return true;
+        }
+        return false;
+    }
+
+    function _requireUnique(address[] memory list) private pure {
+        for (uint256 i; i < list.length; ++i) {
+            for (uint256 j = i + 1; j < list.length; ++j) {
+                if (list[i] == list[j]) revert DuplicateToken(list[i]);
+            }
+        }
+    }
+
+    function _indexOf(address[] memory list, address item) private pure returns (uint256) {
+        for (uint256 i; i < list.length; ++i) {
+            if (list[i] == item) return i;
+        }
+        revert UndeclaredToken(item);
+    }
+
+    /// @dev Robinhood Chain supports TSTORE (checked 29 Nov 2026), so the guard uses transient storage.
+    function _useTransientReentrancyGuardOnlyOnMainnet() internal pure override returns (bool) {
+        return false;
+    }
+}

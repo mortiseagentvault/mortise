@@ -1,0 +1,32 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+auto_detect_remappings = false
+solc_version = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+bytecode_hash = "none"
+cbor_metadata = false
+# Any compiler warning or lint note fails the build.
+deny = "notes"
+# Fork tests deploy the official Safe7579 v2.0.0 artifact from the pinned release.
+fs_permissions = [{ access = "read", path = "./lib/safe7579/artifacts" }]
+
+[lint]
+# Every Mortise entry point is an all-or-nothing batch: one failing call or check must revert the
+# whole batch. These two detectors target partial-processing loops such as push payments.
+exclude_lints = ["calls-loop", "require-revert-in-loop"]
+
+[profile.halmos]
+# Halmos needs plain artifacts: dynamic test linking turns `new` in tests into vm.deployCode, which Halmos
+# does not support. A separate output keeps the forge test artifacts as they are.
+dynamic_test_linking = false
+out = "out-halmos"
+cache_path = "cache-halmos"
+
+[rpc_endpoints]
+robinhood = "${ALCHEMY_RPC}"
