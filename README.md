@@ -51,15 +51,22 @@ proxy, no admin key, no upgrade path.
 ## How it works
 
 ```mermaid
-flowchart LR
-    Owner(["Owner<br/>root key"]) -->|"plug in / unplug"| Vault
-    Agent(["AI agent"]) -->|"actions"| Gate["Mortise Gate"]
-    Module(["Strategy module"]) -->|"proposed actions"| Gate
-    Gate <-->|"plan"| Adapters["Adapters"]
-    Gate -->|"checked batch"| Vault["Vault<br/>Safe + Safe7579"]
-    Vault --> Uniswap["Uniswap v4"]
-    Vault --> Morpho["Morpho Blue"]
-    Vault --> Family["Sub-vaults"]
+flowchart TB
+    Agent(["AI agent or<br/>strategy module"])
+    Owner(["Owner<br/>root key"])
+    Gate["Mortise Gate<br/>policy engine"]
+    Adapters["Adapters"]
+    Vault["Vault<br/>Safe + Safe7579"]
+    Uniswap["Uniswap v4"]
+    Morpho["Morpho Blue"]
+    Family["Sub-vaults"]
+    Agent -->|actions| Gate
+    Adapters -->|exact calls| Gate
+    Gate -->|checked batch| Vault
+    Owner -->|plug in / unplug| Vault
+    Vault --> Uniswap
+    Vault --> Morpho
+    Vault --> Family
 ```
 
 1. The owner creates a vault and plugs in what the agent may do: which adapters, which markets,
@@ -86,7 +93,7 @@ flowchart LR
 
 ## Guarantees
 
-| | Guarantee |
+| ID | Guarantee |
 |---|---|
 | I1 | Calls reach only targets the adapter declared, in a plain batch, never through delegatecall and never back into the vault. |
 | I2 | The included adapters pay every output and position to the vault or its family, and grant no operator rights. |
