@@ -15,7 +15,7 @@ address constant ANY_TOKEN = address(0);
 address constant ANY_FAMILY_VAULT = address(1);
 
 /// @notice A call shape an adapter may emit: a target (or ANY_TOKEN, ANY_FAMILY_VAULT) and a selector.
-/// The selector bytes4(0) matches empty calldata.
+/// The selector bytes4(0) matches empty calldata only; the Gate refuses call data that starts with four zero bytes.
 struct CallRule {
     address target;
     bytes4 selector;

@@ -25,10 +25,12 @@ import {FamilyTransferAdapter, IERC20Transfer} from "../src/adapters/FamilyTrans
 contract MortiseHalmosTest is Test {
     // MortiseGate storage slots, checked against real calls in setUp before any check writes to them.
     uint256 internal constant SLOT_INSTALLED = 0;
+    uint256 internal constant SLOT_EPOCH = 1;
     uint256 internal constant SLOT_PARENT = 2;
     uint256 internal constant SLOT_PROPOSED = 3;
     uint256 internal constant SLOT_CHILD_COUNT = 4;
-    uint256 internal constant SLOT_MODULE_STATE = 7;
+    uint256 internal constant SLOT_PARENT_EPOCH = 5;
+    uint256 internal constant SLOT_MODULE_STATE = 8;
 
     // The closed set of vaults the family proof runs over.
     address internal constant V1 = address(0x1001);
@@ -48,6 +50,14 @@ contract MortiseHalmosTest is Test {
         uint128 limit;
         uint64 period;
         uint256 rate;
+    }
+
+    /// @dev A family link as stored: the parent, the parent's epoch when it accepted, and the parent now.
+    struct Link {
+        address parent;
+        uint256 linkedAt;
+        bool parentInstalled;
+        uint256 parentEpoch;
     }
 
     /// @dev Everything one vault's settings read back for one probe.
@@ -80,8 +90,10 @@ contract MortiseHalmosTest is Test {
         vm.prank(V2);
         probe.acceptChild(V1);
         assertEq(_read(probe, V1, SLOT_INSTALLED), 1, "installed slot");
+        assertEq(_read(probe, V1, SLOT_EPOCH), 1, "epoch slot");
         assertEq(_read(probe, V1, SLOT_PARENT), uint160(V2), "parent slot");
         assertEq(_read(probe, V2, SLOT_CHILD_COUNT), 1, "child count slot");
+        assertEq(_read(probe, V1, SLOT_PARENT_EPOCH), 1, "parent epoch slot");
         vm.prank(V3);
         probe.onInstall("");
         vm.prank(V3);
@@ -226,10 +238,47 @@ contract MortiseHalmosTest is Test {
         assertTrue(_familyInvariant(), "family invariant broken");
     }
 
-    function check_FamilyIsSymmetric(address a, address b, address parentOfA, address parentOfB) public {
-        _write(a, SLOT_PARENT, uint160(parentOfA));
-        _write(b, SLOT_PARENT, uint160(parentOfB));
+    function check_FamilyIsSymmetric(address a, address b, Link memory linkA, Link memory linkB) public {
+        _writeLink(a, linkA);
+        _writeLink(b, linkB);
         assertEq(gate.isFamily(a, b), gate.isFamily(b, a), "family is not symmetric");
+    }
+
+    /// @dev address(0) is never a family vault, whatever the link state.
+    function check_ZeroIsNeverFamily(address a, Link memory link) public {
+        vm.assume(a != address(0));
+        _writeLink(a, link);
+        assertFalse(gate.isFamily(a, address(0)), "zero is family");
+        assertFalse(gate.isFamily(address(0), a), "zero is family");
+        assertFalse(gate.isFamily(address(0), address(0)), "zero is family with itself");
+    }
+
+    /// @dev Once the parent removes the Gate, alone or followed by a new install, no link through it counts.
+    function check_FamilyLapsesWhenTheParentLeaves(address parent, address child, address sibling, bool reinstall)
+        public
+    {
+        vm.assume(parent != address(0) && child != address(0) && sibling != address(0));
+        vm.assume(parent != child && parent != sibling && child != sibling);
+        vm.prank(parent);
+        gate.onInstall("");
+        address[2] memory children = [child, sibling];
+        for (uint256 i; i < 2; ++i) {
+            vm.startPrank(children[i]);
+            gate.onInstall("");
+            gate.proposeParent(parent);
+            vm.stopPrank();
+            vm.prank(parent);
+            gate.acceptChild(children[i]);
+        }
+        assertTrue(gate.isFamily(child, parent) && gate.isFamily(child, sibling), "linked");
+
+        vm.startPrank(parent);
+        gate.onUninstall("");
+        if (reinstall) gate.onInstall("");
+        vm.stopPrank();
+        assertFalse(gate.isFamily(child, parent), "child still with the parent");
+        assertFalse(gate.isFamily(sibling, parent), "sibling still with the parent");
+        assertFalse(gate.isFamily(child, sibling), "siblings still linked");
     }
 
     // I2: adapters keep the vault as owner and receiver, for every input.
@@ -309,14 +358,15 @@ contract MortiseHalmosTest is Test {
         address token,
         address to,
         uint256 amount,
-        address parentOfVault,
-        address parentOfTo
+        Link memory linkOfVault,
+        Link memory linkOfTo
     ) public {
-        _write(vault, SLOT_PARENT, uint160(parentOfVault));
-        _write(to, SLOT_PARENT, uint160(parentOfTo));
+        _writeLink(vault, linkOfVault);
+        _writeLink(to, linkOfTo);
         bool allowed = amount != 0 && to != vault && gate.isFamily(vault, to);
         try family.plan(vault, abi.encode(token, to, amount)) returns (Plan memory p) {
             assertTrue(allowed, "paid outside the family");
+            assertTrue(to != address(0), "paid to address(0)");
             assertEq(p.market, bytes32(uint256(uint160(token))), "market is the token");
             assertEq(p.tokens.length, 1, "one token");
             assertEq(p.tokens[0], token, "declared token");
@@ -491,6 +541,14 @@ contract MortiseHalmosTest is Test {
 
     function _inSetOrZero(address a) internal pure returns (bool) {
         return _isZero(a) + _eq(a, V1) + _eq(a, V2) + _eq(a, V3) == 1;
+    }
+
+    /// @dev Any link state for v: its parent, the epoch it was linked at, and the parent's install state.
+    function _writeLink(address v, Link memory link) internal {
+        _write(v, SLOT_PARENT, uint160(link.parent));
+        _write(v, SLOT_PARENT_EPOCH, link.linkedAt);
+        _write(link.parent, SLOT_INSTALLED, link.parentInstalled ? 1 : 0);
+        _write(link.parent, SLOT_EPOCH, link.parentEpoch);
     }
 
     function _write(address v, uint256 slot, uint256 value) internal {

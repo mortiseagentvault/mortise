@@ -4,3 +4,4 @@ ref/
 broadcast/
 out-halmos/
 cache-halmos/
+.certora_internal/

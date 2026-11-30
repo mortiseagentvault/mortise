@@ -8,6 +8,8 @@ pragma solidity 0.8.28;
 address constant SAFE_L2_SINGLETON = 0x29fcB43b46531BcA003ddC8FCB67FFE91900C762;
 address constant SAFE_PROXY_FACTORY = 0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67;
 address constant SAFE7579 = 0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003;
+// keccak256("guard_manager.guard.address"): Safe v1.4.1 keeps its guard here and has no getter for it.
+bytes32 constant SAFE_GUARD_SLOT = 0x4a204f620c8c5ccdca3fd54d003badd85ba500436a431f0cbda4f558c93c34c8;
 
 /// @notice Same ABI as Safe7579's ModuleInit.
 struct ModuleInit {
@@ -36,6 +38,10 @@ interface ISafe {
     ) external;
 
     function enableModule(address module) external;
+
+    function isModuleEnabled(address module) external view returns (bool);
+
+    function getStorageAt(uint256 offset, uint256 length) external view returns (bytes memory);
 }
 
 interface ISafeProxyFactory {

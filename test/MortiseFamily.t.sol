@@ -25,7 +25,7 @@ interface ISafe7579Nonce {
 }
 
 /// @notice Vault families on a Robinhood Chain fork: links need both sides, stay one level deep, end from
-/// either side or when the Gate is removed, and family transfers only ever reach a family vault.
+/// either side or when either side removes the Gate, and family transfers only ever reach a family vault.
 contract MortiseFamilyForkTest is Test {
     uint256 internal constant FORK_BLOCK = 125574635;
     address internal constant SINGLETON_FACTORY = 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7;
@@ -229,6 +229,45 @@ contract MortiseFamilyForkTest is Test {
         assertEq(gate.minRate(child, ETH, USDG), 0, "old floor gone");
     }
 
+    function test_ParentGateRemovalEndsTheFamily() public {
+        Execution memory uninstall = Execution(
+            parent,
+            0,
+            abi.encodeCall(
+                IERC7579Account.uninstallModule, (MODULE_TYPE_EXECUTOR, address(gate), abi.encode(SENTINEL, bytes("")))
+            )
+        );
+        _rootBatch(parent, parentPk, _one(uninstall));
+        assertFalse(gate.installed(parent), "parent removed the Gate");
+        assertEq(gate.parentVault(child), parent, "the raw link stays until someone unlinks");
+        assertEq(gate.liveParent(child), address(0), "but it no longer counts");
+        assertFalse(gate.isFamily(child, parent), "no longer family with the parent");
+        assertFalse(gate.isFamily(child, sibling), "no longer family with the sibling");
+        vm.expectRevert(abi.encodeWithSelector(FamilyTransferAdapter.NotFamily.selector, parent));
+        _runExpectingRevert(address(family), abi.encode(ETH, parent, uint256(0.1 ether)));
+        _assertZeroIsNotFamily();
+
+        // A new install of the Gate on the parent does not bring the old links back.
+        Execution memory install = Execution(
+            parent, 0, abi.encodeCall(IERC7579Account.installModule, (MODULE_TYPE_EXECUTOR, address(gate), ""))
+        );
+        _rootBatch(parent, parentPk, _one(install));
+        assertEq(gate.epoch(parent), 2, "parent on a new epoch");
+        assertFalse(gate.isFamily(child, parent), "old link stays lapsed");
+        assertFalse(gate.isFamily(child, sibling), "siblings stay apart");
+
+        // The child can leave the lapsed link and both sides can link again.
+        Execution[] memory again = new Execution[](2);
+        again[0] = _gateCall(abi.encodeCall(MortiseGate.unlink, (child)));
+        again[1] = _gateCall(abi.encodeCall(MortiseGate.proposeParent, (parent)));
+        _rootBatch(child, childPk, again);
+        _rootBatch(parent, parentPk, _one(_gateCall(abi.encodeCall(MortiseGate.acceptChild, (child)))));
+        assertEq(gate.parentEpoch(child), 2, "linked on the new epoch");
+        assertEq(gate.liveParent(child), parent, "live again");
+        assertTrue(gate.isFamily(child, parent), "family again");
+        assertFalse(gate.isFamily(child, sibling), "the sibling's link is still the lapsed one");
+    }
+
     // Family transfers
 
     function test_FamilyTransferUsdgToParent() public {
@@ -285,6 +324,17 @@ contract MortiseFamilyForkTest is Test {
         assertEq(parent.balance - parentBefore, 0.1 ether, "family vault reached");
     }
 
+    function test_ZeroAddressIsNeverFamily() public {
+        // The parent has no parent of its own, the case where address(0) could pass for one.
+        assertFalse(gate.isFamily(parent, address(0)), "parent and zero");
+        assertFalse(gate.isFamily(address(0), parent), "zero and parent");
+        assertFalse(gate.isFamily(outsider, address(0)), "unlinked vault and zero");
+        assertFalse(gate.isFamily(address(0), address(0)), "zero and zero");
+        vm.expectRevert(abi.encodeWithSelector(FamilyTransferAdapter.NotFamily.selector, address(0)));
+        family.plan(parent, abi.encode(ETH, address(0), uint256(1)));
+        _assertZeroIsNotFamily();
+    }
+
     function testFuzz_FamilyPlanPaysOnlyFamily(address token, address anyone, uint8 pick, uint256 amount) public {
         address[6] memory candidates = [parent, sibling, child, outsider, otherParent, anyone];
         address to = candidates[pick % candidates.length];
@@ -315,6 +365,15 @@ contract MortiseFamilyForkTest is Test {
             assertEq(p.calls[0].value, 0, "no ETH");
             assertEq(p.calls[0].callData, abi.encodeCall(IERC20Transfer.transfer, (to, amount)), "transfer to family");
         }
+    }
+
+    /// @dev The child's agent cannot pay address(0) through the family adapter, linked or not.
+    function _assertZeroIsNotFamily() internal {
+        assertFalse(gate.isFamily(child, address(0)), "child and zero");
+        vm.expectRevert(abi.encodeWithSelector(FamilyTransferAdapter.NotFamily.selector, address(0)));
+        _runExpectingRevert(address(family), abi.encode(ETH, address(0), uint256(0.1 ether)));
+        vm.expectRevert(abi.encodeWithSelector(FamilyTransferAdapter.NotFamily.selector, address(0)));
+        _runExpectingRevert(address(family), abi.encode(USDG, address(0), uint256(1e6)));
     }
 
     function _ethTo(address to, uint256 amount) internal pure returns (Execution[] memory calls) {

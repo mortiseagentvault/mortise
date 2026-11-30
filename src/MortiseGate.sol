@@ -5,7 +5,9 @@ import {
     IExecutor,
     MODULE_TYPE_VALIDATOR,
     MODULE_TYPE_EXECUTOR,
-    MODULE_TYPE_HOOK
+    MODULE_TYPE_HOOK,
+    MODULE_TYPE_PREVALIDATION_HOOK_ERC1271,
+    MODULE_TYPE_PREVALIDATION_HOOK_ERC4337
 } from "erc7579/interfaces/IERC7579Module.sol";
 import {IERC7579Account, Execution} from "erc7579/interfaces/IERC7579Account.sol";
 import {ModeLib} from "erc7579/lib/ModeLib.sol";
@@ -22,7 +24,7 @@ import {
     ANY_TOKEN,
     ANY_FAMILY_VAULT
 } from "./interfaces/IMortise.sol";
-import {SAFE7579} from "./interfaces/ISafe.sol";
+import {SAFE7579, SAFE_GUARD_SLOT, ISafe} from "./interfaces/ISafe.sol";
 
 interface IERC20Allowance {
     function allowance(address owner, address spender) external view returns (uint256);
@@ -62,6 +64,8 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     mapping(address vault => address) public parentVault;
     mapping(address vault => address) public proposedParent;
     mapping(address vault => uint256) public childCount;
+    // The parent's epoch when it accepted the child; the link lapses once the parent removes the Gate.
+    mapping(address vault => uint256) public parentEpoch;
 
     // Settings are keyed by keccak256(vault, epoch) so a reinstall starts from empty settings.
     mapping(bytes32 key => mapping(address agent => bool)) private _isAgent;
@@ -115,11 +119,14 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         epoch[msg.sender] += 1;
     }
 
+    /// @dev Safe7579 ignores a failed onUninstall, so a root that removes the Gate with too little gas leaves
+    /// installed set and the vault's family links live. Only the vault's own root can cause this.
     function onUninstall(bytes calldata) external {
         installed[msg.sender] = false;
         address parent = parentVault[msg.sender];
         if (parent != address(0)) {
             delete parentVault[msg.sender];
+            delete parentEpoch[msg.sender];
             childCount[parent] -= 1;
             emit FamilyUnlinked(msg.sender, parent, childCount[parent]);
         }
@@ -198,8 +205,11 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     }
 
     /// @dev Every call must match one of the adapter's rules, carry ETH only when ETH is declared, and never
-    /// target the vault, the Gate, Safe7579, the EntryPoint or a validator, executor or hook of the vault.
-    function _checkCalls(address vault, address adapter, Plan memory p) private view {
+    /// target the vault, the Gate, Safe7579, the EntryPoint, a validator, executor, hook or pre-validation
+    /// hook of the vault, or a Safe module or the guard of the vault. Fallback handlers are not checked:
+    /// Safe7579 looks them up by selector, so the Gate cannot list them. The Gate supports vaults on Safe
+    /// v1.4.1 with Safe7579, as the factory creates them; on other accounts these checks revert.
+    function _checkCalls(address vault, address adapter, Plan memory p) internal view {
         CallRule[] memory rules = IMortiseAdapter(adapter).rules();
         bool ethDeclared = _contains(p.tokens, ETH);
         for (uint256 i; i < p.calls.length; ++i) {
@@ -217,9 +227,24 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
                 || target == ENTRY_POINT
         ) return true;
         IERC7579Account account = IERC7579Account(vault);
-        return account.isModuleInstalled(MODULE_TYPE_VALIDATOR, target, "")
-            || account.isModuleInstalled(MODULE_TYPE_EXECUTOR, target, "")
-            || account.isModuleInstalled(MODULE_TYPE_HOOK, target, "");
+        if (
+            account.isModuleInstalled(MODULE_TYPE_VALIDATOR, target, "")
+                || account.isModuleInstalled(MODULE_TYPE_EXECUTOR, target, "")
+                || account.isModuleInstalled(MODULE_TYPE_HOOK, target, "")
+        ) return true;
+        // Safe7579 reads the pre-validation hook type from the context.
+        uint256 erc1271 = MODULE_TYPE_PREVALIDATION_HOOK_ERC1271;
+        uint256 erc4337 = MODULE_TYPE_PREVALIDATION_HOOK_ERC4337;
+        if (
+            account.isModuleInstalled(erc1271, target, abi.encode(erc1271))
+                || account.isModuleInstalled(erc4337, target, abi.encode(erc4337))
+        ) return true;
+        ISafe safe = ISafe(vault);
+        if (safe.isModuleEnabled(target)) return true;
+        uint256 guard = abi.decode(safe.getStorageAt(uint256(SAFE_GUARD_SLOT), 1), (uint256));
+        // Truncating is the point: the Safe uses the low 160 bits of the slot as the guard.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return address(uint160(guard)) == target;
     }
 
     function _matches(address vault, CallRule[] memory rules, address[] memory tokens, address target, bytes4 sel)
@@ -241,7 +266,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         return false;
     }
 
-    function _checkSwap(bytes32 key, Plan memory p, uint256[] memory before, uint256[] memory afterward) private view {
+    function _checkSwap(bytes32 key, Plan memory p, uint256[] memory before, uint256[] memory afterward) internal view {
         uint256 i = _indexOf(p.tokens, p.swapIn);
         uint256 o = _indexOf(p.tokens, p.swapOut);
         if (i == o || afterward[i] >= before[i] || afterward[o] <= before[o]) revert SwapNotSettled();
@@ -254,7 +279,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     }
 
     /// @dev Every ERC-20 approve and every Permit2 approve in the plan must be fully spent by its end.
-    function _checkApprovals(address vault, Execution[] memory calls) private view {
+    function _checkApprovals(address vault, Execution[] memory calls) internal view {
         for (uint256 i; i < calls.length; ++i) {
             Execution memory c = calls[i];
             bytes4 sel = _selector(c);
@@ -271,7 +296,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         }
     }
 
-    function _charge(bytes32 key, address actor, address token, uint256 amount) private {
+    function _charge(bytes32 key, address actor, address token, uint256 amount) internal {
         Cap storage c = _caps[key][actor][token];
         // Caps are time windows by design; a few seconds of sequencer drift do not matter here.
         // forge-lint: disable-next-line(block-timestamp)
@@ -358,6 +383,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         ) revert NotProposedParent(child);
         delete proposedParent[child];
         parentVault[child] = msg.sender;
+        parentEpoch[child] = epoch[msg.sender];
         childCount[msg.sender] += 1;
         emit ProposedParentSet(child, address(0));
         emit FamilyLinked(child, msg.sender, childCount[msg.sender]);
@@ -368,6 +394,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         address parent = parentVault[child];
         if (parent == address(0) || (msg.sender != child && msg.sender != parent)) revert NotLinked(child);
         delete parentVault[child];
+        delete parentEpoch[child];
         childCount[parent] -= 1;
         emit FamilyUnlinked(child, parent, childCount[parent]);
     }
@@ -377,7 +404,14 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     //////////////////////////////////////////////////////////////*/
 
     function isFamily(address a, address b) external view returns (bool) {
+        if (a == address(0) || b == address(0)) return false;
         return a == b || _isFamily(a, b);
+    }
+
+    /// @notice The child's parent while the link counts, or address(0). parentVault keeps a link that lapsed
+    /// because the parent removed the Gate, until either side unlinks.
+    function liveParent(address child) external view returns (address) {
+        return _liveParent(child);
     }
 
     function isAgent(address vault, address agent) external view returns (bool) {
@@ -417,19 +451,27 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         return _key(vault);
     }
 
-    function _key(address vault) private view returns (bytes32) {
+    function _key(address vault) internal view returns (bytes32) {
         return keccak256(abi.encode(vault, epoch[vault]));
     }
 
     /// @dev True when a and b are different vaults of the same family.
     function _isFamily(address a, address b) private view returns (bool) {
-        if (a == b) return false;
-        address pa = parentVault[a];
-        address pb = parentVault[b];
+        // Without this, a vault with no live parent would match address(0) through pa == b.
+        if (a == b || a == address(0) || b == address(0)) return false;
+        address pa = _liveParent(a);
+        address pb = _liveParent(b);
         return pa == b || pb == a || (pa != address(0) && pa == pb);
     }
 
-    /// @dev The first four bytes of the call data, or bytes4(0) for empty call data.
+    /// @dev The child's parent, or address(0) once the parent has removed the Gate since it accepted the child.
+    function _liveParent(address child) private view returns (address p) {
+        p = parentVault[child];
+        if (p != address(0) && (!installed[p] || parentEpoch[child] != epoch[p])) p = address(0);
+    }
+
+    /// @dev The first four bytes of the call data, or bytes4(0) for empty call data. A selector of zero is
+    /// kept for empty call data, so call data that starts with four zero bytes is refused.
     function _selector(Execution memory c) private pure returns (bytes4 sel) {
         bytes memory data = c.callData;
         if (data.length == 0) return bytes4(0);
@@ -437,6 +479,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         assembly ("memory-safe") {
             sel := and(mload(add(data, 32)), shl(224, 0xffffffff))
         }
+        if (sel == bytes4(0)) revert MalformedCall(c.target);
     }
 
     /// @dev The address in argument slot `index` of the call data.

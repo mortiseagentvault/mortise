@@ -8,16 +8,21 @@ import {SafeCastLib} from "solady/utils/SafeCastLib.sol";
 import {ModeLib} from "erc7579/lib/ModeLib.sol";
 import {ExecutionLib} from "erc7579/lib/ExecutionLib.sol";
 import {IERC7579Account, Execution} from "erc7579/interfaces/IERC7579Account.sol";
-import {MODULE_TYPE_VALIDATOR} from "erc7579/interfaces/IERC7579Module.sol";
+import {
+    MODULE_TYPE_VALIDATOR,
+    MODULE_TYPE_PREVALIDATION_HOOK_ERC1271,
+    MODULE_TYPE_PREVALIDATION_HOOK_ERC4337
+} from "erc7579/interfaces/IERC7579Module.sol";
+import {Guard} from "safe-smart-account/base/GuardManager.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
-import {SAFE7579} from "../src/interfaces/ISafe.sol";
+import {SAFE7579, SAFE_GUARD_SLOT, ISafe} from "../src/interfaces/ISafe.sol";
 import {Action, CallRule, Plan, IMortiseAdapter, IMortiseModule, ANY_TOKEN} from "../src/interfaces/IMortise.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
-import {UniswapV4Adapter, PoolKey} from "../src/adapters/UniswapV4Adapter.sol";
+import {UniswapV4Adapter, PoolKey, IUniversalRouter} from "../src/adapters/UniswapV4Adapter.sol";
 
 interface ISafe7579Nonce {
     function getNonce(address safe, address validator) external view returns (uint256);
@@ -33,11 +38,15 @@ contract HostileAdapter is IMortiseAdapter {
     CallRule[] internal _rules;
     Execution[] internal _calls;
     address[] internal _tokens;
+    bool internal _isSwap;
+    address internal _swapIn;
+    address internal _swapOut;
 
     function load(CallRule[] memory rules_, Execution[] memory calls_, address[] memory tokens_) external {
         delete _rules;
         delete _calls;
         delete _tokens;
+        _isSwap = false;
         for (uint256 i; i < rules_.length; ++i) {
             _rules.push(rules_[i]);
         }
@@ -49,15 +58,51 @@ contract HostileAdapter is IMortiseAdapter {
         }
     }
 
+    /// @dev Marks the loaded plan as a swap; load() clears it.
+    function markSwap(address swapIn, address swapOut) external {
+        _isSwap = true;
+        _swapIn = swapIn;
+        _swapOut = swapOut;
+    }
+
     function rules() external view returns (CallRule[] memory) {
         return _rules;
     }
 
     function plan(address, bytes calldata) external view returns (Plan memory) {
-        return Plan({
-            market: bytes32(0), calls: _calls, tokens: _tokens, isSwap: false, swapIn: address(0), swapOut: address(0)
-        });
+        return
+            Plan({
+                market: bytes32(0), calls: _calls, tokens: _tokens, isSwap: _isSwap, swapIn: _swapIn, swapOut: _swapOut
+            });
     }
+}
+
+/// @notice The smallest pre-validation hook of one type that Safe7579 accepts.
+contract PreValidationHookStub {
+    uint256 internal immutable HOOK_TYPE;
+
+    constructor(uint256 hookType) {
+        HOOK_TYPE = hookType;
+    }
+
+    function isModuleType(uint256 moduleTypeId) external view returns (bool) {
+        return moduleTypeId == HOOK_TYPE;
+    }
+
+    function onInstall(bytes calldata) external {}
+
+    function onUninstall(bytes calldata) external {}
+
+    function poke() external {}
+}
+
+/// @notice The smallest Safe guard Safe v1.4.1 accepts. Module transactions do not go through it.
+contract GuardStub {
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return interfaceId == type(Guard).interfaceId;
+    }
+
+    function poke() external {}
 }
 
 /// @notice A target that tries to re-enter the Gate while the vault is calling it.
@@ -194,6 +239,35 @@ contract MortiseRedTeamForkTest is Test {
         );
     }
 
+    function test_RevertWhen_TargetIsAPreValidationHook() public {
+        _expectForbiddenHook(MODULE_TYPE_PREVALIDATION_HOOK_ERC1271);
+    }
+
+    function test_RevertWhen_TargetIsAUserOpPreValidationHook() public {
+        _expectForbiddenHook(MODULE_TYPE_PREVALIDATION_HOOK_ERC4337);
+    }
+
+    function test_RevertWhen_TargetIsASafeModule() public {
+        GuardStub module = new GuardStub();
+        _rootBatch(vault, _selfCall(abi.encodeCall(ISafe.enableModule, (address(module)))));
+        assertTrue(ISafe(vault).isModuleEnabled(address(module)), "module enabled");
+        _expectForbidden(address(module), abi.encodeCall(GuardStub.poke, ()));
+    }
+
+    function test_RevertWhen_TargetIsTheSafeGuard() public {
+        GuardStub guard = new GuardStub();
+        _rootBatch(vault, _selfCall(abi.encodeWithSignature("setGuard(address)", address(guard))));
+        assertEq(vm.load(vault, SAFE_GUARD_SLOT), bytes32(uint256(uint160(address(guard)))), "guard set");
+        _expectForbidden(address(guard), abi.encodeCall(GuardStub.poke, ()));
+
+        // Code the root runs by delegatecall can leave high bits in the slot; the Safe still reads the low
+        // 160 bits as the guard, and so does the Gate, without failing other actions.
+        vm.store(vault, SAFE_GUARD_SLOT, bytes32((uint256(1) << 200) | uint160(address(guard))));
+        _expectForbidden(address(guard), abi.encodeCall(GuardStub.poke, ()));
+        _sendEth(0.1 ether);
+        assertEq(gate.cap(vault, agent, ETH).used, 0.1 ether, "other actions still run");
+    }
+
     function test_RevertWhen_CallOutsideTheRules() public {
         Execution[] memory calls = new Execution[](1);
         calls[0] = Execution(USDG, 0, abi.encodeCall(IERC20.transfer, (agent, 1)));
@@ -224,6 +298,146 @@ contract MortiseRedTeamForkTest is Test {
         _load(_rule(agent, bytes4(0)), calls, _list(ETH));
         vm.expectRevert(abi.encodeWithSelector(MortiseGate.CapExceeded.selector, ETH, 1.5 ether, 1 ether));
         _runExpectingRevert(address(hostile));
+    }
+
+    // Call data the Gate cannot read is refused, and a zero selector stands for empty call data only.
+
+    function test_RevertWhen_CallDataTooShort() public {
+        Execution[] memory calls = new Execution[](1);
+        calls[0] = Execution(agent, 0, hex"0102");
+        _load(_rule(agent, bytes4(0)), calls, _list(USDG));
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.MalformedCall.selector, agent));
+        _runExpectingRevert(address(hostile));
+    }
+
+    function test_RevertWhen_ZeroSelectorCarriesData() public {
+        Execution[] memory calls = new Execution[](1);
+        calls[0] = Execution(agent, 0, abi.encodePacked(bytes4(0), uint256(1)));
+        _load(_rule(agent, bytes4(0)), calls, _list(USDG));
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.MalformedCall.selector, agent));
+        _runExpectingRevert(address(hostile));
+    }
+
+    // Plan shape: at least one call, each token declared once, every declared balance readable.
+
+    function test_RevertWhen_PlanHasNoCalls() public {
+        _load(_rule(agent, bytes4(0)), new Execution[](0), _list(USDG));
+        vm.expectRevert(MortiseGate.EmptyPlan.selector);
+        _runExpectingRevert(address(hostile));
+    }
+
+    function test_RevertWhen_TokenDeclaredTwice() public {
+        address[] memory tokens = new address[](2);
+        tokens[0] = USDG;
+        tokens[1] = USDG;
+        _load(_rule(agent, bytes4(0)), _nothingTo(agent), tokens);
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.DuplicateToken.selector, USDG));
+        _runExpectingRevert(address(hostile));
+    }
+
+    function test_RevertWhen_BalanceUnreadable() public {
+        address noCode = makeAddr("no code");
+        _load(_rule(agent, bytes4(0)), _nothingTo(agent), _list(noCode));
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.BalanceUnreadable.selector, noCode));
+        _runExpectingRevert(address(hostile));
+    }
+
+    // I5: a swap must spend the input, receive the output and meet the vault's floor for the pair. The plans
+    // here come from the real Uniswap adapter, so only the Gate's own swap check can stop them.
+
+    function test_RevertWhen_SwapBelowFloor() public {
+        _loadSwapPlan(0.01 ether);
+        vm.prank(vault);
+        gate.setMinRate(ETH, USDG, 1e40);
+        vm.expectPartialRevert(MortiseGate.BelowMinRate.selector);
+        _runExpectingRevert(address(hostile));
+    }
+
+    function test_RevertWhen_SwapHasNoFloor() public {
+        _loadSwapPlan(0.01 ether);
+        vm.prank(vault);
+        gate.setMinRate(ETH, USDG, 0);
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.NoMinRate.selector, ETH, USDG));
+        _runExpectingRevert(address(hostile));
+    }
+
+    function test_RevertWhen_SwapDoesNotSettle() public {
+        address[] memory tokens = new address[](2);
+        tokens[0] = ETH;
+        tokens[1] = USDG;
+        _load(_rule(agent, bytes4(0)), _nothingTo(agent), tokens);
+        hostile.markSwap(ETH, USDG);
+        vm.expectRevert(MortiseGate.SwapNotSettled.selector);
+        _runExpectingRevert(address(hostile));
+    }
+
+    function test_SwapPassesAtTheHighestFloorItMeets() public {
+        _loadSwapPlan(0.01 ether);
+        uint256 state = vm.snapshotState();
+        uint256 ethBefore = vault.balance;
+        uint256 usdgBefore = IERC20(USDG).balanceOf(vault);
+        _run(address(hostile), "");
+        uint256 spent = ethBefore - vault.balance;
+        uint256 received = IERC20(USDG).balanceOf(vault) - usdgBefore;
+        assertGt(received, 0, "swapped");
+        uint256 floor = received * 1e18 / spent;
+
+        // The same swap again: one unit above its rate fails, its rate passes.
+        vm.revertToState(state);
+        vm.prank(vault);
+        gate.setMinRate(ETH, USDG, floor + 1);
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.BelowMinRate.selector, spent, received));
+        _runExpectingRevert(address(hostile));
+
+        vm.revertToState(state);
+        vm.prank(vault);
+        gate.setMinRate(ETH, USDG, floor);
+        _run(address(hostile), "");
+        assertEq(IERC20(USDG).balanceOf(vault) - usdgBefore, received, "same swap");
+        assertEq(gate.cap(vault, agent, ETH).used, spent, "charged");
+    }
+
+    // Caps: windows reset after the period, a lower limit keeps what was used, a new period starts afresh.
+
+    function test_CapWindowResetsAfterThePeriod() public {
+        _sendEth(0.6 ether);
+        uint256 start = gate.cap(vault, agent, ETH).windowStart;
+        assertEq(start, block.timestamp, "window opened");
+
+        _load(_rule(agent, bytes4(0)), _ethTo(agent, 0.6 ether), _list(ETH));
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.CapExceeded.selector, ETH, 1.2 ether, 1 ether));
+        _runExpectingRevert(address(hostile));
+
+        vm.warp(start + 1 days);
+        _sendEth(0.6 ether);
+        assertEq(gate.cap(vault, agent, ETH).used, 0.6 ether, "fresh window");
+        assertEq(gate.cap(vault, agent, ETH).windowStart, start + 1 days, "window moved");
+    }
+
+    function test_SetCapKeepsOrResetsUsage() public {
+        _sendEth(0.6 ether);
+
+        // Same period: the used amount stays, so a lower limit bites at once.
+        vm.prank(vault);
+        gate.setCap(agent, ETH, 0.5 ether, 1 days);
+        assertEq(gate.cap(vault, agent, ETH).used, 0.6 ether, "usage kept");
+        _load(_rule(agent, bytes4(0)), _ethTo(agent, 0.1 ether), _list(ETH));
+        vm.expectRevert(abi.encodeWithSelector(MortiseGate.CapExceeded.selector, ETH, 0.7 ether, 0.5 ether));
+        _runExpectingRevert(address(hostile));
+
+        // New period: usage and window start over.
+        vm.prank(vault);
+        gate.setCap(agent, ETH, 0.5 ether, 2 days);
+        MortiseGate.Cap memory c = gate.cap(vault, agent, ETH);
+        assertEq(uint256(c.used) + c.windowStart, 0, "fresh start");
+        _sendEth(0.1 ether);
+        assertEq(gate.cap(vault, agent, ETH).used, 0.1 ether, "counted from zero");
+    }
+
+    function test_RevertWhen_CapPeriodIsZero() public {
+        vm.prank(vault);
+        vm.expectRevert(MortiseGate.InvalidPeriod.selector);
+        gate.setCap(agent, USDG, 1e6, 0);
     }
 
     // I3: an allowance that survives the action is refused, whoever the spender is.
@@ -376,6 +590,48 @@ contract MortiseRedTeamForkTest is Test {
         hostile.load(_rule(target, _selectorOf(data)), calls, _list(USDG));
         vm.expectRevert(abi.encodeWithSelector(MortiseGate.ForbiddenTarget.selector, target));
         _runExpectingRevert(address(hostile));
+    }
+
+    /// @dev Loads the real Uniswap adapter's ETH to USDG plan into the hostile adapter, marked as a swap.
+    function _loadSwapPlan(uint128 amountIn) internal {
+        Plan memory p = uniswap.plan(vault, abi.encode(_ethPool(), true, amountIn, uint128(0)));
+        _load(_rule(UNIVERSAL_ROUTER, IUniversalRouter.execute.selector), p.calls, p.tokens);
+        hostile.markSwap(p.swapIn, p.swapOut);
+    }
+
+    function _sendEth(uint256 amount) internal {
+        _load(_rule(agent, bytes4(0)), _ethTo(agent, amount), _list(ETH));
+        _run(address(hostile), "");
+    }
+
+    function _expectForbiddenHook(uint256 hookType) internal {
+        PreValidationHookStub hook = new PreValidationHookStub(hookType);
+        Execution[] memory install = new Execution[](1);
+        install[0] = Execution(
+            vault,
+            0,
+            abi.encodeCall(IERC7579Account.installModule, (hookType, address(hook), abi.encode(hookType, bytes(""))))
+        );
+        _rootBatch(vault, install);
+        assertTrue(
+            IERC7579Account(vault).isModuleInstalled(hookType, address(hook), abi.encode(hookType)), "hook installed"
+        );
+        _expectForbidden(address(hook), abi.encodeCall(PreValidationHookStub.poke, ()));
+    }
+
+    function _selfCall(bytes memory data) internal view returns (Execution[] memory calls) {
+        calls = new Execution[](1);
+        calls[0] = Execution(vault, 0, data);
+    }
+
+    function _ethTo(address to, uint256 amount) internal pure returns (Execution[] memory calls) {
+        calls = new Execution[](1);
+        calls[0] = Execution(to, amount, "");
+    }
+
+    function _nothingTo(address to) internal pure returns (Execution[] memory calls) {
+        calls = new Execution[](1);
+        calls[0] = Execution(to, 0, "");
     }
 
     function _selectorOf(bytes memory data) internal pure returns (bytes4 sel) {
