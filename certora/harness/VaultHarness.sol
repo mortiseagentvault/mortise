@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
 /// @notice Stands in for every vault's isModuleInstalled in the Certora scene. Its module table starts

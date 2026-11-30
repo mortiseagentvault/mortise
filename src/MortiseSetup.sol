@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
 import {MODULE_TYPE_VALIDATOR, MODULE_TYPE_EXECUTOR} from "erc7579/interfaces/IERC7579Module.sol";

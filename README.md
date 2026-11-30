@@ -1,0 +1,198 @@
+<p align="center">
+  <img src="assets/mortise.svg" width="72" height="72" alt="Mortise">
+</p>
+
+<h1 align="center">Mortise</h1>
+
+<p align="center">
+  A vault built for AI agents on Robinhood Chain.<br>
+  Plug in what it should do, unplug what it shouldn't, and the funds never move.
+</p>
+
+<p align="center">
+  <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
+  <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-5E5CE6" alt="ERC-7579"></a>
+  <a href="https://github.com/safe-global/safe-smart-account"><img src="https://img.shields.io/badge/Safe-1.4.1-10142E" alt="Safe 1.4.1"></a>
+  <a href="certora"><img src="https://img.shields.io/badge/Certora-9%20rules%20verified-5E5CE6" alt="Certora: 9 rules verified"></a>
+  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-14%20checks%20passing-5E5CE6" alt="Halmos: 14 checks passing"></a>
+  <a href="foundry.toml"><img src="https://img.shields.io/badge/Solidity-0.8.28-3E4248" alt="Solidity 0.8.28"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3E4248" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#modular-flexible-seamless">Overview</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#repository-layout">Layout</a> ·
+  <a href="#build-and-test">Build and test</a> ·
+  <a href="#components-in-detail">Components</a> ·
+  <a href="#security">Security</a>
+</p>
+
+## Modular, flexible, seamless
+
+Mortise gives an AI agent real spending power over a vault while the owner decides, piece by piece,
+what that power covers. Permissions, protocols, strategies and limits plug into the vault and come
+out again in a single signature. Plugging and unplugging never moves the assets.
+
+- **Modular.** Agents, adapters, markets, strategy modules and limits are separate pieces the owner
+  installs and removes one at a time. Removing a piece never touches the funds: there is nothing to
+  withdraw, migrate or redeploy.
+- **Flexible.** Any token with an allowed pool, market or family transfer can be put to work: ETH, USDG, Robinhood stock tokens and
+  any other ERC-20, measured by its real balance change. Pieces combine freely, and one vault splits
+  into a family of sub-vaults, one per agent or per strategy, that move funds between each other.
+- **Seamless.** An agent calls the vault's Gate from its own address and pays its own gas: no key
+  handover, no bundler, no transaction to co-sign. Every change the owner signs, and every
+  revocation, takes effect in the same block.
+
+Underneath, every agent action passes one policy engine, the Mortise Gate, before the vault runs
+it. The Mortise contracts (factory, setup, root validator, Gate and adapters) are immutable: no
+proxy, no admin key, no upgrade path.
+
+## How it works
+
+```mermaid
+flowchart LR
+    Owner(["Owner<br/>root key"]) -->|"plug in / unplug"| Vault
+    Agent(["AI agent"]) -->|"actions"| Gate["Mortise Gate"]
+    Module(["Strategy module"]) -->|"proposed actions"| Gate
+    Gate <-->|"plan"| Adapters["Adapters"]
+    Gate -->|"checked batch"| Vault["Vault<br/>Safe + Safe7579"]
+    Vault --> Uniswap["Uniswap v4"]
+    Vault --> Morpho["Morpho Blue"]
+    Vault --> Family["Sub-vaults"]
+```
+
+1. The owner creates a vault and plugs in what the agent may do: which adapters, which markets,
+   how much per token and period, and the lowest acceptable swap rate.
+2. The agent, or a strategy module the owner installed, submits actions to the Gate.
+3. For each action, an adapter turns it into the exact calls it needs and the tokens that may move.
+4. The Gate checks every call against the adapter's declared rules and the owner's settings, runs
+   the batch through the vault, then enforces spending limits, swap rates and zero leftover
+   approvals on the real balance changes. If anything fails, nothing happens.
+5. Unplugging is one signature. The funds stay in the vault, and the owner can always withdraw
+   directly, without the Gate.
+
+## What the owner controls
+
+| Setting | What it decides |
+|---|---|
+| Agents | Which addresses may act for the vault. Revoked agents stop at once. |
+| Adapters | Which protocol connectors each agent or module may use. |
+| Markets | Which Uniswap v4 pools (by full pool key, hook included) and Morpho Blue markets are open, and which tokens may move between family vaults. |
+| Limits | How much of each token each agent or module may spend per period. |
+| Swap rates | The lowest output accepted per unit of input, per token pair. |
+| Strategy modules | Automations that propose actions on their own; anyone may trigger one, and its actions pass the same checks. |
+| Family | Linked sub-vaults that can send funds to each other, and nowhere else through the family adapter. |
+
+## Guarantees
+
+| | Guarantee |
+|---|---|
+| I1 | Calls reach only targets the adapter declared, in a plain batch, never through delegatecall and never back into the vault. |
+| I2 | The included adapters pay every output and position to the vault or its family, and grant no operator rights. |
+| I3 | No approval outlives the batch: every ERC-20 and Permit2 approve in it must end at zero. |
+| I4 | The vault never signs ERC-1271 messages, so no off-chain permit can move its funds. |
+| I5 | Limits count raw balance changes, so fee-on-transfer and stock tokens are charged exactly. |
+| I6 | Agents and modules cannot change settings, install modules or rotate the root key. |
+| I7 | The root key can always move the vault's assets directly, without the Gate, whatever the Gate, the adapters or the agents do. |
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate` |
+| `src/adapters/` | `UniswapV4Adapter`, `MorphoBlueAdapter`, `FamilyTransferAdapter` |
+| `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
+| `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
+| `certora/` | Certora specification, harnesses and configuration for the Gate |
+| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking |
+| `lib/` | Dependencies as git submodules, each pinned to a release commit |
+
+## Build and test
+
+Foundry with solc 0.8.28. The tests run against the real contracts on Robinhood Chain mainnet,
+never mocks.
+
+```bash
+git clone --recursive https://github.com/mortiseagentvault/mortise.git
+cd mortise
+forge build
+ALCHEMY_RPC=<archive-rpc-url> FORK_BLOCK=<recent-block> forge test
+```
+
+The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` in `foundry.toml`).
+Most suites fork block 125574635, so the endpoint must serve archive state. `MortiseVault.t.sol`
+forks `FORK_BLOCK`, any recent block. The URL may carry an API key; nothing in the tests prints it.
+
+```bash
+FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract MortiseHalmosTest --loop 4
+certoraRun certora/confs/MortiseGate.conf
+```
+
+| Suite | What it covers |
+|---|---|
+| `MortiseVault.t.sol` | Vault creation, ECDSA and passkey roots, user operations through EntryPoint v0.7, the sealed Safe owner path |
+| `MortisePasskey.t.sol` | WebAuthn root keys: wrong key, wrong operation, missing user verification, registration assertions, malleated signatures |
+| `MortiseAdapters.t.sol` | Swaps ETH to USDG and USDG to USDe on Uniswap v4, supply and withdraw on Morpho Blue, limits, swap rates, root withdrawal without the Gate |
+| `MortiseFamily.t.sol` | Linking, unlinking, one-level families, transfers to parent and siblings, a removed Gate ending the family |
+| `MortiseRedTeam.t.sol` | 34 tests, 29 of them attacks on the Gate: forbidden targets, calls outside the rules, undeclared ETH and tokens, leftover approvals, reentry, replayed operations, ERC-1271 on every path |
+| `MortiseFuzz.t.sol` | Random plans against the Gate's rules and the adapters' recipients |
+| `MortiseHalmos.t.sol` | 14 symbolic properties: settings isolation, reinstall, family structure, adapter recipients, the validator |
+| `certora/` | 9 rules: the call, approval, limit and swap checks, settings changed only by their own vault, family links never ahead of their parent and ended by a removed Gate |
+
+## Components in detail
+
+- `MortiseFactory`, `MortiseSetup`: a vault is a Safe 1.4.1 proxy (SafeL2) created through the
+  canonical SafeProxyFactory at an address fixed by the root key and a salt, so anyone can pay for
+  its creation and `createVault` returns the same vault if it already exists. During `Safe.setup`,
+  `MortiseSetup` runs by delegatecall, enables Safe7579 v2.0.0 as module and fallback handler, and
+  installs the root validator and the Gate with no ERC-7484 registry. The Safe's only owner is a
+  sealed address with no code and no key, so the Safe's own signature path never passes and the
+  root validator is the one way in.
+- `MortiseRootValidator`: one root key per vault, an ECDSA address or a WebAuthn passkey verified on
+  the P-256 curve through Solady's WebAuthn and the RIP-7212 precompile at `0x100`. It validates
+  ERC-4337 user operations signed by that key and refuses every ERC-1271 message. Only the vault
+  itself can replace its key.
+- `MortiseGate`: the vault's only executor and its policy engine. `execute` runs actions from an
+  enabled agent; `trigger` runs what an enabled strategy module proposes (called by STATICCALL,
+  with its state kept in the Gate). For every action the Gate asks the adapter for a plan: the
+  market, the calls and every token they can move. It checks the market and each call against the
+  adapter's `rules()` and refuses any call to the vault, the Gate, Safe7579, the EntryPoint, an
+  installed validator, executor, hook or pre-validation hook, a Safe module or the Safe guard. It
+  reads the balances of the declared tokens, runs the calls as one batch through
+  `executeFromExecutor`, reads them again, charges each decrease to the actor's limit for that token
+  and period, checks the swap rate for swaps, and requires every ERC-20 and Permit2 approval in the
+  batch to be back at zero. Settings are stored per vault and per install, so a vault that removes
+  and reinstalls the Gate starts from empty settings.
+- Families: a vault proposes a parent and the parent accepts it, one level deep. Either side can
+  unlink, and a link ends when the parent removes the Gate, even if it installs it again later.
+  `FamilyTransferAdapter` and the Gate's `ANY_FAMILY_VAULT` rule let tokens and ETH move only
+  between linked vaults.
+- `UniswapV4Adapter`: exact-input single-pool swaps through Universal Router 2.1.2 (`V4_SWAP` with
+  `SWAP_EXACT_IN_SINGLE`, `SETTLE_ALL`, `TAKE_ALL`), so the output is paid to the vault. ERC-20
+  input is approved to Permit2 and through Permit2 to the router for exactly the amount, both spent
+  by the swap; ETH is sent as value. The minimum output is never below the owner's swap rate. The
+  market is the pool key, hook included.
+- `MorphoBlueAdapter`: supply and withdraw of a Morpho Blue market's loan token, with the vault as
+  position owner and receiver and no callback data. The market is the Morpho market id.
+
+Contracts Mortise builds on, all on Robinhood Chain mainnet:
+
+| Contract | Address |
+|---|---|
+| Safe 1.4.1 SafeL2 singleton | `0x29fcB43b46531BcA003ddC8FCB67FFE91900C762` |
+| SafeProxyFactory 1.4.1 | `0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67` |
+| Safe7579 v2.0.0 | `0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003` |
+| EntryPoint v0.7 | `0x0000000071727De22E5E9d8BAf0edAc6f37da032` |
+| Permit2 | `0x000000000022D473030F116dDEE9F6B43aC78BA3` |
+| Uniswap Universal Router 2.1.2 | `0x204FAca1764B154221e35c0d20aBb3c525710498` |
+| Morpho Blue | `0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010` |
+
+## Security
+
+- No external audit yet. Treat the contracts as new code.
+- To report a vulnerability, open a [private security advisory](https://github.com/mortiseagentvault/mortise/security/advisories/new) on this repository rather than a public issue.
+
+## License
+
+[MIT](LICENSE), except `lib/`, which keeps the licenses of its dependencies.
