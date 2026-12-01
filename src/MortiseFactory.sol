@@ -25,7 +25,7 @@ contract MortiseFactory {
         SETUP = setupContract;
     }
 
-    /// @notice Creates the vault for this root key and salt, or returns it if it already exists.
+    /// @notice Creates the vault for this root (see MortiseSetup.setup) and salt, or returns it if it already exists.
     function createVault(bytes calldata rootKey, uint256 salt) external returns (address vault) {
         vault = predictVault(rootKey, salt);
         if (vault.code.length != 0) return vault;

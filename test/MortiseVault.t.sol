@@ -11,6 +11,7 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {SAFE7579} from "../src/interfaces/ISafe.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
+import {Roots} from "./Roots.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
@@ -98,30 +99,31 @@ contract MortiseVaultForkTest is Test {
         assertTrue(ISafe7579View(vault).isModuleInstalled(MODULE_TYPE_EXECUTOR, address(gate), ""), "gate");
         assertTrue(gate.installed(vault), "gate installed");
 
-        MortiseRootValidator.RootKey memory stored = validator.rootKey(vault);
-        assertEq(uint8(stored.keyType), uint8(MortiseRootValidator.KeyType.Ecdsa), "key type");
-        assertEq(stored.signer, root, "root signer");
+        (MortiseRootValidator.Member[] memory members, uint256 threshold) = validator.rootOf(vault);
+        assertEq(members.length, 1, "one key");
+        assertEq(threshold, 1, "threshold");
+        assertEq(uint8(members[0].keyType), uint8(MortiseRootValidator.KeyType.Ecdsa), "key type");
+        assertEq(members[0].signer, root, "root signer");
 
         assertEq(factory.createVault(key, 1), vault, "second call returns the same vault");
     }
 
     function test_CreatePasskeyVault() public {
-        bytes memory key = abi.encode(MortiseRootValidator.KeyType.Passkey, address(0), P256_GX, P256_GY);
-        address vault = factory.createVault(key, 2);
-        MortiseRootValidator.RootKey memory stored = validator.rootKey(vault);
-        assertEq(uint8(stored.keyType), uint8(MortiseRootValidator.KeyType.Passkey), "key type");
-        assertEq(stored.x, P256_GX, "x");
-        assertEq(stored.y, P256_GY, "y");
+        address vault = factory.createVault(Roots.passkey(P256_GX, P256_GY), 2);
+        (MortiseRootValidator.Member[] memory members,) = validator.rootOf(vault);
+        assertEq(uint8(members[0].keyType), uint8(MortiseRootValidator.KeyType.Passkey), "key type");
+        assertEq(members[0].x, P256_GX, "x");
+        assertEq(members[0].y, P256_GY, "y");
     }
 
     function test_RevertWhen_RootKeyInvalid() public {
         bytes32 offCurveY = bytes32(uint256(P256_GY) + 1);
         vm.expectRevert();
-        factory.createVault(abi.encode(MortiseRootValidator.KeyType.Passkey, address(0), P256_GX, offCurveY), 3);
+        factory.createVault(Roots.passkey(P256_GX, offCurveY), 3);
         vm.expectRevert();
-        factory.createVault(abi.encode(MortiseRootValidator.KeyType.Ecdsa, address(0), bytes32(0), bytes32(0)), 3);
+        factory.createVault(Roots.single(MortiseRootValidator.KeyType.Ecdsa, address(0), bytes32(0), bytes32(0)), 3);
         vm.expectRevert();
-        factory.createVault(abi.encode(MortiseRootValidator.KeyType.Ecdsa, root, P256_GX, bytes32(0)), 3);
+        factory.createVault(Roots.single(MortiseRootValidator.KeyType.Ecdsa, root, P256_GX, bytes32(0)), 3);
     }
 
     function test_RevertWhen_SetupCalledDirectly() public {
@@ -134,8 +136,9 @@ contract MortiseVaultForkTest is Test {
         vm.deal(vault, 1 ether);
         address agent = makeAddr("agent");
 
-        PackedUserOperation memory op =
-            _userOp(vault, address(validator), address(gate), abi.encodeCall(MortiseGate.setAgent, (agent, true)));
+        PackedUserOperation memory op = _userOp(
+            vault, address(validator), address(gate), abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max))
+        );
         op.signature = _sign(rootPk, ECDSA.toEthSignedMessageHash(ENTRY_POINT.getUserOpHash(op)));
         _handle(op, "");
         assertTrue(gate.isAgent(vault, agent), "agent set by root");
@@ -147,7 +150,10 @@ contract MortiseVaultForkTest is Test {
         (, uint256 intruderPk) = makeAddrAndKey("intruder");
 
         PackedUserOperation memory op = _userOp(
-            vault, address(validator), address(gate), abi.encodeCall(MortiseGate.setAgent, (makeAddr("agent"), true))
+            vault,
+            address(validator),
+            address(gate),
+            abi.encodeCall(MortiseGate.setAgent, (makeAddr("agent"), type(uint64).max))
         );
         op.signature = _sign(intruderPk, ECDSA.toEthSignedMessageHash(ENTRY_POINT.getUserOpHash(op)));
         _handle(op, abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
@@ -159,8 +165,12 @@ contract MortiseVaultForkTest is Test {
         (, uint256 intruderPk) = makeAddrAndKey("intruder");
 
         // Nonce key 0 selects no validator, so Safe7579 falls back to Safe's own checkSignatures.
-        PackedUserOperation memory op =
-            _userOp(vault, address(0), address(gate), abi.encodeCall(MortiseGate.setAgent, (makeAddr("agent"), true)));
+        PackedUserOperation memory op = _userOp(
+            vault,
+            address(0),
+            address(gate),
+            abi.encodeCall(MortiseGate.setAgent, (makeAddr("agent"), type(uint64).max))
+        );
         op.signature = abi.encodePacked(uint48(0), uint48(0), _sign(intruderPk, ENTRY_POINT.getUserOpHash(op)));
         _handle(op, abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
     }
@@ -168,7 +178,7 @@ contract MortiseVaultForkTest is Test {
     function test_RevertWhen_SafeTransactionSigned() public {
         address vault = factory.createVault(_ecdsaKey(root), 7);
         address sealedOwner = factory.SEALED_OWNER();
-        bytes memory data = abi.encodeCall(MortiseGate.setAgent, (makeAddr("agent"), true));
+        bytes memory data = abi.encodeCall(MortiseGate.setAgent, (makeAddr("agent"), type(uint64).max));
         (, uint256 intruderPk) = makeAddrAndKey("intruder");
 
         // ECDSA signature from a key that is not the owner.
@@ -188,11 +198,11 @@ contract MortiseVaultForkTest is Test {
 
     function test_RevertWhen_SettingsCalledByOthers() public {
         vm.expectRevert(abi.encodeWithSelector(MortiseGate.NotInstalled.selector, address(this)));
-        gate.setAgent(makeAddr("agent"), true);
+        gate.setAgent(makeAddr("agent"), type(uint64).max);
     }
 
     function _ecdsaKey(address signer) internal pure returns (bytes memory) {
-        return abi.encode(MortiseRootValidator.KeyType.Ecdsa, signer, bytes32(0), bytes32(0));
+        return Roots.ecdsa(signer);
     }
 
     function _userOp(address vault, address nonceValidator, address target, bytes memory data)

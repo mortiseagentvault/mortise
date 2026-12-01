@@ -22,7 +22,7 @@ contract MortiseSetup {
         SELF = address(this);
     }
 
-    /// @param rootKey Install data for the root validator: abi.encode(keyType, signer, x, y).
+    /// @param rootKey Install data for the root validator: abi.encode(Member[] members, uint256 threshold).
     function setup(bytes calldata rootKey) external {
         if (address(this) == SELF) revert OnlyDelegatecall();
         ISafe(address(this)).enableModule(SAFE7579);

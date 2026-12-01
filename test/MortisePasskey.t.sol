@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {Base64} from "solady/utils/Base64.sol";
 import {P256} from "solady/utils/P256.sol";
 import {WebAuthn} from "solady/utils/WebAuthn.sol";
+import {ECDSA} from "solady/utils/ECDSA.sol";
 import {ModeLib} from "erc7579/lib/ModeLib.sol";
 import {ExecutionLib} from "erc7579/lib/ExecutionLib.sol";
 import {IERC7579Account, Execution} from "erc7579/interfaces/IERC7579Account.sol";
@@ -12,6 +13,7 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {SAFE7579} from "../src/interfaces/ISafe.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
+import {Roots} from "./Roots.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
@@ -61,7 +63,7 @@ contract MortisePasskeyForkTest is Test {
         bundler = makeAddr("bundler");
         passkeyPk = _p256Key("mortise passkey root");
         (passkeyX, passkeyY) = _publicKey(passkeyPk);
-        vault = factory.createVault(abi.encode(MortiseRootValidator.KeyType.Passkey, address(0), passkeyX, passkeyY), 1);
+        vault = factory.createVault(Roots.passkey(passkeyX, passkeyY), 1);
         vm.deal(vault, 1 ether);
     }
 
@@ -124,6 +126,36 @@ contract MortisePasskeyForkTest is Test {
         _handle(op, abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
     }
 
+    /// @dev K7: a two-of-three root mixing a passkey and ECDSA keys. Each kind signs the same userOp.
+    function test_MultisigMixesPasskeyAndEcdsa() public {
+        (address a, uint256 aPk) = makeAddrAndKey("member a");
+        (address b,) = makeAddrAndKey("member b");
+        MortiseRootValidator.Member[] memory members = new MortiseRootValidator.Member[](3);
+        members[0] = MortiseRootValidator.Member(MortiseRootValidator.KeyType.Passkey, address(0), passkeyX, passkeyY);
+        members[1] = MortiseRootValidator.Member(MortiseRootValidator.KeyType.Ecdsa, a, bytes32(0), bytes32(0));
+        members[2] = MortiseRootValidator.Member(MortiseRootValidator.KeyType.Ecdsa, b, bytes32(0), bytes32(0));
+        address multi = factory.createVault(abi.encode(members, uint256(2)), 2);
+        vm.deal(multi, 1 ether);
+
+        address agent = makeAddr("agent");
+        PackedUserOperation memory op = _settingsOpFor(multi, agent);
+        bytes32 hash = ENTRY_POINT.getUserOpHash(op);
+        (WebAuthn.WebAuthnAuth memory auth,) = _assertion(passkeyPk, hash, USER_PRESENT_AND_VERIFIED, "webauthn.get");
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(aPk, ECDSA.toEthSignedMessageHash(hash));
+
+        MortiseRootValidator.MemberSignature[] memory one = new MortiseRootValidator.MemberSignature[](1);
+        one[0] = MortiseRootValidator.MemberSignature(0, abi.encode(auth));
+        op.signature = abi.encode(one);
+        _handle(op, abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
+
+        MortiseRootValidator.MemberSignature[] memory two = new MortiseRootValidator.MemberSignature[](2);
+        two[0] = MortiseRootValidator.MemberSignature(0, abi.encode(auth));
+        two[1] = MortiseRootValidator.MemberSignature(1, abi.encodePacked(r, s, v));
+        op.signature = abi.encode(two);
+        _handle(op, "");
+        assertTrue(gate.isAgent(multi, agent), "passkey and ECDSA signed together");
+    }
+
     /// @dev A WebAuthn assertion over `challenge`, shaped like a browser's: rpIdHash, flags and a zero
     /// counter as authenticator data, and the standard client data JSON. The signature is low-s.
     function _assertion(uint256 pk, bytes32 challenge, bytes1 flags, string memory assertionType)
@@ -167,11 +199,15 @@ contract MortisePasskeyForkTest is Test {
     }
 
     function _settingsOp(address agent) internal view returns (PackedUserOperation memory) {
+        return _settingsOpFor(vault, agent);
+    }
+
+    function _settingsOpFor(address account, address agent) internal view returns (PackedUserOperation memory) {
         Execution[] memory executions = new Execution[](1);
-        executions[0] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setAgent, (agent, true)));
+        executions[0] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max)));
         return PackedUserOperation({
-            sender: vault,
-            nonce: ISafe7579Nonce(SAFE7579).getNonce(vault, address(validator)),
+            sender: account,
+            nonce: ISafe7579Nonce(SAFE7579).getNonce(account, address(validator)),
             initCode: "",
             callData: abi.encodeCall(
                 IERC7579Account.execute, (ModeLib.encodeSimpleBatch(), ExecutionLib.encodeBatch(executions))

@@ -15,7 +15,9 @@ methods {
     function epoch(address) external returns (uint256) envfree;
     function parentVault(address) external returns (address) envfree;
     function parentEpoch(address) external returns (uint256) envfree;
-    function isAgent(address, address) external returns (bool) envfree;
+    function agentUntil(address, address) external returns (uint64) envfree;
+    function isPaused(address) external returns (bool) envfree;
+    function pauser(address) external returns (address) envfree;
     function isModule(address, address) external returns (bool) envfree;
     function canUse(address, address, address) external returns (bool) envfree;
     function isMarket(address, address, bytes32) external returns (bool) envfree;
@@ -85,10 +87,11 @@ function ruleAllows(uint256 j, address vault, address[] tokens, address target, 
     return ruleTarget == target;
 }
 
-/// No call can change the settings of a vault other than the caller: not the agents, modules, adapter
-/// access, markets, price floors, cap limits and periods, not the install state or epoch. External calls
-/// made by execute and trigger are assumed not to reenter the Gate; a contract they call can still change
-/// its own settings, as it can at any other time.
+/// No call can change the settings of a vault other than the caller: not the agents and their times,
+/// modules, adapter access, markets, price floors, cap limits and periods, pause state and pauser, not the
+/// install state or epoch. The one exception is the vault's pauser, which can pause it and nothing else.
+/// External calls made by execute and trigger are assumed not to reenter the Gate; a contract they call can
+/// still change its own settings, as it can at any other time.
 rule onlyTheVaultChangesItsSettings(method f, env e, calldataarg args, address v, address a, address b,
     address c, bytes32 m) filtered { f -> f.contract == currentContract }
 {
@@ -96,7 +99,9 @@ rule onlyTheVaultChangesItsSettings(method f, env e, calldataarg args, address v
 
     bool installedBefore = installed(v);
     uint256 epochBefore = epoch(v);
-    bool agentBefore = isAgent(v, a);
+    uint64 untilBefore = agentUntil(v, a);
+    bool pausedBefore = isPaused(v);
+    address pauserBefore = pauser(v);
     bool moduleBefore = isModule(v, a);
     bool canUseBefore = canUse(v, a, b);
     bool marketBefore = isMarket(v, a, m);
@@ -108,7 +113,9 @@ rule onlyTheVaultChangesItsSettings(method f, env e, calldataarg args, address v
     MortiseGate.Cap capAfter = cap(v, a, c);
     assert installed(v) == installedBefore;
     assert epoch(v) == epochBefore;
-    assert isAgent(v, a) == agentBefore;
+    assert agentUntil(v, a) == untilBefore;
+    assert pauser(v) == pauserBefore;
+    assert isPaused(v) == pausedBefore || (isPaused(v) && pauserBefore != 0 && e.msg.sender == pauserBefore);
     assert isModule(v, a) == moduleBefore;
     assert canUse(v, a, b) == canUseBefore;
     assert isMarket(v, a, m) == marketBefore;

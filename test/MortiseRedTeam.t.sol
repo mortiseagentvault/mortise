@@ -19,6 +19,7 @@ import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOper
 import {SAFE7579, SAFE_GUARD_SLOT, ISafe} from "../src/interfaces/ISafe.sol";
 import {Action, CallRule, Plan, IMortiseAdapter, IMortiseModule, ANY_TOKEN} from "../src/interfaces/IMortise.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
+import {Roots} from "./Roots.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
@@ -191,7 +192,7 @@ contract MortiseRedTeamForkTest is Test {
         assertEq(keccak256(abi.encode(_aaplPool())), AAPL_POOL_ID, "AAPL pool key");
 
         Execution[] memory settings = new Execution[](11);
-        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, true)));
+        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max)));
         settings[1] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, address(uniswap), true)));
         settings[2] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, address(hostile), true)));
         settings[3] = _gateCall(abi.encodeCall(MortiseGate.setMarket, (address(uniswap), ETH_POOL_ID, true)));
@@ -214,7 +215,7 @@ contract MortiseRedTeamForkTest is Test {
     }
 
     function test_RevertWhen_TargetIsTheGate() public {
-        _expectForbidden(address(gate), abi.encodeCall(MortiseGate.setAgent, (agent, true)));
+        _expectForbidden(address(gate), abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max)));
     }
 
     function test_RevertWhen_TargetIsSafe7579() public {
@@ -230,13 +231,7 @@ contract MortiseRedTeamForkTest is Test {
     }
 
     function test_RevertWhen_TargetIsTheRootValidator() public {
-        _expectForbidden(
-            address(validator),
-            abi.encodeCall(
-                MortiseRootValidator.setRootKey,
-                (abi.encode(MortiseRootValidator.KeyType.Ecdsa, agent, bytes32(0), bytes32(0)))
-            )
-        );
+        _expectForbidden(address(validator), abi.encodeCall(MortiseRootValidator.setRootKey, (Roots.ecdsa(agent))));
     }
 
     function test_RevertWhen_TargetIsAPreValidationHook() public {
@@ -570,7 +565,7 @@ contract MortiseRedTeamForkTest is Test {
         address other = _createVault(2);
         vm.deal(other, 1 ether);
         Execution[] memory settings = new Execution[](1);
-        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (makeAddr("second"), true)));
+        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (makeAddr("second"), type(uint64).max)));
         PackedUserOperation memory op = _signedBatch(vault, settings);
         _handle(op, "");
 
@@ -667,7 +662,7 @@ contract MortiseRedTeamForkTest is Test {
     }
 
     function _createVault(uint256 salt) internal returns (address) {
-        return factory.createVault(abi.encode(MortiseRootValidator.KeyType.Ecdsa, root, bytes32(0), bytes32(0)), salt);
+        return factory.createVault(Roots.ecdsa(root), salt);
     }
 
     function _gateCall(bytes memory data) internal view returns (Execution memory) {

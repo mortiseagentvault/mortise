@@ -44,7 +44,8 @@ interface IPermit2Allowance {
 /// @title MortiseGate
 /// @notice The only executor of a Mortise vault. Agents and catalog modules propose actions; the Gate
 /// checks each one against the vault's own settings and runs it through an allowed adapter.
-/// @dev Settings change only when the vault itself calls, i.e. when the root key signs.
+/// @dev Settings change only when the vault itself calls, i.e. when the root signs. The one exception is the
+/// vault's pauser, which can only pause.
 contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     address public constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     address public constant ENTRY_POINT = 0x0000000071727De22E5E9d8BAf0edAc6f37da032;
@@ -68,15 +69,18 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     mapping(address vault => uint256) public parentEpoch;
 
     // Settings are keyed by keccak256(vault, epoch) so a reinstall starts from empty settings.
-    mapping(bytes32 key => mapping(address agent => bool)) private _isAgent;
+    // An agent acts while block.timestamp < its time; 0 means not an agent.
+    mapping(bytes32 key => mapping(address agent => uint64)) private _agentUntil;
     mapping(bytes32 key => mapping(address module => bool)) private _isModule;
     mapping(bytes32 key => mapping(address module => bytes)) private _moduleState;
     mapping(bytes32 key => mapping(address actor => mapping(address adapter => bool))) private _canUse;
     mapping(bytes32 key => mapping(address adapter => mapping(bytes32 market => bool))) private _isMarket;
     mapping(bytes32 key => mapping(address actor => mapping(address token => Cap))) private _caps;
     mapping(bytes32 key => mapping(address tokenIn => mapping(address tokenOut => uint256))) private _minRate;
+    mapping(bytes32 key => bool) private _paused;
+    mapping(bytes32 key => address) private _pauser;
 
-    event AgentSet(address indexed vault, address indexed agent, bool enabled);
+    event AgentSet(address indexed vault, address indexed agent, uint64 until);
     event ModuleSet(address indexed vault, address indexed module, bool enabled);
     event AdapterAccessSet(address indexed vault, address indexed actor, address indexed adapter, bool allowed);
     event MarketSet(address indexed vault, address indexed adapter, bytes32 indexed market, bool allowed);
@@ -86,6 +90,9 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     event FamilyLinked(address indexed child, address indexed parentVault, uint256 childCount);
     event FamilyUnlinked(address indexed child, address indexed parentVault, uint256 childCount);
     event ActionExecuted(address indexed vault, address indexed actor, address indexed adapter, bytes32 market);
+    event PauserSet(address indexed vault, address indexed pauser);
+    event Paused(address indexed vault, address indexed by);
+    event Unpaused(address indexed vault);
 
     error NotInstalled(address vault);
     error NotAgent(address agent);
@@ -108,6 +115,8 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     error DuplicateToken(address token);
     error CallNotAllowed(address target, bytes4 selector);
     error MalformedCall(address target);
+    error VaultPaused(address vault);
+    error NotPauser(address caller);
 
     /*//////////////////////////////////////////////////////////////
                                MODULE
@@ -156,7 +165,8 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         returns (bytes[][] memory results)
     {
         bytes32 key = _activeKey(vault);
-        if (!_isAgent[key][msg.sender]) revert NotAgent(msg.sender);
+        if (_paused[key]) revert VaultPaused(vault);
+        if (!_isLiveAgent(key, msg.sender)) revert NotAgent(msg.sender);
         results = new bytes[][](actions.length);
         for (uint256 i; i < actions.length; ++i) {
             results[i] = _runAction(vault, key, msg.sender, actions[i].adapter, actions[i].data);
@@ -167,6 +177,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     /// @return results The return data of every call, per action.
     function trigger(address vault, address module) external nonReentrant returns (bytes[][] memory results) {
         bytes32 key = _activeKey(vault);
+        if (_paused[key]) revert VaultPaused(vault);
         if (!_isModule[key][module]) revert NotModule(module);
         (Action[] memory actions, bytes memory nextState) =
             IMortiseModule(module).propose(vault, _moduleState[key][module]);
@@ -326,9 +337,10 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
                     SETTINGS (CALLED BY THE VAULT ITSELF)
     //////////////////////////////////////////////////////////////*/
 
-    function setAgent(address agent, bool enabled) external {
-        _isAgent[_activeKey(msg.sender)][agent] = enabled;
-        emit AgentSet(msg.sender, agent, enabled);
+    /// @notice Lets `agent` act until `until` (a unix time). 0 removes the agent; type(uint64).max never expires.
+    function setAgent(address agent, uint64 until) external {
+        _agentUntil[_activeKey(msg.sender)][agent] = until;
+        emit AgentSet(msg.sender, agent, until);
     }
 
     function setModule(address module, bool enabled, bytes calldata initState) external {
@@ -364,6 +376,28 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     function setMinRate(address tokenIn, address tokenOut, uint256 rate) external {
         _minRate[_activeKey(msg.sender)][tokenIn][tokenOut] = rate;
         emit MinRateSet(msg.sender, tokenIn, tokenOut, rate);
+    }
+
+    /// @notice Names the one address, besides the vault, that may pause it. address(0) removes it.
+    function setPauser(address newPauser) external {
+        _pauser[_activeKey(msg.sender)] = newPauser;
+        emit PauserSet(msg.sender, newPauser);
+    }
+
+    /// @notice Freezes every agent and module of the vault. The root can still move funds directly.
+    function pause(address vault) external {
+        bytes32 key = _activeKey(vault);
+        address p = _pauser[key];
+        // Without the zero check, an unset pauser would match a caller of address(0).
+        if (msg.sender != vault && (msg.sender != p || p == address(0))) revert NotPauser(msg.sender);
+        _paused[key] = true;
+        emit Paused(vault, msg.sender);
+    }
+
+    /// @notice Only the vault itself, i.e. its root, lifts a pause.
+    function unpause() external {
+        _paused[_activeKey(msg.sender)] = false;
+        emit Unpaused(msg.sender);
     }
 
     /// @notice A sub-vault names its parent; the link exists once the parent accepts.
@@ -415,7 +449,19 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     }
 
     function isAgent(address vault, address agent) external view returns (bool) {
-        return installed[vault] && _isAgent[_key(vault)][agent];
+        return installed[vault] && _isLiveAgent(_key(vault), agent);
+    }
+
+    function agentUntil(address vault, address agent) external view returns (uint64) {
+        return _agentUntil[_key(vault)][agent];
+    }
+
+    function isPaused(address vault) external view returns (bool) {
+        return installed[vault] && _paused[_key(vault)];
+    }
+
+    function pauser(address vault) external view returns (address) {
+        return _pauser[_key(vault)];
     }
 
     function isModule(address vault, address module) external view returns (bool) {
@@ -453,6 +499,12 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
 
     function _key(address vault) internal view returns (bytes32) {
         return keccak256(abi.encode(vault, epoch[vault]));
+    }
+
+    function _isLiveAgent(bytes32 key, address agent) private view returns (bool) {
+        // Agent access is granted for hours or days; seconds of sequencer drift do not matter.
+        // forge-lint: disable-next-line(block-timestamp)
+        return block.timestamp < _agentUntil[key][agent];
     }
 
     /// @dev True when a and b are different vaults of the same family.

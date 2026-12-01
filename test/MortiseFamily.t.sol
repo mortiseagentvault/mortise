@@ -13,6 +13,7 @@ import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOper
 import {SAFE7579} from "../src/interfaces/ISafe.sol";
 import {Action, CallRule, Plan, ANY_FAMILY_VAULT} from "../src/interfaces/IMortise.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
+import {Roots} from "./Roots.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
@@ -90,7 +91,7 @@ contract MortiseFamilyForkTest is Test {
         vm.deal(child, 2 ether);
 
         Execution[] memory settings = new Execution[](12);
-        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, true)));
+        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max)));
         settings[1] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, address(family), true)));
         settings[2] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, address(uniswap), true)));
         settings[3] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, address(hostile), true)));
@@ -390,10 +391,7 @@ contract MortiseFamilyForkTest is Test {
     }
 
     function _createVault(address rootSigner, uint256 salt) internal returns (address) {
-        return
-            factory.createVault(
-                abi.encode(MortiseRootValidator.KeyType.Ecdsa, rootSigner, bytes32(0), bytes32(0)), salt
-            );
+        return factory.createVault(Roots.ecdsa(rootSigner), salt);
     }
 
     function _gateCall(bytes memory data) internal view returns (Execution memory) {

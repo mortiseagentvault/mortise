@@ -13,6 +13,7 @@ import {IMorpho, MarketParams, Id} from "morpho-blue/interfaces/IMorpho.sol";
 import {SAFE7579} from "../src/interfaces/ISafe.sol";
 import {Action} from "../src/interfaces/IMortise.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
+import {Roots} from "./Roots.sol";
 import {MortiseGate, IPermit2Allowance} from "../src/MortiseGate.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
@@ -78,7 +79,7 @@ contract MortiseAdaptersForkTest is Test {
         (root, rootPk) = makeAddrAndKey("root");
         agent = makeAddr("agent");
         bundler = makeAddr("bundler");
-        vault = factory.createVault(abi.encode(MortiseRootValidator.KeyType.Ecdsa, root, bytes32(0), bytes32(0)), 1);
+        vault = factory.createVault(Roots.ecdsa(root), 1);
         vm.deal(vault, 2 ether);
 
         assertEq(keccak256(abi.encode(_ethPool())), ETH_POOL_ID, "ETH pool key");
@@ -86,7 +87,7 @@ contract MortiseAdaptersForkTest is Test {
         assertEq(keccak256(abi.encode(_market())), MARKET_ID, "market params");
 
         Execution[] memory settings = new Execution[](10);
-        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, true)));
+        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max)));
         settings[1] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, address(uniswap), true)));
         settings[2] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, address(morpho), true)));
         settings[3] = _gateCall(abi.encodeCall(MortiseGate.setMarket, (address(uniswap), ETH_POOL_ID, true)));
@@ -183,7 +184,7 @@ contract MortiseAdaptersForkTest is Test {
 
     function test_RevertWhen_AgentRevokedOrUnknown() public {
         Execution[] memory settings = new Execution[](1);
-        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, false)));
+        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, 0)));
         _rootBatch(settings);
         vm.expectRevert(abi.encodeWithSelector(MortiseGate.NotAgent.selector, agent));
         _runExpectingRevert(address(uniswap), abi.encode(_ethPool(), true, uint128(0.01 ether), uint128(0)));

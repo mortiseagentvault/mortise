@@ -14,7 +14,7 @@
   <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-5E5CE6" alt="ERC-7579"></a>
   <a href="https://github.com/safe-global/safe-smart-account"><img src="https://img.shields.io/badge/Safe-1.4.1-10142E" alt="Safe 1.4.1"></a>
   <a href="certora"><img src="https://img.shields.io/badge/Certora-9%20rules%20verified-5E5CE6" alt="Certora: 9 rules verified"></a>
-  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-14%20checks%20passing-5E5CE6" alt="Halmos: 14 checks passing"></a>
+  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-24%20checks%20passing-5E5CE6" alt="Halmos: 24 checks passing"></a>
   <a href="foundry.toml"><img src="https://img.shields.io/badge/Solidity-0.8.28-3E4248" alt="Solidity 0.8.28"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3E4248" alt="MIT license"></a>
 </p>
@@ -45,8 +45,8 @@ out again in a single signature. Plugging and unplugging never moves the assets.
   revocation, takes effect in the same block.
 
 Underneath, every agent action passes one policy engine, the Mortise Gate, before the vault runs
-it. The Mortise contracts (factory, setup, root validator, Gate and adapters) are immutable: no
-proxy, no admin key, no upgrade path.
+it. The Mortise contracts (factory, setup, root validator, Gate, timelock and adapters) are
+immutable: no proxy, no admin key, no upgrade path.
 
 ## How it works
 
@@ -83,13 +83,18 @@ flowchart TB
 
 | Setting | What it decides |
 |---|---|
-| Agents | Which addresses may act for the vault. Revoked agents stop at once. |
+| Root | One key or up to ten, ECDSA or passkey, and how many of them must sign. |
+| Guardians | Who can replace a lost root, how many must agree, and how long the change waits (7 to 90 days). The root can cancel it. |
+| Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Adapters | Which protocol connectors each agent or module may use. |
 | Markets | Which Uniswap v4 pools (by full pool key, hook included) and Morpho Blue markets are open, and which tokens may move between family vaults. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair. |
 | Strategy modules | Automations that propose actions on their own; anyone may trigger one, and its actions pass the same checks. |
 | Family | Linked sub-vaults that can send funds to each other, and nowhere else through the family adapter. |
+| Pause | One switch that freezes every agent and module. The vault or a pauser it names can press it; only the root lifts it. |
+| Gas | Optional paymaster-only mode: every root operation must name a paymaster, so the vault's own ETH never pays gas. |
+| Timelock | Optional, and needs paymaster-only mode. Changes that widen what the vault allows wait a delay the owner picks (1 to 30 days); tightening, and withdrawals to the owner's registered addresses, run at once. |
 
 ## Guarantees
 
@@ -100,14 +105,14 @@ flowchart TB
 | I3 | No approval outlives the batch: every ERC-20 and Permit2 approve in it must end at zero. |
 | I4 | The vault never signs ERC-1271 messages, so no off-chain permit can move its funds. |
 | I5 | Limits count raw balance changes, so fee-on-transfer and stock tokens are charged exactly. |
-| I6 | Agents and modules cannot change settings, install modules or rotate the root key. |
-| I7 | The root key can always move the vault's assets directly, without the Gate, whatever the Gate, the adapters or the agents do. |
+| I6 | Agents and modules cannot change settings, install modules or rotate the root; a pauser can only pause. Guardians replace the root only after their delay, which the root can cancel. |
+| I7 | The root can always move the vault's assets directly, without the Gate, whatever the Gate, the adapters or the agents do. With the timelock, to its registered addresses at once and elsewhere after the delay. |
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, and the optional `MortiseTimelock` hook |
 | `src/adapters/` | `UniswapV4Adapter`, `MorphoBlueAdapter`, `FamilyTransferAdapter` |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
@@ -129,22 +134,23 @@ ALCHEMY_RPC=<archive-rpc-url> FORK_BLOCK=<recent-block> forge test
 
 The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` in `foundry.toml`).
 Most suites fork block 125574635, so the endpoint must serve archive state. `MortiseVault.t.sol`
-forks `FORK_BLOCK`, any recent block. The URL may carry an API key; nothing in the tests prints it.
+and `MortiseSecurity.t.sol` fork `FORK_BLOCK`, any recent block. The URL may carry an API key; nothing in the tests prints it.
 
 ```bash
-FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract MortiseHalmosTest --loop 4
+FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract MortiseHalmosTest
 certoraRun certora/confs/MortiseGate.conf
 ```
 
 | Suite | What it covers |
 |---|---|
 | `MortiseVault.t.sol` | Vault creation, ECDSA and passkey roots, user operations through EntryPoint v0.7, the sealed Safe owner path |
-| `MortisePasskey.t.sol` | WebAuthn root keys: wrong key, wrong operation, missing user verification, registration assertions, malleated signatures |
+| `MortisePasskey.t.sol` | WebAuthn root keys: wrong key, wrong operation, missing user verification, registration assertions, malleated signatures, a two-of-three root mixing a passkey with ECDSA keys |
 | `MortiseAdapters.t.sol` | Swaps ETH to USDG and USDG to USDe on Uniswap v4, supply and withdraw on Morpho Blue, limits, swap rates, root withdrawal without the Gate |
 | `MortiseFamily.t.sol` | Linking, unlinking, one-level families, transfers to parent and siblings, a removed Gate ending the family |
 | `MortiseRedTeam.t.sol` | 34 tests, 29 of them attacks on the Gate: forbidden targets, calls outside the rules, undeclared ETH and tokens, leftover approvals, reentry, replayed operations, ERC-1271 on every path |
 | `MortiseFuzz.t.sol` | Random plans against the Gate's rules and the adapters' recipients |
-| `MortiseHalmos.t.sol` | 14 symbolic properties: settings isolation, reinstall, family structure, adapter recipients, the validator |
+| `MortiseSecurity.t.sol` | Multisig roots, guardian recovery, agent expiry, the pause button, and the timelock: every widening change refused without a schedule, scheduled changes run once in their window, tightening and withdrawals to registered addresses at once, a stolen root that cannot drain the vault or outrun the guardians, paymaster-only gas |
+| `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation, reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `certora/` | 9 rules: the call, approval, limit and swap checks, settings changed only by their own vault, family links never ahead of their parent and ended by a removed Gate |
 
 ## Components in detail
@@ -156,10 +162,13 @@ certoraRun certora/confs/MortiseGate.conf
   installs the root validator and the Gate with no ERC-7484 registry. The Safe's only owner is a
   sealed address with no code and no key, so the Safe's own signature path never passes and the
   root validator is the one way in.
-- `MortiseRootValidator`: one root key per vault, an ECDSA address or a WebAuthn passkey verified on
-  the P-256 curve through Solady's WebAuthn and the RIP-7212 precompile at `0x100`. It validates
-  ERC-4337 user operations signed by that key and refuses every ERC-1271 message. Only the vault
-  itself can replace its key.
+- `MortiseRootValidator`: the vault's root, one to ten keys with a threshold. Each key is an ECDSA
+  address or a WebAuthn passkey verified on the P-256 curve through Solady's WebAuthn and the
+  RIP-7212 precompile at `0x100`. It validates ERC-4337 user operations signed by enough distinct
+  keys, accepts only Safe7579's `execute`, `installModule` and `uninstallModule` as their calls, and
+  refuses every ERC-1271 message. Only the vault itself can replace its root, except
+  through recovery: guardians the root names approve one exact new root, the change waits 7 to 90
+  days, and the root can cancel it until then.
 - `MortiseGate`: the vault's only executor and its policy engine. `execute` runs actions from an
   enabled agent; `trigger` runs what an enabled strategy module proposes (called by STATICCALL,
   with its state kept in the Gate). For every action the Gate asks the adapter for a plan: the
@@ -169,8 +178,17 @@ certoraRun certora/confs/MortiseGate.conf
   reads the balances of the declared tokens, runs the calls as one batch through
   `executeFromExecutor`, reads them again, charges each decrease to the actor's limit for that token
   and period, checks the swap rate for swaps, and requires every ERC-20 and Permit2 approval in the
-  batch to be back at zero. Settings are stored per vault and per install, so a vault that removes
+  batch to be back at zero. Agents act until a time the owner sets, and a pause freezes every agent
+  and module of the vault. Settings are stored per vault and per install, so a vault that removes
   and reinstalls the Gate starts from empty settings.
+- `MortiseTimelock`: an optional ERC-7579 hook that checks every root user operation. Tightening the
+  Gate, scheduling, cancelling schedules, and withdrawing ETH or tokens to the owner's registered
+  addresses run at once. Anything else, such as a new agent, module or root, a change to the delay,
+  the guardians or the registered addresses, cancelling a recovery or a transfer elsewhere, must be
+  scheduled first and runs once, after the delay and before the schedule expires. It installs only
+  in paymaster-only mode, since gas is paid before any hook runs. A stolen root key therefore cannot
+  move funds out before the delay ends, while the owner can move everything to a registered address
+  at once and clear the thief's schedules until the guardians replace the key.
 - Families: a vault proposes a parent and the parent accepts it, one level deep. Either side can
   unlink, and a link ends when the parent removes the Gate, even if it installs it again later.
   `FamilyTransferAdapter` and the Gate's `ANY_FAMILY_VAULT` rule let tokens and ETH move only
