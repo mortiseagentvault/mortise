@@ -28,8 +28,9 @@ interface IERC20Transfer {
     function transfer(address to, uint256 amount) external returns (bool);
 }
 
-/// @notice Symbolic proofs with Halmos for Tahap 5: what a parent can make a sub-vault call, the one-level rule,
-/// the parent-only rule, the timelock's reading of sub-vault calls, and signatures bound to one vault.
+/// @notice Symbolic proofs with Halmos for sub-vaults and signing: what a parent can make a sub-vault call, the
+/// one-level rule, the parent-only rule, the timelock's reading of sub-vault calls, and signatures bound to one
+/// vault.
 /// No fork: the fork tests cover the paths through Safe and Safe7579.
 /// @custom:halmos --loop 4
 contract MortiseHalmosSubVaultsTest is Test {

@@ -240,7 +240,7 @@ contract MortiseSubVaultsForkTest is Test {
         bad[4] = Execution(child, 1, abi.encodeCall(IERC7579Account.installModule, (MODULE_TYPE_EXECUTOR, agent, "")));
         // A hook on the sub-vault runs before every exec; one that reverts would lock the parent out.
         bad[5] = Execution(child, 0, abi.encodeCall(IERC7579Account.installModule, (MODULE_TYPE_HOOK, agent, "")));
-        // Found by the Tahap 5 review: Safe7579's multi-type install (type 0) would remove the module too.
+        // Found in review: Safe7579's multi-type install (type 0) would remove the module too.
         uint256[] memory types = new uint256[](1);
         types[0] = MODULE_TYPE_EXECUTOR;
         bytes[] memory contexts = new bytes[](1);
@@ -285,7 +285,7 @@ contract MortiseSubVaultsForkTest is Test {
         assertFalse(subVaults.isSubVault(impostor), "not a sub-vault");
         assertTrue(subVaults.isSubVault(child), "the real one");
 
-        // Found by the Tahap 5 review: a sub-vault someone deployed straight through the Safe factory is still
+        // Found in review: a sub-vault someone deployed straight through the Safe factory is still
         // marked once createSubVault sees it, since only it can sit at the predicted address.
         address[] memory owners = new address[](1);
         owners[0] = subVaults.SEALED_OWNER();

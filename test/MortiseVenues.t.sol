@@ -41,7 +41,7 @@ interface IERC20Like {
     function allowance(address owner, address spender) external view returns (uint256);
 }
 
-/// @notice The Tahap 4 swap venues on a Robinhood Chain fork, run through the Gate by an agent: Uniswap v3
+/// @notice The swap venues on a Robinhood Chain fork, run through the Gate by an agent: Uniswap v3
 /// pools of the official factory, a Long.xyz pool on Uniswap v4 with its hook, and Pons V2 bonding curves
 /// paired with ETH and with USDG. Pools, curves and tokens were read from chain data on 1 Dec 2026.
 contract MortiseVenuesForkTest is Test {

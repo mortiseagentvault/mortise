@@ -53,7 +53,7 @@ interface IERC20 {
     function approve(address spender, uint256 amount) external returns (bool);
 }
 
-/// @notice The security modules of Tahap 3 on a Robinhood Chain fork, through the real EntryPoint, Safe and
+/// @notice The security modules on a Robinhood Chain fork, through the real EntryPoint, Safe and
 /// Safe7579: multisig roots, guardian recovery, agent expiry, the pause button, and the timelock hook with its
 /// destination list.
 contract MortiseSecurityForkTest is Test {
@@ -601,7 +601,7 @@ contract MortiseSecurityForkTest is Test {
         assertTrue(ISafe7579Hooks(vault).isModuleInstalled(MODULE_TYPE_HOOK, address(timelock), ""), "hook stays");
     }
 
-    /// @dev Found by the Tahap 5 review: a signer that answered while the timelock was on would let a stolen
+    /// @dev Found in review: a signer that answered while the timelock was on would let a stolen
     /// root remove the hook through Safe7579's one-day emergency path. The signer stays silent under a hook.
     function test_RevertWhen_SignerUsedToRemoveTheTimelock() public {
         MortiseSigner signer = new MortiseSigner(address(validator));
