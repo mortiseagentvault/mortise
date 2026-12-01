@@ -25,6 +25,7 @@
   <a href="#repository-layout">Layout</a> ·
   <a href="#build-and-test">Build and test</a> ·
   <a href="#components-in-detail">Components</a> ·
+  <a href="#deployment">Deployment</a> ·
   <a href="#security">Security</a>
 </p>
 
@@ -338,6 +339,41 @@ Across SpokePool are upgradeable contracts run by their own teams.
 singleton factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its
 constructor arguments and the salt, so it is the same whoever sends the transactions, and a run that stops
 halfway can simply be repeated. The deposit router starts at a 10 bps fee with a $10,000 limit per vault.
+
+Mortise is deployed on Robinhood Chain mainnet from commit `5fbb21f`, in blocks 127492191 to 127492427. The
+source of every contract below, Safe7579 included, is verified on [Sourcify](https://sourcify.dev), and the
+addresses are also in [`deployments/4663.json`](deployments/4663.json). The deposit router's owner is
+`0x7441f34bE1d3aCD537c62f8F1a524FF258147E32` and its fees go to `0x3c631944b878276B21971bDc6533511138dC3070`.
+
+| Contract | Address |
+|---|---|
+| MortiseFactory | [`0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8`](https://robinhoodchain.blockscout.com/address/0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8) |
+| MortiseSetup | [`0x0085085ce5771B03Fb0E9f4DbA802189cb9F9Dc5`](https://robinhoodchain.blockscout.com/address/0x0085085ce5771B03Fb0E9f4DbA802189cb9F9Dc5) |
+| MortiseRootValidator | [`0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC`](https://robinhoodchain.blockscout.com/address/0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC) |
+| MortiseGate | [`0x5713DF62cFa2dACe935fc207543817dd6348b567`](https://robinhoodchain.blockscout.com/address/0x5713DF62cFa2dACe935fc207543817dd6348b567) |
+| MortiseTimelock | [`0x45d02022232D78AA78716B837DDD63fb57Af40Be`](https://robinhoodchain.blockscout.com/address/0x45d02022232D78AA78716B837DDD63fb57Af40Be) |
+| MortiseSubVaults | [`0x7d42FD334B2e342234eb47c0Caf4b3012260F81b`](https://robinhoodchain.blockscout.com/address/0x7d42FD334B2e342234eb47c0Caf4b3012260F81b) |
+| MortiseSigner | [`0x4b26cb1c6f31d1749F741cC7dF5e25B4CbfF827a`](https://robinhoodchain.blockscout.com/address/0x4b26cb1c6f31d1749F741cC7dF5e25B4CbfF827a) |
+| MortiseDepositRouter | [`0x34f6Da2b9EE2e97d77b0320B05A1584804f4D89d`](https://robinhoodchain.blockscout.com/address/0x34f6Da2b9EE2e97d77b0320B05A1584804f4D89d) |
+| UniswapV3Adapter | [`0x61DCf90FeE816EbD025766663cDF0598AE916f79`](https://robinhoodchain.blockscout.com/address/0x61DCf90FeE816EbD025766663cDF0598AE916f79) |
+| UniswapV3LiquidityAdapter | [`0x6581543E5b0b42E3dD066e1eF6AF4C6a60309aF2`](https://robinhoodchain.blockscout.com/address/0x6581543E5b0b42E3dD066e1eF6AF4C6a60309aF2) |
+| UniswapV4Adapter | [`0x0A2C90C1CF8a827515971d9913E988f716DF73f6`](https://robinhoodchain.blockscout.com/address/0x0A2C90C1CF8a827515971d9913E988f716DF73f6) |
+| UniswapV4LiquidityAdapter | [`0x0Af90790a50295D396408a71F9cCC7b49bF4ec19`](https://robinhoodchain.blockscout.com/address/0x0Af90790a50295D396408a71F9cCC7b49bF4ec19) |
+| PonsV2Adapter | [`0x16Cb81C4C61FA7064D7325B8fA344E45833A391D`](https://robinhoodchain.blockscout.com/address/0x16Cb81C4C61FA7064D7325B8fA344E45833A391D) |
+| PonsV2Trader | [`0x86775d6Ce307aAc55a42eB86612FC2b3aB55677a`](https://robinhoodchain.blockscout.com/address/0x86775d6Ce307aAc55a42eB86612FC2b3aB55677a) |
+| FlapAdapter | [`0x869bb75F26D03a4B23952f1A29960bE015eE2bDa`](https://robinhoodchain.blockscout.com/address/0x869bb75F26D03a4B23952f1A29960bE015eE2bDa) |
+| MorphoBlueAdapter | [`0xA972dF5d1196f5a0247de2d81fDAf801796C1D16`](https://robinhoodchain.blockscout.com/address/0xA972dF5d1196f5a0247de2d81fDAf801796C1D16) |
+| Erc4626Adapter | [`0xD4d2827b2a8580bd6DbF2F0Bdcce239F795aAa61`](https://robinhoodchain.blockscout.com/address/0xD4d2827b2a8580bd6DbF2F0Bdcce239F795aAa61) |
+| TransferAdapter | [`0x9171159781C91133009EEfEb528397b256aEf347`](https://robinhoodchain.blockscout.com/address/0x9171159781C91133009EEfEb528397b256aEf347) |
+| WethAdapter | [`0xcb7EE95d267676Cc875a64A293A353604d497F30`](https://robinhoodchain.blockscout.com/address/0xcb7EE95d267676Cc875a64A293A353604d497F30) |
+| AcrossAdapter | [`0x3716d6CD2D06CEC9a1e9067eaEdD2D2F7467bD21`](https://robinhoodchain.blockscout.com/address/0x3716d6CD2D06CEC9a1e9067eaEdD2D2F7467bD21) |
+| FamilyTransferAdapter | [`0x398f4003F11197d70744D14423114D81280B5042`](https://robinhoodchain.blockscout.com/address/0x398f4003F11197d70744D14423114D81280B5042) |
+| DcaModule | [`0xC319309684725a0cF3F712F630A9e7c63ACE345a`](https://robinhoodchain.blockscout.com/address/0xC319309684725a0cF3F712F630A9e7c63ACE345a) |
+| AutomationModule | [`0x2aFf436334EbcafA4233363fcAf95bFE63219d7d`](https://robinhoodchain.blockscout.com/address/0x2aFf436334EbcafA4233363fcAf95bFE63219d7d) |
+| RebalanceModule | [`0xe6e501a2A6422587E8c81813B805D52B4b4fFc57`](https://robinhoodchain.blockscout.com/address/0xe6e501a2A6422587E8c81813B805D52B4b4fFc57) |
+
+Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
+already exists:
 
 ```bash
 MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \
