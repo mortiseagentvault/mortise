@@ -282,7 +282,7 @@ contract UniswapV3LiquidityAdapter is IMortiseAdapter {
     }
 
     /// @dev sqrtPriceX96 is the square root of token1 per token0 in raw units; a floor is the minimum raw out per
-    /// 1e18 raw in.
+    /// 1e36 raw in.
     function _checkBand(address vault, address pool, address token0, address token1) private view {
         uint256 rate01 = IMinRateV3Lp(GATE).minRate(vault, token0, token1);
         uint256 rate10 = IMinRateV3Lp(GATE).minRate(vault, token1, token0);
@@ -292,9 +292,9 @@ contract UniswapV3LiquidityAdapter is IMortiseAdapter {
         (uint160 sqrtPriceX96,,,,,,) = IUniswapV3PoolSlot0(pool).slot0();
         if (sqrtPriceX96 == 0) revert PriceOutOfBand();
         uint256 price01 =
-            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e18, sqrtPriceX96, Q96), sqrtPriceX96, Q96);
+            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e36, sqrtPriceX96, Q96), sqrtPriceX96, Q96);
         uint256 price10 =
-            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e18, Q96, sqrtPriceX96), Q96, sqrtPriceX96);
+            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e36, Q96, sqrtPriceX96), Q96, sqrtPriceX96);
         if (price01 < rate01 || price10 < rate10) revert PriceOutOfBand();
     }
 }

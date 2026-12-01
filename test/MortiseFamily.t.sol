@@ -101,7 +101,7 @@ contract MortiseFamilyForkTest is Test {
         settings[7] = _gateCall(abi.encodeCall(MortiseGate.setMarket, (address(hostile), bytes32(0), true)));
         settings[8] = _gateCall(abi.encodeCall(MortiseGate.setCap, (agent, ETH, 1 ether, 1 days)));
         settings[9] = _gateCall(abi.encodeCall(MortiseGate.setCap, (agent, USDG, 1000e6, 1 days)));
-        settings[10] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 1500e6)));
+        settings[10] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 1500e24)));
         settings[11] = _gateCall(abi.encodeCall(MortiseGate.proposeParent, (parent)));
         _rootBatch(child, childPk, settings);
         _rootBatch(sibling, childPk, _one(_gateCall(abi.encodeCall(MortiseGate.proposeParent, (parent)))));

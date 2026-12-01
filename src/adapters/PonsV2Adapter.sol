@@ -143,7 +143,7 @@ contract PonsV2Adapter is IMortiseAdapter {
 
         address tokenIn = isBuy ? l.pairToken : token;
         address tokenOut = isBuy ? token : l.pairToken;
-        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRatePons(GATE).minRate(vault, tokenIn, tokenOut), 1e18);
+        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRatePons(GATE).minRate(vault, tokenIn, tokenOut), 1e36);
         if (floor > minOut) minOut = floor;
 
         bytes memory call = isBuy

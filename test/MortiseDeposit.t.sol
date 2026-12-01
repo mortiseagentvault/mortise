@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {SAFE7579} from "../src/interfaces/ISafe.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
@@ -9,7 +9,11 @@ import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
 import {MortiseDepositRouter} from "../src/MortiseDepositRouter.sol";
 import {Roots} from "./Roots.sol";
-import {Feeds} from "./Feeds.sol";
+import {Feeds} from "../script/Feeds.sol";
+
+interface IUsdFeed {
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80);
+}
 
 interface IStockToken {
     function oraclePaused() external view returns (bool);
@@ -148,6 +152,36 @@ contract MortiseDepositForkTest is Test {
     }
 
     /// @dev With no cap there is nothing to count, so an old feed does not stop a deposit.
+    /// @dev Found in review: USDG/USD has a 24-hour heartbeat and updates up to 30 seconds late, so an answer
+    /// exactly a day old must still count; past 26 hours it does not.
+    function test_UsdgDepositsJustAfterTheHeartbeat() public {
+        (,,, uint256 updatedAt,) = IUsdFeed(0x61B7e5650328764B076A108EFF5fa7282a1B9aD2).latestRoundData();
+        deal(USDG, alice, 200e6);
+        vm.startPrank(alice);
+        IToken(USDG).approve(address(router), 200e6);
+        vm.warp(updatedAt + 1 days + 30);
+        router.deposit(vault, USDG, 100e6);
+        vm.warp(updatedAt + 26 hours + 1);
+        vm.expectRevert(abi.encodeWithSelector(MortiseDepositRouter.NoPrice.selector, USDG));
+        router.deposit(vault, USDG, 100e6);
+        vm.stopPrank();
+    }
+
+    function test_ConstructorLogsEveryFeed() public {
+        (address[] memory tokens, MortiseDepositRouter.Feed[] memory feeds) = Feeds.list();
+        vm.recordLogs();
+        new MortiseDepositRouter(address(gate), owner, treasury, 10, CAP, tokens, feeds);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 seen = 0;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics[0] != MortiseDepositRouter.FeedSet.selector) continue;
+            assertEq(address(uint160(uint256(logs[i].topics[1]))), tokens[seen], "token");
+            assertEq(address(uint160(uint256(logs[i].topics[2]))), feeds[seen].feed, "feed");
+            ++seen;
+        }
+        assertEq(seen, tokens.length, "one log per feed");
+    }
+
     function test_NoCapDepositsWhenTheFeedIsOld() public {
         vm.prank(owner);
         router.setCap(0);

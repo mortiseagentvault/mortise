@@ -58,8 +58,8 @@ contract MortiseHalmosVenuesTest is Test {
     function check_OpenFloorWaivesOnlyAMissingFloor(
         address actor,
         bool open,
-        uint64 rate,
-        uint64 reverseRate,
+        uint128 rate,
+        uint128 reverseRate,
         uint96 inBefore,
         uint96 inAfter,
         uint96 outBefore,
@@ -87,7 +87,7 @@ contract MortiseHalmosVenuesTest is Test {
         bool settled = inAfter < inBefore && outAfter > outBefore;
         uint256 spent = settled ? uint256(inBefore) - inAfter : 0;
         uint256 received = settled ? uint256(outAfter) - outBefore : 0;
-        bool expected = settled && (rate == 0 ? open && reverseRate == 0 : received * 1e18 >= spent * rate);
+        bool expected = settled && (rate == 0 ? open && reverseRate == 0 : received * 1e36 >= spent * rate);
         assert(ok == expected);
     }
 

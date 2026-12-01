@@ -95,13 +95,13 @@ contract UniswapV3Adapter is IMortiseAdapter {
         path = abi.encodePacked(poolIn, fee, poolOut);
     }
 
-    /// @dev The Gate's floor is the minimum tokenOut per 1e18 raw units of tokenIn.
+    /// @dev The Gate's floor is the minimum tokenOut per 1e36 raw units of tokenIn.
     function _minOut(address vault, address tokenIn, address tokenOut, uint128 amountIn, uint128 amountOutMinimum)
         private
         view
         returns (uint128)
     {
-        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRateV3(GATE).minRate(vault, tokenIn, tokenOut), 1e18);
+        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRateV3(GATE).minRate(vault, tokenIn, tokenOut), 1e36);
         return floor > amountOutMinimum ? SafeCastLib.toUint128(floor) : amountOutMinimum;
     }
 

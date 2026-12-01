@@ -19,10 +19,17 @@ interface IERC20Transfer {
     function transfer(address to, uint256 amount) external returns (bool);
 }
 
+/// @notice ERC-721 transfers without data. transferFrom has the ERC-20 selector too, which is fine: with `from`
+/// the vault itself, either kind only moves the vault's own asset.
+interface IERC721Exit {
+    function transferFrom(address from, address to, uint256 tokenId) external;
+    function safeTransferFrom(address from, address to, uint256 tokenId) external;
+}
+
 /// @title MortiseTimelock
 /// @notice Optional hook that makes the root wait before it widens anything. Tightening the vault and
-/// withdrawing to the vault's registered destinations run at once; every other root action must be
-/// scheduled and can run, once, after the delay.
+/// withdrawing ETH, tokens and ERC-721 positions to the vault's registered destinations run at once; every other
+/// root action must be scheduled and can run, once, after the delay.
 /// @dev Only calls that come from the EntryPoint, i.e. root userOps, are checked. Calls from the Gate, other
 /// executors and plain incoming calls pass through. Gas is paid before this hook runs, so installing it
 /// requires the root validator's paymaster-only mode, which cannot be dropped while the hook is installed.
@@ -32,7 +39,7 @@ interface IERC20Transfer {
 /// who turn hostile, the owner's own scheduled cancelRecovery must mature first, so the recovery delay
 /// should exceed this delay. A schedule is used up when its userOp runs, even if a try-mode call fails.
 /// The root runs its sub-vaults through MortiseSubVaults, so those calls are classified here too: a sweep
-/// back to the vault and a call that only tightens a sub-vault or returns its funds run at once.
+/// back to the vault and a call that only tightens a sub-vault or returns its funds or positions run at once.
 contract MortiseTimelock is IHook {
     address public constant ENTRY_POINT = 0x0000000071727De22E5E9d8BAf0edAc6f37da032;
     uint32 public constant MIN_DELAY = 1 days;
@@ -203,7 +210,7 @@ contract MortiseTimelock is IHook {
     //////////////////////////////////////////////////////////////*/
 
     function delayOf(address vault) external view returns (uint32) {
-        return _delay[_key(vault)];
+        return installed[vault] ? _delay[_key(vault)] : 0;
     }
 
     function isDestination(address vault, address destination) external view returns (bool) {
@@ -212,7 +219,7 @@ contract MortiseTimelock is IHook {
 
     /// @notice When the operation with this callData hash can run; 0 if it is not scheduled.
     function readyAtOf(address vault, bytes32 op) external view returns (uint256) {
-        return _readyAt[_scheduleKey(_key(vault))][op];
+        return installed[vault] ? _readyAt[_scheduleKey(_key(vault))][op] : 0;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -270,13 +277,15 @@ contract MortiseTimelock is IHook {
         if (target == SUB_VAULTS) return value == 0 && _isSubVaultsImmediate(vault, data);
         // ETH to a registered destination.
         if (data.length == 0) return _isDestination[key][target];
+        if (value != 0 || target == vault || target == SAFE7579) return false;
         // A token transfer to a registered destination.
-        if (data.length == 68 && _selector(data) == IERC20Transfer.transfer.selector && value == 0) {
-            if (target == vault || target == SAFE7579) return false;
+        if (data.length == 68 && _selector(data) == IERC20Transfer.transfer.selector) {
             (address to,) = abi.decode(data[4:], (address, uint256));
             return _isDestination[key][to];
         }
-        return false;
+        // One of the vault's positions (an ERC-721) to a registered destination.
+        address recipient = _ownTransferRecipient(vault, data);
+        return recipient != address(0) && _isDestination[key][recipient];
     }
 
     function _isGateTightening(address vault, bytes calldata data) private view returns (bool) {
@@ -351,13 +360,27 @@ contract MortiseTimelock is IHook {
         if (target == GATE) return value == 0 && _isGateTightening(child, data);
         // ETH back to the vault.
         if (data.length == 0) return target == vault;
+        if (value != 0 || target == child || target == vault || target == SAFE7579) return false;
         // A token back to the vault.
-        if (data.length == 68 && _selector(data) == IERC20Transfer.transfer.selector && value == 0) {
-            if (target == child || target == vault || target == SAFE7579) return false;
+        if (data.length == 68 && _selector(data) == IERC20Transfer.transfer.selector) {
             (address to,) = abi.decode(data[4:], (address, uint256));
             return to == vault;
         }
-        return false;
+        // One of the sub-vault's positions (an ERC-721) back to the vault.
+        address recipient = _ownTransferRecipient(child, data);
+        return recipient != address(0) && recipient == vault;
+    }
+
+    /// @dev The recipient of transferFrom(owner, to, id) or safeTransferFrom(owner, to, id) whose `from` is
+    /// `owner`; address(0) for any other call.
+    function _ownTransferRecipient(address owner, bytes calldata data) private pure returns (address) {
+        if (data.length != 100) return address(0);
+        bytes4 sel = _selector(data);
+        if (sel != IERC721Exit.transferFrom.selector && sel != IERC721Exit.safeTransferFrom.selector) {
+            return address(0);
+        }
+        (address from, address to,) = abi.decode(data[4:], (address, address, uint256));
+        return from == owner ? to : address(0);
     }
 
     function _isSelfImmediate(bytes calldata data) private pure returns (bool) {
@@ -380,7 +403,7 @@ contract MortiseTimelock is IHook {
         if (
             destination == address(0) || destination == msg.sender || destination == address(this)
                 || destination == GATE || destination == ROOT_VALIDATOR || destination == SAFE7579
-                || destination == ENTRY_POINT
+                || destination == ENTRY_POINT || destination == SUB_VAULTS || destination == SIGNER
         ) revert InvalidDestination(destination);
         _isDestination[key][destination] = allowed;
         emit DestinationSet(msg.sender, destination, allowed);

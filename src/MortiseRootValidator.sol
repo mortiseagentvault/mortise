@@ -40,8 +40,8 @@ contract MortiseRootValidator is IValidator {
         bytes32 y;
     }
 
-    // Fixed size on purpose: every slot read during userOp validation is keccak(account, slot) + n with n <= 31,
-    // the storage ERC-7562 lets a bundler accept. A dynamic array would live at a second hash.
+    // Fixed size on purpose: every slot read during userOp validation is keccak(account, slot) + n with n <= 32,
+    // inside the 0..128 that ERC-7562 lets a bundler accept. A dynamic array would live at a second hash.
     struct Root {
         uint256 threshold;
         uint256 count;
@@ -86,7 +86,7 @@ contract MortiseRootValidator is IValidator {
     event RecoveryApproved(
         address indexed account, address indexed guardian, bytes32 indexed rootHash, uint256 approvals
     );
-    event RecoveryReady(address indexed account, bytes32 indexed rootHash, uint256 readyAt);
+    event RecoveryReady(address indexed account, bytes32 indexed rootHash, uint256 readyAt, bytes newRoot);
     event RecoveryExecuted(address indexed account, bytes32 indexed rootHash);
     event RecoveryCancelled(address indexed account, uint256 nonce);
     event PaymasterOnlySet(address indexed account, bool required);
@@ -134,7 +134,7 @@ contract MortiseRootValidator is IValidator {
     function validateUserOp(PackedUserOperation calldata userOp, bytes32 userOpHash) external view returns (uint256) {
         Root storage r = _roots[msg.sender];
         if (!_isRootCall(userOp.callData)) return VALIDATION_FAILED;
-        if (r.paymasterOnly && userOp.paymasterAndData.length == 0) return VALIDATION_FAILED;
+        if (r.paymasterOnly && !_namesPaymaster(userOp.paymasterAndData)) return VALIDATION_FAILED;
         return _isRootSignature(r, userOpHash, userOp.signature, true) ? VALIDATION_SUCCESS : VALIDATION_FAILED;
     }
 
@@ -221,7 +221,7 @@ contract MortiseRootValidator is IValidator {
             // The delay is measured in days; seconds of sequencer drift do not matter.
             // forge-lint: disable-next-line(block-timestamp)
             r.readyAt = block.timestamp + g.delay;
-            emit RecoveryReady(account, rootHash, r.readyAt);
+            emit RecoveryReady(account, rootHash, r.readyAt, newRoot);
         }
     }
 
@@ -313,6 +313,12 @@ contract MortiseRootValidator is IValidator {
                 if (o.keyType == m.keyType && o.signer == m.signer && o.x == m.x && o.y == m.y) revert InvalidRoot();
             }
         }
+    }
+
+    /// @dev EntryPoint v0.7 reads the paymaster from the first 20 bytes and treats address(0) as no paymaster,
+    /// in which case the account pays; so a paymaster must be named and not be zero.
+    function _namesPaymaster(bytes calldata paymasterAndData) private pure returns (bool) {
+        return paymasterAndData.length >= 20 && bytes20(paymasterAndData[:20]) != bytes20(0);
     }
 
     function _isRootCall(bytes calldata callData) private pure returns (bool) {

@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "forge-std/interfaces/IERC20.sol";
 import {ECDSA} from "solady/utils/ECDSA.sol";
 import {SafeCastLib} from "solady/utils/SafeCastLib.sol";
+import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
 import {ModeLib} from "erc7579/lib/ModeLib.sol";
 import {ExecutionLib} from "erc7579/lib/ExecutionLib.sol";
 import {IERC7579Account, Execution} from "erc7579/interfaces/IERC7579Account.sol";
@@ -217,19 +218,25 @@ contract MortiseFuzzForkTest is Test {
         uint128 amountOutMinimum,
         uint256 rate
     ) public {
-        rate = bound(rate, 0, 1e36);
+        rate = bound(rate, 0, 1e54);
         address tokenIn = zeroForOne ? key.currency0 : key.currency1;
         address tokenOut = zeroForOne ? key.currency1 : key.currency0;
         vm.prank(vault);
         gate.setMinRate(tokenIn, tokenOut, rate);
         bytes memory data = abi.encode(key, zeroForOne, amountIn, amountOutMinimum);
 
-        uint256 floor = (uint256(amountIn) * rate + 1e18 - 1) / 1e18;
         if (amountIn == 0) {
             vm.expectRevert(UniswapV4Adapter.ZeroAmount.selector);
             uniswap.plan(vault, data);
             return;
         }
+        // The floor is amountIn * rate / 1e36 rounded up; a product past 256 bits is refused.
+        if (rate != 0 && uint256(amountIn) > type(uint256).max / rate) {
+            vm.expectRevert(FixedPointMathLib.MulDivFailed.selector);
+            uniswap.plan(vault, data);
+            return;
+        }
+        uint256 floor = _floorOf(amountIn, rate);
         if (floor > type(uint128).max) {
             vm.expectRevert(SafeCastLib.Overflow.selector);
             uniswap.plan(vault, data);
@@ -263,6 +270,12 @@ contract MortiseFuzzForkTest is Test {
         }
     }
 
+    /// @dev amountIn * rate / 1e36, rounded up.
+    function _floorOf(uint128 amountIn, uint256 rate) internal pure returns (uint256) {
+        uint256 product = uint256(amountIn) * rate;
+        return product / 1e36 + (product % 1e36 == 0 ? 0 : 1);
+    }
+
     function _expectedSwap(
         PoolKey memory key,
         bool zeroForOne,
@@ -275,11 +288,14 @@ contract MortiseFuzzForkTest is Test {
         params[0] = abi.encode(ExactInputSingleParams(key, zeroForOne, amountIn, minOut, 0, ""));
         params[1] = abi.encode(tokenIn, uint256(amountIn));
         params[2] = abi.encode(tokenOut, uint256(minOut));
-        bytes[] memory inputs = new bytes[](1);
+        bytes[] memory inputs = new bytes[](tokenIn == ETH ? 2 : 1);
         // SWAP_EXACT_IN_SINGLE (0x06), SETTLE_ALL (0x0c), TAKE_ALL (0x0f).
         inputs[0] = abi.encode(bytes(hex"060c0f"), params);
         // V4_SWAP (0x10).
-        return abi.encodeCall(IUniversalRouter.execute, (bytes(hex"10"), inputs, block.timestamp));
+        if (tokenIn != ETH) return abi.encodeCall(IUniversalRouter.execute, (bytes(hex"10"), inputs, block.timestamp));
+        // ETH in: then SWEEP (0x04) of the router's ETH to the vault.
+        inputs[1] = abi.encode(address(0), vault, uint256(0));
+        return abi.encodeCall(IUniversalRouter.execute, (bytes(hex"1004"), inputs, block.timestamp));
     }
 
     function _assertCall(Execution memory c, address target, uint256 value, bytes memory callData) internal pure {

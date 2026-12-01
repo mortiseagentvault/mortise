@@ -53,6 +53,28 @@ interface IERC20 {
     function approve(address spender, uint256 amount) external returns (bool);
 }
 
+interface IERC721Owner {
+    function ownerOf(uint256 tokenId) external view returns (address);
+}
+
+interface INonfungibleMint {
+    struct MintParams {
+        address token0;
+        address token1;
+        uint24 fee;
+        int24 tickLower;
+        int24 tickUpper;
+        uint256 amount0Desired;
+        uint256 amount1Desired;
+        uint256 amount0Min;
+        uint256 amount1Min;
+        address recipient;
+        uint256 deadline;
+    }
+
+    function mint(MintParams calldata params) external payable returns (uint256, uint128, uint256, uint256);
+}
+
 /// @notice The security modules on a Robinhood Chain fork, through the real EntryPoint, Safe and
 /// Safe7579: multisig roots, guardian recovery, agent expiry, the pause button, and the timelock hook with its
 /// destination list.
@@ -62,6 +84,8 @@ contract MortiseSecurityForkTest is Test {
     IEntryPoint internal constant ENTRY_POINT = IEntryPoint(0x0000000071727De22E5E9d8BAf0edAc6f37da032);
     address internal constant USDG = 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168;
     address internal constant USDE = 0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34;
+    address internal constant WETH = 0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73;
+    address internal constant POSITION_MANAGER = 0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3;
     bytes32 internal constant MARKET_ID = 0xc845da65a020ddca5f132efa8fea79676d8edfdea504226a4c01e7a9e34cddd6;
     bytes32 internal constant USER_OP_EVENT =
         keccak256("UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)");
@@ -212,7 +236,7 @@ contract MortiseSecurityForkTest is Test {
         validator.executeRecovery(vault, newRoot);
 
         vm.expectEmit(address(validator));
-        emit MortiseRootValidator.RecoveryReady(vault, rootHash, block.timestamp + 7 days);
+        emit MortiseRootValidator.RecoveryReady(vault, rootHash, block.timestamp + 7 days, newRoot);
         vm.prank(guardians[2]);
         validator.approveRecovery(vault, newRoot);
 
@@ -400,7 +424,7 @@ contract MortiseSecurityForkTest is Test {
         calls[3] =
             Execution(address(gate), 0, abi.encodeCall(MortiseGate.setMarket, (address(morpho), MARKET_ID, false)));
         calls[4] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setCap, (agent, USDG, 50e6, 1 days)));
-        calls[5] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 0.995e30)));
+        calls[5] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 0.995e48)));
         calls[6] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.pause, (vault)));
         calls[7] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setModule, (makeAddr("other"), false, "")));
         calls[8] = Execution(address(timelock), 0, abi.encodeCall(MortiseTimelock.cancelAll, ()));
@@ -413,7 +437,9 @@ contract MortiseSecurityForkTest is Test {
         assertTrue(gate.isPaused(vault), "paused");
         assertEq(gate.cap(vault, agent, USDG).limit, 50e6, "cap lowered");
 
-        // Removing the Gate drops every agent and module at once.
+        // Removing the Gate drops every agent and module at once, and says so.
+        vm.expectEmit(address(gate));
+        emit MortiseGate.Uninstalled(vault);
         _rootRuns(
             abi.encodeCall(
                 IERC7579Account.uninstallModule,
@@ -438,8 +464,8 @@ contract MortiseSecurityForkTest is Test {
         );
         wide[5] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setCap, (agent, USDG, 200e6, 1 days)));
         wide[6] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setCap, (agent, USDG, 100e6, 2 days)));
-        wide[7] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 0.98e30)));
-        wide[8] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDE, USDG, 0.99e30)));
+        wide[7] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 0.98e48)));
+        wide[8] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDE, USDG, 0.99e48)));
         wide[9] = _single(address(gate), 0, abi.encodeCall(MortiseGate.unpause, ()));
         wide[10] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setPauser, (stranger)));
         wide[11] =
@@ -546,6 +572,26 @@ contract MortiseSecurityForkTest is Test {
         assertEq(IERC20(USDG).balanceOf(cold), 400e6, "USDG out");
     }
 
+    /// @dev Found in review: without this, a stolen root could remove the Gate and leave Uniswap positions
+    /// stuck in the vault until the guardians act. An ERC-721 of the vault's own goes to a registered
+    /// destination at once; to anyone else, or not the vault's own, it waits.
+    function test_PositionToDestinationRunsAtOnce() public {
+        _withTimelock();
+        uint256 first = _mintPosition();
+        uint256 second = _mintPosition();
+        address stranger = makeAddr("stranger");
+        _assertNeedsSchedule(_single(POSITION_MANAGER, 0, _nftTransfer(true, vault, stranger, first)));
+        _assertNeedsSchedule(_single(POSITION_MANAGER, 0, _nftTransfer(false, stranger, cold, first)));
+        _assertNeedsSchedule(_single(POSITION_MANAGER, 1, _nftTransfer(false, vault, cold, first)));
+
+        Execution[] memory out = new Execution[](2);
+        out[0] = Execution(POSITION_MANAGER, 0, _nftTransfer(true, vault, cold, first));
+        out[1] = Execution(POSITION_MANAGER, 0, _nftTransfer(false, vault, cold, second));
+        _rootRuns(_batch(out));
+        assertEq(IERC721Owner(POSITION_MANAGER).ownerOf(first), cold, "first position out");
+        assertEq(IERC721Owner(POSITION_MANAGER).ownerOf(second), cold, "second position out");
+    }
+
     function test_StolenRootCannotDrain() public {
         _withTimelock();
         address thief = makeAddr("thief");
@@ -563,7 +609,7 @@ contract MortiseSecurityForkTest is Test {
         Execution[] memory rescue = new Execution[](4);
         rescue[0] = Execution(address(timelock), 0, abi.encodeCall(MortiseTimelock.cancel, (keccak256(steal))));
         rescue[1] = Execution(address(timelock), 0, abi.encodeCall(MortiseTimelock.cancel, (keccak256(cutRescue))));
-        // The vault keeps a little ETH: it pays this userOp's gas.
+        // 9 of the vault's 10 ETH; the sponsor pays this userOp's gas, so any amount would do.
         rescue[2] = Execution(cold, 9 ether, "");
         rescue[3] = Execution(USDG, 0, abi.encodeCall(IERC20.transfer, (cold, 1000e6)));
         _rootRuns(_batch(rescue));
@@ -652,7 +698,7 @@ contract MortiseSecurityForkTest is Test {
     function test_RevertWhen_DestinationOrDelayInvalid() public {
         vm.prank(vault);
         validator.setPaymasterOnly(true);
-        address[] memory bad = new address[](7);
+        address[] memory bad = new address[](9);
         bad[0] = address(0);
         bad[1] = vault;
         bad[2] = address(timelock);
@@ -660,6 +706,9 @@ contract MortiseSecurityForkTest is Test {
         bad[4] = address(validator);
         bad[5] = SAFE7579;
         bad[6] = address(ENTRY_POINT);
+        // Tokens sent to these would be stuck.
+        bad[7] = timelock.SUB_VAULTS();
+        bad[8] = timelock.SIGNER();
         for (uint256 i; i < bad.length; ++i) {
             address[] memory one = new address[](1);
             one[0] = bad[i];
@@ -717,6 +766,37 @@ contract MortiseSecurityForkTest is Test {
         op.signature = _sign(rootPk, ECDSA.toEthSignedMessageHash(hash));
         vm.prank(vault);
         assertEq(validator.validateUserOp(op, hash), 0, "valid with a paymaster");
+    }
+
+    /// @dev Found in review: EntryPoint v0.7 treats a paymaster field of address(0) as no paymaster and charges
+    /// the account, so a stolen root could drain the vault's ETH through gas fees despite paymaster-only mode.
+    function test_RevertWhen_PaymasterIsZero() public {
+        _withTimelock();
+        address thief = makeAddr("thief");
+        uint256 vaultEth = vault.balance;
+        PackedUserOperation memory op =
+            _op(vault, _single(address(timelock), 0, abi.encodeCall(MortiseTimelock.cancelAll, ())));
+        op.paymasterAndData = abi.encodePacked(address(0), uint128(0), uint128(0));
+        uint256 pvg = 20_000_000;
+        uint256 fee = vaultEth / (800_000 + pvg);
+        op.accountGasLimits = bytes32((uint256(400_000) << 128) | uint256(400_000));
+        op.preVerificationGas = pvg;
+        op.gasFees = bytes32((fee << 128) | fee);
+        op.signature = _sign(rootPk, ECDSA.toEthSignedMessageHash(ENTRY_POINT.getUserOpHash(op)));
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = op;
+        vm.expectRevert(_aa24());
+        vm.prank(thief, thief);
+        ENTRY_POINT.handleOps(ops, payable(thief));
+        assertEq(vault.balance, vaultEth, "vault ETH untouched");
+        assertEq(thief.balance, 0, "thief got nothing");
+
+        // Fewer than 20 bytes cannot name a paymaster either.
+        op.paymasterAndData = hex"01";
+        bytes32 hash = ENTRY_POINT.getUserOpHash(op);
+        op.signature = _sign(rootPk, ECDSA.toEthSignedMessageHash(hash));
+        vm.prank(vault);
+        assertEq(validator.validateUserOp(op, hash), 1, "no paymaster named");
     }
 
     function test_GuardiansBeatAStolenRoot() public {
@@ -788,10 +868,15 @@ contract MortiseSecurityForkTest is Test {
     function test_DirectOnUninstallLeavesTheHookRemovable() public {
         _withTimelock();
         bytes memory direct = _single(address(timelock), 0, abi.encodeCall(MortiseTimelock.onUninstall, ("")));
+        bytes memory later = _single(address(gate), 0, abi.encodeCall(MortiseGate.unpause, ()));
+        _rootRuns(_single(address(timelock), 0, abi.encodeCall(MortiseTimelock.schedule, (later))));
         _rootRuns(_single(address(timelock), 0, abi.encodeCall(MortiseTimelock.schedule, (direct))));
         vm.warp(block.timestamp + DELAY);
         _rootRuns(direct);
         assertFalse(timelock.installed(vault), "the hook state is cleared");
+        // Views no longer report the cleared install.
+        assertEq(timelock.delayOf(vault), 0, "no delay");
+        assertEq(timelock.readyAtOf(vault, keccak256(later)), 0, "no schedule");
 
         // Safe7579 still lists the hook, and the root can remove it.
         _rootRuns(abi.encodeCall(IERC7579Account.uninstallModule, (MODULE_TYPE_HOOK, address(timelock), "")));
@@ -850,6 +935,30 @@ contract MortiseSecurityForkTest is Test {
 
     /// @dev Gives the vault an agent, a second agent that expires, Morpho access and limits, then installs the
     /// timelock with `cold` as its only destination. Returns the second agent.
+    /// @dev A full-range WETH/USDG position (0.01% pool) minted straight to the vault.
+    function _mintPosition() internal returns (uint256 tokenId) {
+        deal(WETH, vault, 0.01 ether);
+        deal(USDG, vault, IERC20(USDG).balanceOf(vault) + 50e6);
+        vm.startPrank(vault);
+        IERC20(WETH).approve(POSITION_MANAGER, 0.01 ether);
+        IERC20(USDG).approve(POSITION_MANAGER, 50e6);
+        (tokenId,,,) = INonfungibleMint(POSITION_MANAGER)
+            .mint(
+                INonfungibleMint.MintParams(
+                    WETH, USDG, 100, -887272, 887272, 0.01 ether, 50e6, 0, 0, vault, block.timestamp
+                )
+            );
+        IERC20(WETH).approve(POSITION_MANAGER, 0);
+        IERC20(USDG).approve(POSITION_MANAGER, 0);
+        vm.stopPrank();
+    }
+
+    function _nftTransfer(bool safe, address from, address to, uint256 tokenId) internal pure returns (bytes memory) {
+        return safe
+            ? abi.encodeWithSignature("safeTransferFrom(address,address,uint256)", from, to, tokenId)
+            : abi.encodeWithSignature("transferFrom(address,address,uint256)", from, to, tokenId);
+    }
+
     function _withTimelock() internal returns (address agent2) {
         agent2 = makeAddr("agent 2");
         Execution[] memory settings = new Execution[](7);
@@ -862,7 +971,7 @@ contract MortiseSecurityForkTest is Test {
         settings[3] =
             Execution(address(gate), 0, abi.encodeCall(MortiseGate.setMarket, (address(morpho), MARKET_ID, true)));
         settings[4] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setCap, (agent, USDG, 100e6, 1 days)));
-        settings[5] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 0.99e30)));
+        settings[5] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 0.99e48)));
         settings[6] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setModule, (makeAddr("module"), true, "")));
         _rootRuns(_batch(settings));
         _rootRuns(_single(address(validator), 0, abi.encodeCall(MortiseRootValidator.setPaymasterOnly, (true))));

@@ -100,10 +100,11 @@ contract MortiseSubVaults is IExecutor {
     function createSubVault(address parent, uint256 salt) external returns (address child) {
         if (parent == address(0)) revert ZeroAddress();
         child = predictSubVault(parent, salt);
+        if (isSubVault[child]) return child;
         // Code at this address can only be this sub-vault: the address commits to the parent and the setup.
         isSubVault[child] = true;
-        if (child.code.length != 0) return child;
         emit SubVaultCreated(parent, child, salt);
+        if (child.code.length != 0) return child;
         address created =
             ISafeProxyFactory(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_L2_SINGLETON, _initializer(parent), salt);
         if (created != child) revert UnexpectedVault(created, child);
@@ -222,6 +223,7 @@ contract MortiseChildSetup {
 
     error OnlyDelegatecall();
     error ZeroAddress();
+    error NoSafe7579();
 
     constructor(address gate, address subVaults) {
         if (gate == address(0) || subVaults == address(0)) revert ZeroAddress();
@@ -232,6 +234,8 @@ contract MortiseChildSetup {
 
     function setup(address parent) external {
         if (address(this) == SELF) revert OnlyDelegatecall();
+        // Without Safe7579 the calls below would succeed doing nothing and leave a sub-vault no one can run.
+        if (SAFE7579.code.length == 0) revert NoSafe7579();
         ISafe(address(this)).enableModule(SAFE7579);
 
         ModuleInit[] memory modules = new ModuleInit[](2);

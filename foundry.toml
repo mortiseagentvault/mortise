@@ -13,6 +13,9 @@ bytecode_hash = "none"
 cbor_metadata = false
 # Any compiler warning or lint note fails the build.
 deny = "notes"
+# Tests and scripts are compiled with the contracts they embed. With dynamic linking, a change inside a
+# function body would leave the deployment script's type(X).creationCode stale.
+dynamic_test_linking = false
 # Fork tests deploy the official Safe7579 v2.0.0 artifact from the pinned release.
 fs_permissions = [{ access = "read", path = "./lib/safe7579/artifacts" }]
 

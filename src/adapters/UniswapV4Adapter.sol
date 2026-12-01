@@ -36,14 +36,16 @@ interface IMinRate {
 
 /// @title UniswapV4Adapter
 /// @notice Exact-input single-pool swaps on Uniswap v4 through Universal Router 2.1.2. The output goes to
-/// the vault (TAKE_ALL pays the caller), input approvals are exact and spent in the same call, and the
-/// minimum output is never below the floor the vault set in the Gate.
+/// the vault (TAKE_ALL pays the caller), input approvals are exact and spent in the same call, ETH the pool does
+/// not take is swept back to the vault, and the minimum output is never below the floor the vault set in the
+/// Gate.
 /// @dev Action data: abi.encode(PoolKey key, bool zeroForOne, uint128 amountIn, uint128 amountOutMinimum).
 contract UniswapV4Adapter is IMortiseAdapter {
     address public constant UNIVERSAL_ROUTER = 0x204FAca1764B154221e35c0d20aBb3c525710498;
     address public constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
 
     // Universal Router command and v4-periphery action codes.
+    bytes1 private constant SWEEP = 0x04;
     bytes1 private constant V4_SWAP = 0x10;
     uint8 private constant SWAP_EXACT_IN_SINGLE = 0x06;
     uint8 private constant SETTLE_ALL = 0x0c;
@@ -66,40 +68,35 @@ contract UniswapV4Adapter is IMortiseAdapter {
         r[2] = CallRule(ANY_TOKEN, IERC20Approve.approve.selector);
     }
 
-    function plan(address vault, bytes calldata data) external view returns (Plan memory) {
+    function plan(address vault, bytes calldata data) external view returns (Plan memory p) {
         (PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 amountOutMinimum) =
             abi.decode(data, (PoolKey, bool, uint128, uint128));
         if (amountIn == 0) revert ZeroAmount();
-        address tokenIn = zeroForOne ? key.currency0 : key.currency1;
-        address tokenOut = zeroForOne ? key.currency1 : key.currency0;
-        uint128 minOut = _minOut(vault, tokenIn, tokenOut, amountIn, amountOutMinimum);
-
-        address[] memory tokens = new address[](2);
-        tokens[0] = tokenIn;
-        tokens[1] = tokenOut;
-        return Plan({
-            market: keccak256(abi.encode(key)),
-            calls: _calls(tokenIn, amountIn, _swapCall(key, zeroForOne, amountIn, minOut)),
-            tokens: tokens,
-            isSwap: true,
-            swapIn: tokenIn,
-            swapOut: tokenOut
-        });
+        p.swapIn = zeroForOne ? key.currency0 : key.currency1;
+        p.swapOut = zeroForOne ? key.currency1 : key.currency0;
+        uint128 minOut = _minOut(vault, p.swapIn, p.swapOut, amountIn, amountOutMinimum);
+        p.market = keccak256(abi.encode(key));
+        p.calls = _calls(p.swapIn, amountIn, _swapCall(vault, key, zeroForOne, amountIn, minOut));
+        p.tokens = new address[](2);
+        p.tokens[0] = p.swapIn;
+        p.tokens[1] = p.swapOut;
+        p.isSwap = true;
     }
 
-    /// @dev The Gate's floor is the minimum tokenOut per 1e18 raw units of tokenIn.
+    /// @dev The Gate's floor is the minimum tokenOut per 1e36 raw units of tokenIn.
     function _minOut(address vault, address tokenIn, address tokenOut, uint128 amountIn, uint128 amountOutMinimum)
         private
         view
         returns (uint128)
     {
-        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRate(GATE).minRate(vault, tokenIn, tokenOut), 1e18);
+        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRate(GATE).minRate(vault, tokenIn, tokenOut), 1e36);
         return floor > amountOutMinimum ? SafeCastLib.toUint128(floor) : amountOutMinimum;
     }
 
     /// @dev V4_SWAP with SWAP_EXACT_IN_SINGLE, SETTLE_ALL (the caller pays at most amountIn) and TAKE_ALL
-    /// (the caller receives at least minOut). The caller is the vault.
-    function _swapCall(PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minOut)
+    /// (the caller receives at least minOut). The caller is the vault. With ETH in, the whole amount is sent as
+    /// value but SETTLE_ALL pays only what the swap took, so a SWEEP returns the rest to the vault.
+    function _swapCall(address vault, PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minOut)
         private
         view
         returns (bytes memory)
@@ -108,9 +105,15 @@ contract UniswapV4Adapter is IMortiseAdapter {
         params[0] = abi.encode(ExactInputSingleParams(key, zeroForOne, amountIn, minOut, 0, ""));
         params[1] = abi.encode(zeroForOne ? key.currency0 : key.currency1, uint256(amountIn));
         params[2] = abi.encode(zeroForOne ? key.currency1 : key.currency0, uint256(minOut));
-        bytes[] memory inputs = new bytes[](1);
+        bool ethIn = (zeroForOne ? key.currency0 : key.currency1) == address(0);
+        bytes[] memory inputs = new bytes[](ethIn ? 2 : 1);
         inputs[0] = abi.encode(abi.encodePacked(SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL), params);
-        return abi.encodeCall(IUniversalRouter.execute, (abi.encodePacked(V4_SWAP), inputs, block.timestamp));
+        if (!ethIn) {
+            return abi.encodeCall(IUniversalRouter.execute, (abi.encodePacked(V4_SWAP), inputs, block.timestamp));
+        }
+        // SWEEP(token, recipient, amountMin): all of the router's ETH to the vault.
+        inputs[1] = abi.encode(address(0), vault, uint256(0));
+        return abi.encodeCall(IUniversalRouter.execute, (abi.encodePacked(V4_SWAP, SWEEP), inputs, block.timestamp));
     }
 
     /// @dev Native ETH is sent as call value; an ERC-20 is approved to Permit2 and through Permit2 to the

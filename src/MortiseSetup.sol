@@ -13,6 +13,7 @@ contract MortiseSetup {
     address private immutable SELF;
 
     error OnlyDelegatecall();
+    error NoSafe7579();
     error ZeroAddress();
 
     constructor(address rootValidator, address gate) {
@@ -25,6 +26,8 @@ contract MortiseSetup {
     /// @param rootKey Install data for the root validator: abi.encode(Member[] members, uint256 threshold).
     function setup(bytes calldata rootKey) external {
         if (address(this) == SELF) revert OnlyDelegatecall();
+        // Without Safe7579 the calls below would succeed doing nothing and leave a vault no one can set up.
+        if (SAFE7579.code.length == 0) revert NoSafe7579();
         ISafe(address(this)).enableModule(SAFE7579);
 
         ModuleInit[] memory modules = new ModuleInit[](2);

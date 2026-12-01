@@ -86,6 +86,8 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     mapping(bytes32 key => mapping(address actor => mapping(address adapter => bool))) private _openMarkets;
     mapping(bytes32 key => mapping(address actor => bool)) private _openFloor;
 
+    event Installed(address indexed vault, uint256 epoch);
+    event Uninstalled(address indexed vault);
     event AgentSet(address indexed vault, address indexed agent, uint64 until);
     event ModuleSet(address indexed vault, address indexed module, bool enabled);
     event AdapterAccessSet(address indexed vault, address indexed actor, address indexed adapter, bool allowed);
@@ -134,12 +136,14 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         if (installed[msg.sender]) revert AlreadyInitialized(msg.sender);
         installed[msg.sender] = true;
         epoch[msg.sender] += 1;
+        emit Installed(msg.sender, epoch[msg.sender]);
     }
 
     /// @dev Safe7579 ignores a failed onUninstall, so a root that removes the Gate with too little gas leaves
     /// installed set and the vault's family links live. Only the vault's own root can cause this.
     function onUninstall(bytes calldata) external {
         installed[msg.sender] = false;
+        emit Uninstalled(msg.sender);
         address parent = parentVault[msg.sender];
         if (parent != address(0)) {
             delete parentVault[msg.sender];
@@ -304,8 +308,9 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
             if (_openFloor[key][actor] && !_isPriced(key, p.swapIn, p.swapOut)) return;
             revert NoMinRate(p.swapIn, p.swapOut);
         }
-        // rate is the minimum amount of swapOut per 1e18 raw units of swapIn.
-        if (received * 1e18 < spent * rate) revert BelowMinRate(spent, received);
+        // rate is the minimum amount of swapOut per 1e36 raw units of swapIn: fine enough for a token worth a
+        // trillionth of a cent sold into a 6-decimal stablecoin. Amounts whose products overflow are refused.
+        if (received * 1e36 < spent * rate) revert BelowMinRate(spent, received);
     }
 
     /// @dev True when the owner set a rate for the pair in either direction, counting ETH and WETH as one token.
@@ -407,6 +412,8 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         emit CapSet(msg.sender, actor, token, limit, period);
     }
 
+    /// @notice The least `tokenOut` a swap of `tokenIn` must return, in raw units per 1e36 raw units of tokenIn;
+    /// 0 removes the floor.
     function setMinRate(address tokenIn, address tokenOut, uint256 rate) external {
         _minRate[_activeKey(msg.sender)][tokenIn][tokenOut] = rate;
         emit MinRateSet(msg.sender, tokenIn, tokenOut, rate);

@@ -8,17 +8,18 @@ import {MortiseDepositRouter} from "../src/MortiseDepositRouter.sol";
 /// token addresses come from Robinhood's asset API and were checked by symbol on chain. The 24/7 feed is used
 /// where a stock has one. Stock feeds that trade 24/5 accept answers up to 4 days old: on chain, the AAPL feed
 /// went 57.7 hours without an update over the 27-30 Nov 2026 weekend, so a day would refuse stock deposits
-/// every weekend; 4 days also covers a weekend with a market holiday.
+/// every weekend; 4 days also covers a weekend with a market holiday. Feeds with a 24-hour heartbeat accept 26 hours:
+/// USDG/USD updates every 86,400 to 86,430 seconds, so exactly a day would refuse deposits for seconds most days.
 library Feeds {
     function list() internal pure returns (address[] memory tokens, MortiseDepositRouter.Feed[] memory feeds) {
         tokens = new address[](37);
         feeds = new MortiseDepositRouter.Feed[](37);
         // ETH: ETH / USD
         tokens[0] = 0x0000000000000000000000000000000000000000;
-        feeds[0] = MortiseDepositRouter.Feed(0x78F3556b67E17Df817D51Ef5a990cDaF09E8d3A9, 86400, false);
+        feeds[0] = MortiseDepositRouter.Feed(0x78F3556b67E17Df817D51Ef5a990cDaF09E8d3A9, 26 hours, false);
         // USDG: USDG / USD
         tokens[1] = 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168;
-        feeds[1] = MortiseDepositRouter.Feed(0x61B7e5650328764B076A108EFF5fa7282a1B9aD2, 86400, false);
+        feeds[1] = MortiseDepositRouter.Feed(0x61B7e5650328764B076A108EFF5fa7282a1B9aD2, 26 hours, false);
         // DELL: Robinhood DELL-USD
         tokens[2] = 0x941AE714EC6D8130c7B75d67160Ca08f1e7d11Dd;
         feeds[2] = MortiseDepositRouter.Feed(0x1C6c8cADBe02E19129c39dDB92281cE4c0bf206b, 4 days, true);
@@ -48,7 +49,7 @@ library Feeds {
         feeds[10] = MortiseDepositRouter.Feed(0x7C38C00C30BEe9378381E7B6135d7283356D71b1, 4 days, true);
         // SNDK: Robinhood SNDK (24/7)
         tokens[11] = 0xB90A19fF0Af67f7779afF50A882A9CfF42446400;
-        feeds[11] = MortiseDepositRouter.Feed(0x7FA2c251b345b8492C039a59a42b38603a05Ed9b, 86400, true);
+        feeds[11] = MortiseDepositRouter.Feed(0x7FA2c251b345b8492C039a59a42b38603a05Ed9b, 26 hours, true);
         // AMZN: Robinhood AMZN / USD
         tokens[12] = 0x12f190a9F9d7D37a250758b26824B97CE941bF54;
         feeds[12] = MortiseDepositRouter.Feed(0xD5a1508ceD74c084eBf3cBe853e2C968fB2a651C, 4 days, true);
@@ -60,7 +61,7 @@ library Feeds {
         feeds[14] = MortiseDepositRouter.Feed(0xA994d3684e8400A6c8078226925779FdeE682DD9, 4 days, true);
         // GOOGL: Robinhood GOOGL (24/7)
         tokens[15] = 0x2e0847E8910a9732eB3fb1bb4b70a580ADAD4FE3;
-        feeds[15] = MortiseDepositRouter.Feed(0x53e040D2C8c9278cBc4b702328aC652068a0E063, 86400, true);
+        feeds[15] = MortiseDepositRouter.Feed(0x53e040D2C8c9278cBc4b702328aC652068a0E063, 26 hours, true);
         // SGOV: Robinhood SGOV-USD
         tokens[16] = 0x92FD66527192E3e61d4DDd13322Aa222DE86F9B5;
         feeds[16] = MortiseDepositRouter.Feed(0xa0DF4ee0fFf975306345875E3548Fcc519577A11, 4 days, true);
@@ -90,7 +91,7 @@ library Feeds {
         feeds[24] = MortiseDepositRouter.Feed(0xEFdf54610B62A7753Ec30bDc380847c12D32e1D1, 4 days, true);
         // NVDA: Robinhood NVDA (24/7)
         tokens[25] = 0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC;
-        feeds[25] = MortiseDepositRouter.Feed(0x321A36e441DfBadA01Aa6f9884F14a344E133D1F, 86400, true);
+        feeds[25] = MortiseDepositRouter.Feed(0x321A36e441DfBadA01Aa6f9884F14a344E133D1F, 26 hours, true);
         // USO: Robinhood USO / USD
         tokens[26] = 0xa30FA36Db767ad9eD3f7a60fC79526fB4d56D344;
         feeds[26] = MortiseDepositRouter.Feed(0x75a9c76Ef439e2C7c2E5a34Ab105EcFe3766431c, 4 days, true);
@@ -117,7 +118,7 @@ library Feeds {
         feeds[33] = MortiseDepositRouter.Feed(0x396118bdFB181e6240E74D243F266B061c0edc3D, 4 days, true);
         // TSLA: Robinhood TSLA (24/7)
         tokens[34] = 0x322F0929c4625eD5bAd873c95208D54E1c003b2d;
-        feeds[34] = MortiseDepositRouter.Feed(0x39eDf5ef54150A30d2C4F1b982FbB8f93050BC37, 86400, true);
+        feeds[34] = MortiseDepositRouter.Feed(0x39eDf5ef54150A30d2C4F1b982FbB8f93050BC37, 26 hours, true);
         // SLV: Robinhood SLV / USD
         tokens[35] = 0x411eFb0E7f985935DAec3D4C3ebaEa0d0AD7D89f;
         feeds[35] = MortiseDepositRouter.Feed(0x209b73908e92Ae021826eD79609845451Ecba2ce, 4 days, true);

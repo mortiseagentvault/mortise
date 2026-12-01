@@ -436,7 +436,7 @@ contract MortiseHalmosTest is Test {
             assertEq(p.tokens.length, 2, "two tokens");
             assertEq(p.tokens[0], tokenIn, "token in");
             assertEq(p.tokens[1], tokenOut, "token out");
-            bytes memory swap = _expectedSwap(key, zeroForOne, amountIn, amountOutMinimum, tokenIn, tokenOut);
+            bytes memory swap = _expectedSwap(vault, key, zeroForOne, amountIn, amountOutMinimum);
             if (tokenIn == address(0)) {
                 assertEq(p.calls.length, 1, "one call for ETH in");
                 _assertCall(p.calls[0], UNIVERSAL_ROUTER, amountIn, swap);
@@ -904,23 +904,26 @@ contract MortiseHalmosTest is Test {
         return uint256(vm.load(address(g), keccak256(abi.encode(v, slot))));
     }
 
-    function _expectedSwap(
-        PoolKey memory key,
-        bool zeroForOne,
-        uint128 amountIn,
-        uint128 minOut,
-        address tokenIn,
-        address tokenOut
-    ) internal view returns (bytes memory) {
+    function _expectedSwap(address vault, PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minOut)
+        internal
+        view
+        returns (bytes memory)
+    {
+        address tokenIn = zeroForOne ? key.currency0 : key.currency1;
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(ExactInputSingleParams(key, zeroForOne, amountIn, minOut, 0, ""));
         params[1] = abi.encode(tokenIn, uint256(amountIn));
-        params[2] = abi.encode(tokenOut, uint256(minOut));
-        bytes[] memory inputs = new bytes[](1);
+        params[2] = abi.encode(zeroForOne ? key.currency1 : key.currency0, uint256(minOut));
+        bytes[] memory inputs = new bytes[](tokenIn == address(0) ? 2 : 1);
         // SWAP_EXACT_IN_SINGLE (0x06), SETTLE_ALL (0x0c), TAKE_ALL (0x0f).
         inputs[0] = abi.encode(bytes(hex"060c0f"), params);
         // V4_SWAP (0x10).
-        return abi.encodeCall(IUniversalRouter.execute, (bytes(hex"10"), inputs, block.timestamp));
+        if (tokenIn != address(0)) {
+            return abi.encodeCall(IUniversalRouter.execute, (bytes(hex"10"), inputs, block.timestamp));
+        }
+        // ETH in: then SWEEP (0x04) of the router's ETH to the vault.
+        inputs[1] = abi.encode(address(0), vault, uint256(0));
+        return abi.encodeCall(IUniversalRouter.execute, (bytes(hex"1004"), inputs, block.timestamp));
     }
 
     function _assertCall(Execution memory c, address target, uint256 value, bytes memory callData) internal pure {

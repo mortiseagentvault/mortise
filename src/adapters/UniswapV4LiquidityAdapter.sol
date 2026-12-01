@@ -175,7 +175,7 @@ contract UniswapV4LiquidityAdapter is IMortiseAdapter {
     }
 
     /// @dev The pool price must satisfy the Gate's floor in both directions of the pair. sqrtPriceX96 is the
-    /// square root of token1 per token0 in raw units; a floor is the minimum raw out per 1e18 raw in.
+    /// square root of token1 per token0 in raw units; a floor is the minimum raw out per 1e36 raw in.
     function _checkBand(address vault, PoolKey memory key) private view {
         uint256 rate01 = IMinRateLp(GATE).minRate(vault, key.currency0, key.currency1);
         uint256 rate10 = IMinRateLp(GATE).minRate(vault, key.currency1, key.currency0);
@@ -184,9 +184,9 @@ contract UniswapV4LiquidityAdapter is IMortiseAdapter {
         uint256 sqrtPriceX96 = uint160(uint256(IPoolManagerSlots(POOL_MANAGER).extsload(slot)));
         if (sqrtPriceX96 == 0) revert PriceOutOfBand();
         uint256 price01 =
-            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e18, sqrtPriceX96, Q96), sqrtPriceX96, Q96);
+            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e36, sqrtPriceX96, Q96), sqrtPriceX96, Q96);
         uint256 price10 =
-            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e18, Q96, sqrtPriceX96), Q96, sqrtPriceX96);
+            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e36, Q96, sqrtPriceX96), Q96, sqrtPriceX96);
         if (price01 < rate01 || price10 < rate10) revert PriceOutOfBand();
     }
 

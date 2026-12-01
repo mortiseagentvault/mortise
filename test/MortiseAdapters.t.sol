@@ -46,9 +46,9 @@ contract MortiseAdaptersForkTest is Test {
     // Morpho Blue market lending USDG against USDe (LLTV 91.5%), the largest USDG market at FORK_BLOCK.
     bytes32 internal constant MARKET_ID = 0xc845da65a020ddca5f132efa8fea79676d8edfdea504226a4c01e7a9e34cddd6;
 
-    // Floors: at least 1500 USDG per ETH, and at least 0.99 USDe per USDG (rates per 1e18 raw units in).
-    uint256 internal constant ETH_USDG_RATE = 1500e6;
-    uint256 internal constant USDG_USDE_RATE = 0.99e30;
+    // Floors: at least 1500 USDG per ETH, and at least 0.99 USDe per USDG (rates per 1e36 raw units in).
+    uint256 internal constant ETH_USDG_RATE = 1500e24;
+    uint256 internal constant USDG_USDE_RATE = 0.99e48;
 
     MortiseRootValidator internal validator;
     MortiseGate internal gate;
@@ -154,7 +154,7 @@ contract MortiseAdaptersForkTest is Test {
     function test_RevertWhen_PoolBelowFloor() public {
         _run(address(uniswap), abi.encode(_ethPool(), true, uint128(0.1 ether), uint128(0)));
         Execution[] memory settings = new Execution[](1);
-        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 1.1e30)));
+        settings[0] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (USDG, USDE, 1.1e48)));
         _rootBatch(settings);
 
         // The adapter raises amountOutMinimum to the floor, so the router itself refuses the swap.

@@ -3,13 +3,14 @@ pragma solidity 0.8.28;
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {ECDSA} from "solady/utils/ECDSA.sol";
+import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
 import {ModeLib} from "erc7579/lib/ModeLib.sol";
 import {ExecutionLib} from "erc7579/lib/ExecutionLib.sol";
 import {IERC7579Account} from "erc7579/interfaces/IERC7579Account.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {SAFE7579} from "../src/interfaces/ISafe.sol";
-import {Action} from "../src/interfaces/IMortise.sol";
+import {Action, Plan} from "../src/interfaces/IMortise.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
 import {MortiseGate, IPermit2Allowance} from "../src/MortiseGate.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
@@ -17,7 +18,7 @@ import {MortiseFactory} from "../src/MortiseFactory.sol";
 import {UniswapV3Adapter, Swap} from "../src/adapters/UniswapV3Adapter.sol";
 import {UniswapV4Adapter, PoolKey} from "../src/adapters/UniswapV4Adapter.sol";
 import {PonsV2Adapter, PonsV2Trader} from "../src/adapters/PonsV2Adapter.sol";
-import {FlapAdapter} from "../src/adapters/FlapAdapter.sol";
+import {FlapAdapter, FlapExactInput} from "../src/adapters/FlapAdapter.sol";
 import {UniswapV4LiquidityAdapter} from "../src/adapters/UniswapV4LiquidityAdapter.sol";
 import {DcaModule} from "../src/modules/DcaModule.sol";
 import {Roots} from "./Roots.sol";
@@ -30,6 +31,10 @@ interface IPositionManagerView {
     function nextTokenId() external view returns (uint256);
     function ownerOf(uint256 tokenId) external view returns (address);
     function getPositionLiquidity(uint256 tokenId) external view returns (uint128);
+}
+
+interface IPoolManagerInit {
+    function initialize(PoolKey memory key, uint160 sqrtPriceX96) external returns (int24 tick);
 }
 
 interface IPoolManagerView {
@@ -128,7 +133,7 @@ contract MortiseVenuesForkTest is Test {
     //////////////////////////////////////////////////////////////*/
 
     function test_V3SwapsEthForUsdg() public {
-        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e6);
+        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e24);
         uint256 usdgBefore = _balance(USDG);
         uint256 ethBefore = vault.balance;
         uint256 poolWethBefore = IERC20Like(WETH).balanceOf(WETH_USDG_POOL);
@@ -144,7 +149,7 @@ contract MortiseVenuesForkTest is Test {
     }
 
     function test_V3SwapsUsdgForEth() public {
-        _allowV3(WETH_USDG_POOL, USDG, ETH, 0.0001e18 * 1e12);
+        _allowV3(WETH_USDG_POOL, USDG, ETH, 0.0001e18 * 1e30);
         uint256 ethBefore = vault.balance;
         _run(address(v3), abi.encode(Swap(USDG, ETH, 100, 1000e6, 0)));
         assertGe(vault.balance - ethBefore, 0.1 ether, "received at least the floor");
@@ -166,7 +171,7 @@ contract MortiseVenuesForkTest is Test {
 
     function test_RevertWhen_V3BelowFloor() public {
         // A floor of 100,000 USDG per ETH cannot be met.
-        _allowV3(WETH_USDG_POOL, ETH, USDG, 100_000e6);
+        _allowV3(WETH_USDG_POOL, ETH, USDG, 100_000e24);
         Action[] memory actions = new Action[](1);
         actions[0] = Action(address(v3), abi.encode(Swap(ETH, USDG, 100, 0.1 ether, 0)));
         vm.prank(agent);
@@ -177,6 +182,40 @@ contract MortiseVenuesForkTest is Test {
     /*//////////////////////////////////////////////////////////////
                          UNISWAP V4 WITH A HOOK
     //////////////////////////////////////////////////////////////*/
+
+    /// @dev Found in review: with ETH in, the whole amount is sent as value but the pool may take less; the rest
+    /// stayed in the Universal Router for anyone to sweep. A fresh ETH/USDG pool with USDG only just below the
+    /// price fills part of the swap; the unused ETH now comes back to the vault in the same call.
+    function test_V4EthNotTakenComesBack() public {
+        PoolKey memory live = _ethUsdg();
+        bytes32 slot = keccak256(abi.encodePacked(keccak256(abi.encode(live)), uint256(6)));
+        uint160 sqrtPrice = uint160(uint256(IPoolManagerView(POOL_MANAGER).extsload(slot)));
+        PoolKey memory key = PoolKey(ETH, USDG, 4321, 60, address(0));
+        int24 tick = IPoolManagerInit(POOL_MANAGER).initialize(key, sqrtPrice);
+        _allowBand(key, 1000e24, 3e44);
+        int24 upper = (tick / 60) * 60 - 60;
+        uint256 usdgBefore = _balance(USDG);
+        _run(
+            address(lp),
+            abi.encode(
+                UniswapV4LiquidityAdapter.Op.Mint,
+                abi.encode(UniswapV4LiquidityAdapter.Mint(key, upper - 600, upper, 3e14, 0, 5000e6))
+            )
+        );
+        uint256 inRange = usdgBefore - _balance(USDG);
+        _gate(abi.encodeCall(MortiseGate.setMarket, (address(v4), keccak256(abi.encode(key)), true)));
+
+        // 30% more ETH than the range can take at the current price, still above the 1000 USDG floor.
+        uint256 price =
+            FixedPointMathLib.fullMulDiv(FixedPointMathLib.fullMulDiv(1e18, sqrtPrice, 2 ** 96), sqrtPrice, 2 ** 96);
+        uint128 amountIn = uint128(inRange * 1e18 / price * 13 / 10);
+        uint256 ethBefore = vault.balance;
+        uint256 routerBefore = UNIVERSAL_ROUTER.balance;
+        _run(address(v4), abi.encode(key, true, amountIn, uint128(0)));
+        assertEq(UNIVERSAL_ROUTER.balance, routerBefore, "nothing left in the router");
+        assertLt(ethBefore - vault.balance, amountIn, "only what the pool took left the vault");
+        assertGt(ethBefore - vault.balance, 0, "the swap ran");
+    }
 
     function test_V4BuysALongTokenThroughItsHook() public {
         deal(SPCX, vault, 10e18);
@@ -218,6 +257,41 @@ contract MortiseVenuesForkTest is Test {
         assertEq(IERC20Like(USDG).allowance(vault, address(trader)), 0, "allowance spent");
         assertEq(IERC20Like(USDG).balanceOf(address(trader)), 0, "trader keeps nothing");
         assertEq(IERC20Like(SEVENS).balanceOf(address(trader)), 0, "trader keeps no tokens");
+    }
+
+    /// @dev Floors are raw output per 1e36 raw input: a 95% floor for SEVENS, worth about 3.4 raw USDG per 1e18
+    /// raw SEVENS, cannot be written per 1e18 but can per 1e36. Both curve adapters ask for exactly that floor.
+    function test_CurveFloorsUseTheGateUnit() public {
+        uint256 sellRate = 3.27e18; // raw USDG per 1e36 raw SEVENS
+        _gate(abi.encodeCall(MortiseGate.setMinRate, (SEVENS, USDG, sellRate)));
+        Plan memory p = pons.plan(vault, abi.encode(false, SEVENS, uint256(5e21), uint256(0)));
+        (, uint256 amountIn, uint256 minOut) = abi.decode(_args(p.calls[1].callData), (address, uint256, uint256));
+        assertEq(amountIn, 5e21, "amount");
+        assertEq(minOut, 16_350, "0.01635 USDG for 5,000 SEVENS");
+        // A floor that does not divide evenly is rounded up, never down.
+        p = pons.plan(vault, abi.encode(false, SEVENS, uint256(5e21 + 1), uint256(0)));
+        (,, minOut) = abi.decode(_args(p.calls[1].callData), (address, uint256, uint256));
+        assertEq(minOut, 16_351, "pons floor rounded up");
+
+        _gate(abi.encodeCall(MortiseGate.setMinRate, (ETH, FLAP_TOKEN, 7e40 + 1)));
+        p = flap.plan(vault, abi.encode(ETH, FLAP_TOKEN, uint256(1e15), uint256(0)));
+        FlapExactInput memory input = abi.decode(_args(p.calls[0].callData), (FlapExactInput));
+        assertEq(input.minOutputAmount, 7e19 + 1, "flap floor rounded up");
+
+        // 0.0003 ETH per USDG: 1000.5 USDG must bring at least 0.30015 ETH, rounded up.
+        _gate(abi.encodeCall(MortiseGate.setMinRate, (USDG, ETH, 0.0003e18 * 1e30 + 1)));
+        p = v3.plan(vault, abi.encode(Swap(USDG, ETH, 100, 1000.5e6, 0)));
+        (, bytes[] memory inputs,) = abi.decode(_args(p.calls[2].callData), (bytes, bytes[], uint256));
+        (, uint256 unwrapMin) = abi.decode(inputs[1], (address, uint256));
+        assertEq(unwrapMin, 0.30015e18 + 1, "v3 floor rounded up");
+    }
+
+    /// @dev Call data without its selector.
+    function _args(bytes memory callData) internal pure returns (bytes memory args) {
+        args = new bytes(callData.length - 4);
+        for (uint256 i; i < args.length; ++i) {
+            args[i] = callData[i + 4];
+        }
     }
 
     function test_RevertWhen_PonsTokenNotLaunched() public {
@@ -338,7 +412,7 @@ contract MortiseVenuesForkTest is Test {
         _gate(abi.encodeCall(MortiseGate.setOpenMarkets, (agent, address(v3), true)));
         _gate(abi.encodeCall(MortiseGate.setOpenFloor, (agent, true)));
         // 100,000 USDG per ETH, far above the market.
-        _gate(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 100_000e6)));
+        _gate(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 100_000e24)));
         Action[] memory actions = new Action[](1);
         actions[0] = Action(address(v3), abi.encode(Swap(ETH, USDG, 100, 0.1 ether, 0)));
         vm.prank(agent);
@@ -349,7 +423,7 @@ contract MortiseVenuesForkTest is Test {
 
     /// @dev The owner priced ETH to USDG only: an open floor does not open the other direction.
     function test_RevertWhen_OpenFloorSellsThePricedPairTheOtherWay() public {
-        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e6);
+        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e24);
         _gate(abi.encodeCall(MortiseGate.setOpenFloor, (agent, true)));
         Action[] memory actions = new Action[](1);
         actions[0] = Action(address(v3), abi.encode(Swap(USDG, ETH, 100, 100e6, 0)));
@@ -360,7 +434,7 @@ contract MortiseVenuesForkTest is Test {
 
     /// @dev A rate on ETH covers its WETH twin: an open floor does not let WETH trade the priced pair.
     function test_RevertWhen_OpenFloorTradesTheWethTwinOfAPricedPair() public {
-        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e6);
+        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e24);
         _gate(abi.encodeCall(MortiseGate.setOpenFloor, (agent, true)));
         _gate(abi.encodeCall(MortiseGate.setCap, (agent, WETH, 1 ether, 1 days)));
         deal(WETH, vault, 1 ether);
@@ -458,7 +532,7 @@ contract MortiseVenuesForkTest is Test {
 
     function test_LiquidityOpensTakesAndClosesAPosition() public {
         PoolKey memory key = _ethUsdg();
-        _allowBand(key, 1000e6, 3e26);
+        _allowBand(key, 1000e24, 3e44);
         uint256 tokenId = IPositionManagerView(POSITION_MANAGER).nextTokenId();
         uint256 ethBefore = vault.balance;
         _mint(key, 1e12);
@@ -486,7 +560,7 @@ contract MortiseVenuesForkTest is Test {
     /// @dev Fees the position earned exceed the dust a tiny increase owes, so the vault's delta is positive.
     function test_LiquidityIncreaseTakesEarnedFeesToTheVault() public {
         PoolKey memory key = _ethUsdg();
-        _allowBand(key, 1000e6, 3e26);
+        _allowBand(key, 1000e24, 3e44);
         uint256 tokenId = IPositionManagerView(POSITION_MANAGER).nextTokenId();
         _mint(key, 1e13);
         _gate(abi.encodeCall(MortiseGate.setMarket, (address(v4), keccak256(abi.encode(key)), true)));
@@ -507,7 +581,7 @@ contract MortiseVenuesForkTest is Test {
     function test_RevertWhen_PoolPriceOutsideTheBand() public {
         PoolKey memory key = _ethUsdg();
         // A floor of 100,000 USDG per ETH puts the current price outside the band.
-        _allowBand(key, 100_000e6, 3e26);
+        _allowBand(key, 100_000e24, 3e44);
         Action[] memory actions = new Action[](1);
         actions[0] = Action(address(lp), _mintData(key, 1e12));
         vm.prank(agent);
@@ -554,7 +628,7 @@ contract MortiseVenuesForkTest is Test {
         );
         _gate(abi.encodeCall(MortiseGate.setAdapterAccess, (address(dca), address(v3), true)));
         _gate(abi.encodeCall(MortiseGate.setCap, (address(dca), ETH, uint128(cap), 1 days)));
-        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e6);
+        _allowV3(WETH_USDG_POOL, ETH, USDG, 1000e24);
     }
 
     function _ethUsdg() internal pure returns (PoolKey memory) {

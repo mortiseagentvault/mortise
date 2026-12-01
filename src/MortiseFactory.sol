@@ -15,6 +15,9 @@ contract MortiseFactory {
 
     address public immutable SETUP;
 
+    /// @notice True for every vault this factory created or found at its predicted address.
+    mapping(address vault => bool) public isVault;
+
     event VaultCreated(address indexed vault, uint256 salt);
 
     error ZeroAddress();
@@ -28,8 +31,12 @@ contract MortiseFactory {
     /// @notice Creates the vault for this root (see MortiseSetup.setup) and salt, or returns it if it already exists.
     function createVault(bytes calldata rootKey, uint256 salt) external returns (address vault) {
         vault = predictVault(rootKey, salt);
-        if (vault.code.length != 0) return vault;
+        if (isVault[vault]) return vault;
+        // Code at this address can only be this vault: the address commits to the root and the setup. A vault
+        // someone created straight through the Safe proxy factory is marked here the first time it is named.
+        isVault[vault] = true;
         emit VaultCreated(vault, salt);
+        if (vault.code.length != 0) return vault;
         address created =
             ISafeProxyFactory(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_L2_SINGLETON, _initializer(rootKey), salt);
         if (created != vault) revert UnexpectedVault(created, vault);

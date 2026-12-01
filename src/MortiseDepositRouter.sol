@@ -73,6 +73,7 @@ contract MortiseDepositRouter is ReentrancyGuardTransient {
     event FeeRaiseScheduled(uint256 feeBps, uint256 at);
     event FeeRecipientSet(address feeRecipient);
     event CapSet(uint256 capUsd);
+    event FeedSet(address indexed token, address indexed feed, uint32 maxAge, bool stock);
     event FeedRemoved(address indexed token);
     event OwnershipTransferStarted(address indexed owner, address indexed pendingOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -121,6 +122,7 @@ contract MortiseDepositRouter is ReentrancyGuardTransient {
                     || IDecimals(feeds[i].feed).decimals() > 18
             ) revert BadFeedList();
             _feeds[feedTokens[i]] = feeds[i];
+            emit FeedSet(feedTokens[i], feeds[i].feed, feeds[i].maxAge, feeds[i].stock);
         }
         emit OwnershipTransferred(address(0), owner_);
         emit FeeSet(feeBps_);

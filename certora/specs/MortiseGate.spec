@@ -233,7 +233,7 @@ rule chargeStaysWithinLimit(env e, address vault, address actor, address token, 
 }
 
 /// A swap passes only if the vault spent swapIn, received swapOut, and either a floor is set for the pair
-/// and received >= spent * floor / 1e18, or the actor has an open floor and the pair has no rate either way.
+/// and received >= spent * floor / 1e36, or the actor has an open floor and the pair has no rate either way.
 rule swapMeetsTheFloor(env e, address vault, address actor, address[] tokens, address swapIn, address swapOut,
     uint256[] before, uint256[] afterward)
 {
@@ -253,5 +253,5 @@ rule swapMeetsTheFloor(env e, address vault, address actor, address[] tokens, ad
     assert i != o;
     assert rate != 0 || (hasOpenFloor(vault, actor) && minRate(vault, swapOut, swapIn) == 0);
     assert spent > 0 && received > 0;
-    assert received * 1000000000000000000 >= spent * rate;
+    assert received * 1000000000000000000000000000000000000 >= spent * rate;
 }

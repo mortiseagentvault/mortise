@@ -37,7 +37,7 @@ contract AcrossAdapter is IMortiseAdapter {
     address public constant SPOKE_POOL = 0xD29C85F15DF544bA632C9E25829fd29d767d7978;
 
     /// @notice recipient and outputToken are bytes32 so non-EVM destinations fit. minRate is the lowest raw
-    /// outputAmount per 1e18 raw inputAmount the owner accepts for this route.
+    /// outputAmount per 1e36 raw inputAmount the owner accepts for this route, the unit of the Gate's floors.
     struct Bridge {
         uint256 destinationChainId;
         bytes32 recipient;
@@ -76,9 +76,9 @@ contract AcrossAdapter is IMortiseAdapter {
         if (b.inputAmount == 0 || b.minRate == 0) revert ZeroAmount();
         p.market = routeOf(b.destinationChainId, b.recipient, b.inputToken, b.outputToken, b.minRate);
         if (!IGateMarkets(GATE).isMarket(vault, address(this), p.market)) revert NotListed(p.market);
-        // outputAmount >= inputAmount * minRate / 1e18, rounded up. Amounts too large for the products revert.
+        // outputAmount >= inputAmount * minRate / 1e36, rounded up. Amounts too large for the products revert.
         uint256 scaled = b.inputAmount * b.minRate;
-        if (b.outputAmount * 1e18 < scaled) revert OutputTooLow(b.outputAmount, (scaled - 1) / 1e18 + 1);
+        if (b.outputAmount * 1e36 < scaled) revert OutputTooLow(b.outputAmount, (scaled - 1) / 1e36 + 1);
 
         p.calls = new Execution[](2);
         p.calls[0] = Execution(b.inputToken, 0, abi.encodeCall(IERC20Approve.approve, (SPOKE_POOL, b.inputAmount)));

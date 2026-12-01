@@ -306,8 +306,13 @@ contract MortiseSubVaultsForkTest is Test {
         address made = ISafeProxyFactory(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_L2_SINGLETON, init, 2);
         assertEq(made, subVaults.predictSubVault(parent, 2), "same address");
         assertFalse(subVaults.isSubVault(made), "not seen yet");
+        vm.expectEmit(address(subVaults));
+        emit MortiseSubVaults.SubVaultCreated(parent, made, 2);
         assertEq(subVaults.createSubVault(parent, 2), made, "returned as is");
         assertTrue(subVaults.isSubVault(made), "marked");
+        vm.recordLogs();
+        subVaults.createSubVault(parent, 2);
+        assertEq(vm.getRecordedLogs().length, 0, "logged once");
     }
 
     function test_ChildGateResetKeepsTheParentInControl() public {
@@ -440,6 +445,31 @@ contract MortiseSubVaultsForkTest is Test {
         vm.warp(block.timestamp + DELAY);
         _rootRuns(wide[0]);
         assertTrue(gate.isAgent(child, stranger), "scheduled widening ran");
+    }
+
+    /// @dev A sub-vault's own ERC-721 position back to the vault runs at once; to anyone else, or not its own,
+    /// it waits.
+    function test_TimelockLetsPositionsComeBackAtOnce() public {
+        _installTimelock();
+        address manager = makeAddr("position manager");
+        address stranger = makeAddr("stranger");
+        bytes memory home = _exec(Execution(manager, 0, _nftTransfer(child, parent, 1)));
+        vm.prank(parent);
+        timelock.preCheck(address(ENTRY_POINT), 0, abi.encodePacked(home, address(ENTRY_POINT)));
+
+        bytes[] memory wide = new bytes[](3);
+        wide[0] = _exec(Execution(manager, 0, _nftTransfer(child, stranger, 1)));
+        wide[1] = _exec(Execution(manager, 0, _nftTransfer(stranger, parent, 1)));
+        wide[2] = _exec(Execution(manager, 1, _nftTransfer(child, parent, 1)));
+        for (uint256 i; i < wide.length; ++i) {
+            vm.prank(parent);
+            vm.expectRevert(abi.encodeWithSelector(MortiseTimelock.NotScheduled.selector, keccak256(wide[i])));
+            timelock.preCheck(address(ENTRY_POINT), 0, abi.encodePacked(wide[i], address(ENTRY_POINT)));
+        }
+    }
+
+    function _nftTransfer(address from, address to, uint256 tokenId) internal pure returns (bytes memory) {
+        return abi.encodeWithSignature("safeTransferFrom(address,address,uint256)", from, to, tokenId);
     }
 
     function test_TimelockWaitsForTheSignerButNotToRemoveIt() public {

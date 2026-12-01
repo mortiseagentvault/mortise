@@ -104,9 +104,9 @@ contract MortiseAutomationForkTest is Test {
         deal(USDG, vault, 10_000e6);
         _set(abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max)));
         // A wide ETH/USDG floor (ETH at 1000 to 3000 USDG) for swaps and the LP band.
-        _set(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 1000e6)));
-        _set(abi.encodeCall(MortiseGate.setMinRate, (WETH, USDG, 1000e6)));
-        _set(abi.encodeCall(MortiseGate.setMinRate, (USDG, WETH, uint256(1e36) / 3000e6)));
+        _set(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 1000e24)));
+        _set(abi.encodeCall(MortiseGate.setMinRate, (WETH, USDG, 1000e24)));
+        _set(abi.encodeCall(MortiseGate.setMinRate, (USDG, WETH, uint256(1e54) / 3000e6)));
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -146,12 +146,12 @@ contract MortiseAutomationForkTest is Test {
 
     function test_BridgeOnlyOnListedRoutes() public {
         bytes32 to = bytes32(uint256(uint160(cold)));
-        bytes32 route = across.routeOf(1, to, USDG, USDC_MAINNET, 0.99e18);
+        bytes32 route = across.routeOf(1, to, USDG, USDC_MAINNET, 0.99e36);
         _allow(agent, address(across), route, USDG, 1000e6);
 
         uint256 before = IToken(USDG).balanceOf(vault);
         vm.recordLogs();
-        _act(agent, address(across), abi.encode(_bridge(to, 0.99e18, 100e6, 99.5e6)));
+        _act(agent, address(across), abi.encode(_bridge(to, 0.99e36, 100e6, 99.5e6)));
         assertEq(before - IToken(USDG).balanceOf(vault), 100e6, "input left the vault");
         assertEq(IToken(USDG).allowance(vault, SPOKE_POOL), 0, "approval spent");
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -172,17 +172,17 @@ contract MortiseAutomationForkTest is Test {
 
         // Too little output for the route's rate.
         vm.expectRevert(abi.encodeWithSelector(AcrossAdapter.OutputTooLow.selector, 98e6, 99e6));
-        _act(agent, address(across), abi.encode(_bridge(to, 0.99e18, 100e6, 98e6)));
+        _act(agent, address(across), abi.encode(_bridge(to, 0.99e36, 100e6, 98e6)));
 
         // Another recipient, or a lower rate, is another route; open markets never add one.
         _set(abi.encodeCall(MortiseGate.setOpenMarkets, (agent, address(across), true)));
         bytes32 thief = bytes32(uint256(uint160(makeAddr("thief"))));
         vm.expectRevert(
             abi.encodeWithSelector(
-                AcrossAdapter.NotListed.selector, across.routeOf(1, thief, USDG, USDC_MAINNET, 0.99e18)
+                AcrossAdapter.NotListed.selector, across.routeOf(1, thief, USDG, USDC_MAINNET, 0.99e36)
             )
         );
-        _act(agent, address(across), abi.encode(_bridge(thief, 0.99e18, 100e6, 99.5e6)));
+        _act(agent, address(across), abi.encode(_bridge(thief, 0.99e36, 100e6, 99.5e6)));
         vm.expectRevert(
             abi.encodeWithSelector(AcrossAdapter.NotListed.selector, across.routeOf(1, to, USDG, USDC_MAINNET, 1))
         );
@@ -274,7 +274,7 @@ contract MortiseAutomationForkTest is Test {
         vm.expectRevert(abi.encodeWithSelector(UniswapV3LiquidityAdapter.NoPriceBand.selector, WETH, USDG));
         v3lp.plan(vault, abi.encode(UniswapV3LiquidityAdapter.Op.Mint, abi.encode(m)));
         // A band that excludes the pool price.
-        _set(abi.encodeCall(MortiseGate.setMinRate, (USDG, WETH, uint256(1e36) / 100e6)));
+        _set(abi.encodeCall(MortiseGate.setMinRate, (USDG, WETH, uint256(1e54) / 100e6)));
         vm.expectRevert(UniswapV3LiquidityAdapter.PriceOutOfBand.selector);
         v3lp.plan(vault, abi.encode(UniswapV3LiquidityAdapter.Op.Mint, abi.encode(m)));
     }

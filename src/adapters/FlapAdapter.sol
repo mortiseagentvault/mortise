@@ -56,7 +56,7 @@ contract FlapAdapter is IMortiseAdapter {
             abi.decode(data, (address, address, uint256, uint256));
         if (amountIn == 0) revert ZeroAmount();
         if (tokenIn == tokenOut) revert SameToken();
-        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRateFlap(GATE).minRate(vault, tokenIn, tokenOut), 1e18);
+        uint256 floor = FixedPointMathLib.mulDivUp(amountIn, IMinRateFlap(GATE).minRate(vault, tokenIn, tokenOut), 1e36);
         if (floor > minOut) minOut = floor;
 
         bytes memory swap =

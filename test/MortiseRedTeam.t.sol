@@ -200,10 +200,10 @@ contract MortiseRedTeamForkTest is Test {
         settings[5] = _gateCall(abi.encodeCall(MortiseGate.setMarket, (address(hostile), bytes32(0), true)));
         settings[6] = _gateCall(abi.encodeCall(MortiseGate.setCap, (agent, ETH, 1 ether, 1 days)));
         settings[7] = _gateCall(abi.encodeCall(MortiseGate.setCap, (agent, USDG, 1000e6, 1 days)));
-        settings[8] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 1500e6)));
+        settings[8] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (ETH, USDG, 1500e24)));
         // About 359 USDG per AAPL at FORK_BLOCK: floors near 10% below in both directions.
-        settings[9] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (USDG, AAPL, 2.5e27)));
-        settings[10] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (AAPL, USDG, 3.2e8)));
+        settings[9] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (USDG, AAPL, 2.5e45)));
+        settings[10] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (AAPL, USDG, 3.2e26)));
         _rootBatch(vault, settings);
         assertTrue(gate.canUse(vault, agent, address(hostile)), "settings landed");
     }
@@ -343,7 +343,7 @@ contract MortiseRedTeamForkTest is Test {
     function test_RevertWhen_SwapBelowFloor() public {
         _loadSwapPlan(0.01 ether);
         vm.prank(vault);
-        gate.setMinRate(ETH, USDG, 1e40);
+        gate.setMinRate(ETH, USDG, 1e58);
         vm.expectPartialRevert(MortiseGate.BelowMinRate.selector);
         _runExpectingRevert(address(hostile));
     }
@@ -375,7 +375,7 @@ contract MortiseRedTeamForkTest is Test {
         uint256 spent = ethBefore - vault.balance;
         uint256 received = IERC20(USDG).balanceOf(vault) - usdgBefore;
         assertGt(received, 0, "swapped");
-        uint256 floor = received * 1e18 / spent;
+        uint256 floor = received * 1e36 / spent;
 
         // The same swap again: one unit above its rate fails, its rate passes.
         vm.revertToState(state);
