@@ -20,7 +20,7 @@ interface IActiveHook {
 /// @title MortiseRootValidator
 /// @notice Holds the root of each Mortise vault: one to ten keys (ECDSA signers or WebAuthn passkeys) and
 /// how many of them must sign. Guardians the root names can replace the root after a delay the root can cancel.
-/// @dev The vault never signs ERC-1271 messages through this module.
+/// @dev The vault never signs ERC-1271 messages through this module; MortiseSigner does, if installed.
 contract MortiseRootValidator is IValidator {
     uint256 public constant MAX_MEMBERS = 10;
     uint256 public constant MAX_GUARDIANS = 10;
@@ -135,7 +135,7 @@ contract MortiseRootValidator is IValidator {
         Root storage r = _roots[msg.sender];
         if (!_isRootCall(userOp.callData)) return VALIDATION_FAILED;
         if (r.paymasterOnly && userOp.paymasterAndData.length == 0) return VALIDATION_FAILED;
-        return _isRootSignature(r, userOpHash, userOp.signature) ? VALIDATION_SUCCESS : VALIDATION_FAILED;
+        return _isRootSignature(r, userOpHash, userOp.signature, true) ? VALIDATION_SUCCESS : VALIDATION_FAILED;
     }
 
     function isValidSignatureWithSender(address, bytes32, bytes calldata) external pure returns (bytes4) {
@@ -241,6 +241,12 @@ contract MortiseRootValidator is IValidator {
                                 VIEWS
     //////////////////////////////////////////////////////////////*/
 
+    /// @notice True when the account's root signed `hash` itself (ECDSA without the EIP-191 prefix, as for an
+    /// EIP-712 digest), in the same format as for userOps. Used by MortiseSigner.
+    function isRootSignature(address account, bytes32 hash, bytes calldata signature) external view returns (bool) {
+        return _isRootSignature(_roots[account], hash, signature, false);
+    }
+
     function isPaymasterOnly(address account) external view returns (bool) {
         return _roots[account].paymasterOnly;
     }
@@ -329,26 +335,35 @@ contract MortiseRootValidator is IValidator {
         revert NotGuardian(guardian);
     }
 
-    function _isRootSignature(Root storage r, bytes32 hash, bytes calldata signature) private view returns (bool) {
+    /// @param prefixed Whether ECDSA members sign the EIP-191 hash of `hash` (userOps) or `hash` itself.
+    function _isRootSignature(Root storage r, bytes32 hash, bytes calldata signature, bool prefixed)
+        private
+        view
+        returns (bool)
+    {
         uint256 count = r.count;
         if (count == 0) return false;
         // A one-key root always has threshold 1.
-        if (count == 1) return _isMemberSignature(r.members[0], hash, signature);
+        if (count == 1) return _isMemberSignature(r.members[0], hash, signature, prefixed);
         MemberSignature[] memory sigs = abi.decode(signature, (MemberSignature[]));
         if (sigs.length < r.threshold) return false;
         uint256 next = 0;
         for (uint256 i; i < sigs.length; ++i) {
             uint256 index = sigs[i].index;
             if (index < next || index >= count) return false;
-            if (!_isMemberSignature(r.members[index], hash, sigs[i].signature)) return false;
+            if (!_isMemberSignature(r.members[index], hash, sigs[i].signature, prefixed)) return false;
             next = index + 1;
         }
         return true;
     }
 
-    function _isMemberSignature(Member storage m, bytes32 hash, bytes memory signature) private view returns (bool) {
+    function _isMemberSignature(Member storage m, bytes32 hash, bytes memory signature, bool prefixed)
+        private
+        view
+        returns (bool)
+    {
         if (m.keyType == KeyType.Ecdsa) {
-            address recovered = ECDSA.tryRecover(ECDSA.toEthSignedMessageHash(hash), signature);
+            address recovered = ECDSA.tryRecover(prefixed ? ECDSA.toEthSignedMessageHash(hash) : hash, signature);
             return recovered != address(0) && recovered == m.signer;
         }
         if (m.keyType == KeyType.Passkey) {

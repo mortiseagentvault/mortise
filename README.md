@@ -13,7 +13,7 @@
   <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
   <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-5E5CE6" alt="ERC-7579"></a>
   <a href="https://github.com/safe-global/safe-smart-account"><img src="https://img.shields.io/badge/Safe-1.4.1-10142E" alt="Safe 1.4.1"></a>
-  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-31%20checks%20passing-5E5CE6" alt="Halmos: 31 checks passing"></a>
+  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-41%20checks%20passing-5E5CE6" alt="Halmos: 41 checks passing"></a>
   <a href="certora"><img src="https://img.shields.io/badge/Certora-9%20rules%20verified-5E5CE6" alt="Certora: 9 rules verified"></a>
   <a href="foundry.toml"><img src="https://img.shields.io/badge/Solidity-0.8.28-3E4248" alt="Solidity 0.8.28"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3E4248" alt="MIT license"></a>
@@ -41,14 +41,15 @@ out again in a single signature. Plugging and unplugging never moves the assets.
   ETH, USDG, Robinhood stock tokens, launchpad tokens and any other ERC-20, measured by its real
   balance change. Agents trade on Uniswap v3 and v4 (hooked pools included), Pons V2 and Flap bonding
   curves, provide Uniswap v4 liquidity and lend on Morpho Blue. Pieces combine freely, and one vault
-  splits into a family of sub-vaults, one per agent or per strategy, that move funds between each other.
+  splits into sub-vaults, one per agent or per strategy, each with its own agents and limits, that the
+  vault runs and sweeps back in one call.
 - **Seamless.** An agent calls the vault's Gate from its own address and pays its own gas: no key
   handover, no bundler, no transaction to co-sign. Every change the owner signs, and every
   revocation, takes effect in the same block.
 
 Underneath, every agent action passes one policy engine, the Mortise Gate, before the vault runs
-it. The Mortise contracts (factory, setup, root validator, Gate, timelock and adapters) are
-immutable: no proxy, no admin key, no upgrade path.
+it. The Mortise contracts (factory, setup, root validator, Gate, timelock, sub-vaults, signer and
+adapters) are immutable: no proxy, no admin key, no upgrade path.
 
 ## How it works
 
@@ -98,10 +99,12 @@ flowchart TB
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair. For Uniswap v4 liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
 | Strategy modules | Automations that propose actions on their own, such as dollar-cost averaging. A module learns who triggered it and can accept only its keeper; its actions pass the same checks as an agent's. |
-| Family | Linked sub-vaults that can send funds to each other, and nowhere else through the family adapter. |
+| Sub-vaults | Separate vaults with no key of their own: the parent vault is their root. The owner creates one at a fixed address, funds it, gives it its own agents and limits, and sweeps it back in one call. One level deep. |
+| Family | Linked vaults that can send funds to each other, and nowhere else through the family adapter. |
+| Message signing | Optional ERC-1271 signing by the root, each signature bound to one vault through ERC-7739, so it cannot be used on another vault held by the same keys. Agents never sign. Off while a hook such as the timelock is installed. |
 | Pause | One switch that freezes every agent and module. The vault or a pauser it names can press it; only the root lifts it. |
 | Gas | Optional paymaster-only mode: every root operation must name a paymaster, so the vault's own ETH never pays gas. |
-| Timelock | Optional, and needs paymaster-only mode. Changes that widen what the vault allows, opening trading included, wait a delay the owner picks (1 to 30 days); tightening, and withdrawals to the owner's registered addresses, run at once. |
+| Timelock | Optional, and needs paymaster-only mode. Changes that widen what the vault allows, opening trading and anything done to a sub-vault included, wait a delay the owner picks (1 to 30 days); tightening, withdrawals to the owner's registered addresses, and funds swept back from sub-vaults run at once. |
 
 ## Guarantees
 
@@ -110,17 +113,18 @@ flowchart TB
 | I1 | Calls reach only targets the adapter declared, in a plain batch, never through delegatecall and never back into the vault. |
 | I2 | The included adapters pay every output and position to the vault or its family, and grant no operator rights. |
 | I3 | No approval outlives the batch: every ERC-20 and Permit2 approve in it must end at zero. |
-| I4 | The vault never signs ERC-1271 messages, so no off-chain permit can move its funds. |
+| I4 | Without the optional signer, or while a hook such as the timelock is installed, the vault signs no ERC-1271 message, so no off-chain permit can move its funds. Otherwise only the root signs, and each signature is bound to that one vault. |
 | I5 | Limits count raw balance changes, so fee-on-transfer and stock tokens are charged exactly. |
 | I6 | Agents and modules cannot change settings, install modules or rotate the root; a pauser can only pause. Guardians replace the root only after their delay, which the root can cancel. |
 | I7 | The root can always move the vault's assets directly, without the Gate, whatever the Gate, the adapters or the agents do. With the timelock, to its registered addresses at once and elsewhere after the delay. |
 | I8 | Open trading never lifts a limit or a swap rate the owner set: a token with no limit cannot be spent, and an open floor applies only to pairs with no rate in either direction, ETH and WETH counted as one. |
+| I9 | Only its parent runs a sub-vault, never the parent's agents, and the parent can never lose that control: a sub-vault never calls itself, Safe7579 or the module that holds it, so its modules never change. |
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, the optional `MortiseTimelock` hook, and `MortiseDepositRouter` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook and `MortiseSigner`, and `MortiseDepositRouter` |
 | `src/adapters/` | `UniswapV3Adapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `FamilyTransferAdapter` |
 | `src/modules/` | `DcaModule` |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
@@ -143,12 +147,12 @@ ALCHEMY_RPC=<archive-rpc-url> FORK_BLOCK=<recent-block> forge test
 
 The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` in `foundry.toml`).
 `MortiseAdapters`, `MortisePasskey`, `MortiseFamily`, `MortiseRedTeam` and `MortiseFuzz` fork block
-125574635, so the endpoint must serve archive state. `MortiseVault`, `MortiseSecurity`, `MortiseVenues`
-and `MortiseDeposit` fork `FORK_BLOCK`, any recent block. The URL may carry an API key; nothing in the
+125574635, so the endpoint must serve archive state. `MortiseVault`, `MortiseSecurity`, `MortiseVenues`,
+`MortiseDeposit`, `MortiseSubVaults` and `MortiseSigner` fork `FORK_BLOCK`, any recent block. The URL may carry an API key; nothing in the
 tests prints it.
 
 ```bash
-FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest'
+FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest'
 certoraRun certora/confs/MortiseGate.conf
 ```
 
@@ -162,9 +166,12 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseFuzz.t.sol` | Random plans against the Gate's rules and the adapters' recipients |
 | `MortiseVenues.t.sol` | Uniswap v3 swaps through the declared pool, a Long.xyz token through its v4 hook, Pons V2 curves paid in ETH and in USDG, a taxed Flap token, Uniswap v4 liquidity opened, increased with earned fees, reduced and closed inside the price band, open trading held by limits and by rates set in either direction or on the WETH twin, DCA runs only by its keeper and on schedule |
 | `MortiseDeposit.t.sol` | The deposit fee and its 7-day raise window, the per-vault limit counted by Chainlink feeds, stock feeds over a weekend, an old feed with no limit set, a removed feed, tokens without a feed accepted and not counted, and a token without a feed unable to fill another vault's limit |
-| `MortiseSecurity.t.sol` | Multisig roots, guardian recovery, agent expiry, the pause button, and the timelock: every widening change refused without a schedule, opening trading included, scheduled changes run once in their window, tightening and withdrawals to registered addresses at once, a stolen root that cannot drain the vault or outrun the guardians, paymaster-only gas |
+| `MortiseSecurity.t.sol` | Multisig roots, guardian recovery, agent expiry, the pause button, and the timelock: every widening change refused without a schedule, opening trading included, scheduled changes run once in their window, tightening and withdrawals to registered addresses at once, a stolen root that cannot drain the vault or outrun the guardians, nor remove the timelock through a signed message, paymaster-only gas |
+| `MortiseSubVaults.t.sol` | Sub-vaults created at their predicted address and linked, set up and funded in one root operation, run only by their parent, out of reach of the parent's agents, never able to change their own modules (multi-type installs included), only real sub-vaults marked, merged back by sweeping, and the parent's timelock letting sweeps and tightening run at once while every widening waits |
+| `MortiseSigner.t.sol` | ERC-1271 with ERC-7739: the vault's domain served through the vault, PersonalSign and TypedDataSign valid only for the vault they name, multisig roots with their threshold, no signing without the module or by a sub-vault, never a user operation, the same verdict as Solady's ERC-7739 implementation, and digests checked against the ERC-7739 text |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
+| `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
 | `certora/` | 9 rules, all verified on this code: the call, approval, limit and swap checks (open trading included), settings changed only by their own vault, family links never ahead of their parent and ended by a removed Gate |
 
 ## Components in detail
@@ -199,17 +206,35 @@ certoraRun certora/confs/MortiseGate.conf
   and module of the vault. Settings are stored per vault and per install, so a vault that removes
   and reinstalls the Gate starts from empty settings.
 - `MortiseTimelock`: an optional ERC-7579 hook that checks every root user operation. Tightening the
-  Gate, scheduling, cancelling schedules, and withdrawing ETH or tokens to the owner's registered
-  addresses run at once. Anything else, such as a new agent, module or root, a change to the delay,
+  Gate, scheduling, cancelling schedules, withdrawing ETH or tokens to the owner's registered
+  addresses, removing the signer, sweeping a sub-vault, and a sub-vault call that only tightens its Gate
+  or sends funds back run at once. The hook reads a sub-vault call with the same decoder Safe7579 uses
+  to run it. Anything else, such as a new agent, module or root, a change to the delay,
   the guardians or the registered addresses, cancelling a recovery or a transfer elsewhere, must be
   scheduled first and runs once, after the delay and before the schedule expires. It installs only
   in paymaster-only mode, since gas is paid before any hook runs. A stolen root key therefore cannot
   move funds out before the delay ends, while the owner can move everything to a registered address
-  at once and clear the thief's schedules until the guardians replace the key.
+  at once and clear the thief's schedules until the guardians replace the key. Approvals the vault
+  granted before the hook was installed stay usable; installing the hook does not revoke them.
 - Families: a vault proposes a parent and the parent accepts it, one level deep. Either side can
   unlink, and a link ends when the parent removes the Gate, even if it installs it again later.
   `FamilyTransferAdapter` and the Gate's `ANY_FAMILY_VAULT` rule let tokens and ETH move only
   between linked vaults.
+- `MortiseSubVaults`: creates sub-vaults and lets their parent run them. A sub-vault is a Safe 1.4.1
+  with Safe7579, the Gate and this module, and no validator, at an address fixed by its parent and a
+  salt; at creation it proposes its parent in the Gate. The parent installs the module too, so its own
+  Gate refuses any agent call to it. `exec` runs a batch as the sub-vault and refuses any call to the
+  sub-vault itself, to Safe7579 or to the module, so a sub-vault keeps exactly the modules it was created
+  with. `sweep` moves the whole balance of each listed token and ETH back to the parent. Any contract can
+  install the module and name a parent, so `isSubVault` marks the ones this contract created.
+- `MortiseSigner`: optional ERC-1271 for the root, installed as a validator and as a static fallback that
+  serves the vault's ERC-5267 domain (name "Mortise", version "1", the chain id and the vault's
+  address). Messages are wrapped as ERC-7739 says, TypedDataSign or PersonalSign, so a signature names
+  the vault it is for. It checks the root's keys and threshold in the root validator and never validates
+  a user operation. It signs nothing while the vault has a hook: Safe7579 lets a signed message remove a
+  hook after one day, which would cut the timelock short. Safe7579 sends an empty signature to Safe's own
+  approved-hash check, so the ERC-7739 detection call does not reach the module; the Mortise SDK uses the
+  format directly.
 - `UniswapV4Adapter`: exact-input single-pool swaps through Universal Router 2.1.2 (`V4_SWAP` with
   `SWAP_EXACT_IN_SINGLE`, `SETTLE_ALL`, `TAKE_ALL`), so the output is paid to the vault. ERC-20
   input is approved to Permit2 and through Permit2 to the router for exactly the amount, both spent

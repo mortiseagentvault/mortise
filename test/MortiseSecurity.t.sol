@@ -15,6 +15,8 @@ import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
 import {Roots} from "./Roots.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
 import {MortiseTimelock} from "../src/MortiseTimelock.sol";
+import {MortiseSubVaults} from "../src/MortiseSubVaults.sol";
+import {MortiseSigner} from "../src/MortiseSigner.sol";
 import {MortiseSetup} from "../src/MortiseSetup.sol";
 import {MortiseFactory} from "../src/MortiseFactory.sol";
 import {MorphoBlueAdapter, MarketParams} from "../src/adapters/MorphoBlueAdapter.sol";
@@ -35,6 +37,14 @@ interface ISafe7579Hooks {
 
     function emergencyUninstallHook(EmergencyUninstall calldata data, bytes calldata signature) external;
     function isModuleInstalled(uint256 moduleType, address module, bytes calldata context) external view returns (bool);
+}
+
+interface ISafeDomain {
+    function domainSeparator() external view returns (bytes32);
+}
+
+interface IERC1271 {
+    function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4);
 }
 
 interface IERC20 {
@@ -80,7 +90,12 @@ contract MortiseSecurityForkTest is Test {
         }
         validator = new MortiseRootValidator();
         gate = new MortiseGate();
-        timelock = new MortiseTimelock(address(gate), address(validator));
+        timelock = new MortiseTimelock(
+            address(gate),
+            address(validator),
+            address(new MortiseSubVaults(address(gate))),
+            address(new MortiseSigner(address(validator)))
+        );
         factory = new MortiseFactory(address(new MortiseSetup(address(validator), address(gate))));
         morpho = new MorphoBlueAdapter();
         (root, rootPk) = makeAddrAndKey("root");
@@ -586,6 +601,54 @@ contract MortiseSecurityForkTest is Test {
         assertTrue(ISafe7579Hooks(vault).isModuleInstalled(MODULE_TYPE_HOOK, address(timelock), ""), "hook stays");
     }
 
+    /// @dev Found by the Tahap 5 review: a signer that answered while the timelock was on would let a stolen
+    /// root remove the hook through Safe7579's one-day emergency path. The signer stays silent under a hook.
+    function test_RevertWhen_SignerUsedToRemoveTheTimelock() public {
+        MortiseSigner signer = new MortiseSigner(address(validator));
+        _rootRuns(
+            _single(
+                vault, 0, abi.encodeCall(IERC7579Account.installModule, (MODULE_TYPE_VALIDATOR, address(signer), ""))
+            )
+        );
+        bytes32 message = keccak256("\x19Ethereum Signed Message:\n5hello");
+        bytes memory messageSig = _sign(rootPk, _personalDigest(message));
+        assertEq(
+            IERC1271(vault).isValidSignature(message, abi.encodePacked(address(signer), messageSig)),
+            bytes4(0x1626ba7e),
+            "signs without a hook"
+        );
+
+        _withTimelock();
+        assertEq(
+            IERC1271(vault).isValidSignature(message, abi.encodePacked(address(signer), messageSig)),
+            bytes4(0xffffffff),
+            "silent under the timelock"
+        );
+        ISafe7579Hooks.EmergencyUninstall memory data = ISafe7579Hooks.EmergencyUninstall({
+            hook: address(timelock), hookType: MODULE_TYPE_HOOK, deInitData: "", nonce: 1
+        });
+        bytes32 hash = keccak256(
+            abi.encodePacked(
+                hex"1901",
+                ISafeDomain(vault).domainSeparator(),
+                keccak256(
+                    abi.encode(
+                        keccak256("EmergencyUninstall(address hook,uint256 hookType,bytes deInitData,uint256 nonce)"),
+                        data.hook,
+                        data.hookType,
+                        keccak256(data.deInitData),
+                        data.nonce
+                    )
+                )
+            )
+        );
+        vm.prank(makeAddr("anyone"));
+        vm.expectRevert();
+        ISafe7579Hooks(vault)
+            .emergencyUninstallHook(data, abi.encodePacked(address(signer), _sign(rootPk, _personalDigest(hash))));
+        assertTrue(ISafe7579Hooks(vault).isModuleInstalled(MODULE_TYPE_HOOK, address(timelock), ""), "hook stays");
+    }
+
     function test_RevertWhen_DestinationOrDelayInvalid() public {
         vm.prank(vault);
         validator.setPaymasterOnly(true);
@@ -919,6 +982,21 @@ contract MortiseSecurityForkTest is Test {
                 MortiseRootValidator.MemberSignature(ids[i], _sign(pks[i], ECDSA.toEthSignedMessageHash(userOpHash)));
         }
         return abi.encode(sigs);
+    }
+
+    /// @dev ERC-7739 PersonalSign digest for the vault, written from the ERC-7739 text.
+    function _personalDigest(bytes32 hash) internal view returns (bytes32) {
+        bytes32 domain = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("Mortise"),
+                keccak256("1"),
+                block.chainid,
+                vault
+            )
+        );
+        bytes32 structHash = keccak256(abi.encode(keccak256("PersonalSign(bytes prefixed)"), hash));
+        return keccak256(abi.encodePacked(hex"1901", domain, structHash));
     }
 
     function _ecdsaRoot(address[] memory signers, uint256 threshold) internal pure returns (bytes memory) {

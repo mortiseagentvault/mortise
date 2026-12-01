@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {IHook, MODULE_TYPE_HOOK, MODULE_TYPE_EXECUTOR} from "erc7579/interfaces/IERC7579Module.sol";
+import {
+    IHook,
+    MODULE_TYPE_HOOK,
+    MODULE_TYPE_EXECUTOR,
+    MODULE_TYPE_VALIDATOR,
+    MODULE_TYPE_FALLBACK
+} from "erc7579/interfaces/IERC7579Module.sol";
 import {IERC7579Account, Execution} from "erc7579/interfaces/IERC7579Account.sol";
 import {ExecutionLib} from "erc7579/lib/ExecutionLib.sol";
 import {SAFE7579} from "./interfaces/ISafe.sol";
 import {MortiseGate} from "./MortiseGate.sol";
 import {MortiseRootValidator} from "./MortiseRootValidator.sol";
+import {MortiseSubVaults} from "./MortiseSubVaults.sol";
 
 interface IERC20Transfer {
     function transfer(address to, uint256 amount) external returns (bool);
@@ -24,6 +31,8 @@ interface IERC20Transfer {
 /// sponsor must therefore accept only operations the root key alone cannot authorize. Against guardians
 /// who turn hostile, the owner's own scheduled cancelRecovery must mature first, so the recovery delay
 /// should exceed this delay. A schedule is used up when its userOp runs, even if a try-mode call fails.
+/// The root runs its sub-vaults through MortiseSubVaults, so those calls are classified here too: a sweep
+/// back to the vault and a call that only tightens a sub-vault or returns its funds run at once.
 contract MortiseTimelock is IHook {
     address public constant ENTRY_POINT = 0x0000000071727De22E5E9d8BAf0edAc6f37da032;
     uint32 public constant MIN_DELAY = 1 days;
@@ -37,6 +46,8 @@ contract MortiseTimelock is IHook {
 
     address public immutable GATE;
     address public immutable ROOT_VALIDATOR;
+    address public immutable SUB_VAULTS;
+    address public immutable SIGNER;
 
     mapping(address vault => bool) public installed;
     mapping(address vault => uint256) public epoch;
@@ -67,10 +78,14 @@ contract MortiseTimelock is IHook {
     error Expired(bytes32 op);
     error PaymasterRequired(address vault);
 
-    constructor(address gate, address rootValidator) {
-        if (gate == address(0) || rootValidator == address(0)) revert ZeroAddress();
+    constructor(address gate, address rootValidator, address subVaults, address signer) {
+        if (gate == address(0) || rootValidator == address(0) || subVaults == address(0) || signer == address(0)) {
+            revert ZeroAddress();
+        }
         GATE = gate;
         ROOT_VALIDATOR = rootValidator;
+        SUB_VAULTS = subVaults;
+        SIGNER = signer;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -227,15 +242,17 @@ contract MortiseTimelock is IHook {
             return false;
         }
         if (sel == IERC7579Account.uninstallModule.selector) {
-            // Removing the Gate drops every agent and module at once.
+            // Removing the Gate drops every agent and module at once; removing the signer stops message signing.
             (uint256 moduleType, address module) = abi.decode(msgData[4:68], (uint256, address));
-            return moduleType == MODULE_TYPE_EXECUTOR && module == GATE;
+            return (moduleType == MODULE_TYPE_EXECUTOR && module == GATE)
+                || ((moduleType == MODULE_TYPE_VALIDATOR || moduleType == MODULE_TYPE_FALLBACK) && module == SIGNER);
         }
         return false;
     }
 
     /// @dev Reads execute(bytes32,bytes) arguments from calldata exactly as Solidity's decoder in Safe7579
-    /// does: the same offset and length give the same bytes, and anything out of bounds reverts.
+    /// does: the same offset and length give the same bytes, and anything out of bounds reverts. The same
+    /// layout serves MortiseSubVaults.exec(address,bytes).
     function _executeArgs(bytes calldata msgData) private pure returns (bytes32 mode, bytes calldata args) {
         mode = bytes32(msgData[4:36]);
         uint256 start = 4 + uint256(bytes32(msgData[36:68]));
@@ -250,6 +267,7 @@ contract MortiseTimelock is IHook {
     {
         if (target == GATE) return value == 0 && _isGateTightening(vault, data);
         if (target == address(this)) return value == 0 && _isSelfImmediate(data);
+        if (target == SUB_VAULTS) return value == 0 && _isSubVaultsImmediate(vault, data);
         // ETH to a registered destination.
         if (data.length == 0) return _isDestination[key][target];
         // A token transfer to a registered destination.
@@ -302,6 +320,44 @@ contract MortiseTimelock is IHook {
             return current != 0 && rate >= current;
         }
         return sel == MortiseGate.pause.selector || sel == MortiseGate.unlink.selector;
+    }
+
+    /// @dev A sweep sends everything to the vault; creating a sub-vault moves nothing. exec runs at once only
+    /// when every call tightens the sub-vault's Gate settings or sends funds back to the vault. The batch is
+    /// read with the same decoder Safe7579 uses to run it.
+    function _isSubVaultsImmediate(address vault, bytes calldata data) private view returns (bool) {
+        if (data.length < 4) return false;
+        bytes4 sel = _selector(data);
+        if (sel == MortiseSubVaults.sweep.selector || sel == MortiseSubVaults.createSubVault.selector) return true;
+        if (sel != MortiseSubVaults.exec.selector) return false;
+        (bytes32 first, bytes calldata executionCalldata) = _executeArgs(data);
+        if (uint256(first) >> 160 != 0) return false;
+        address child = address(uint160(uint256(first)));
+        Execution[] calldata calls = ExecutionLib.decodeBatch(executionCalldata);
+        if (calls.length == 0) return false;
+        for (uint256 i; i < calls.length; ++i) {
+            if (!_isChildImmediateCall(vault, child, calls[i].target, calls[i].value, calls[i].callData)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function _isChildImmediateCall(address vault, address child, address target, uint256 value, bytes calldata data)
+        private
+        view
+        returns (bool)
+    {
+        if (target == GATE) return value == 0 && _isGateTightening(child, data);
+        // ETH back to the vault.
+        if (data.length == 0) return target == vault;
+        // A token back to the vault.
+        if (data.length == 68 && _selector(data) == IERC20Transfer.transfer.selector && value == 0) {
+            if (target == child || target == vault || target == SAFE7579) return false;
+            (address to,) = abi.decode(data[4:], (address, uint256));
+            return to == vault;
+        }
+        return false;
     }
 
     function _isSelfImmediate(bytes calldata data) private pure returns (bool) {

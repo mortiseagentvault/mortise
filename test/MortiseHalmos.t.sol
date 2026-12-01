@@ -11,6 +11,8 @@ import {IPermit2Approve} from "../src/interfaces/IApprovals.sol";
 import {MortiseGate} from "../src/MortiseGate.sol";
 import {MortiseRootValidator} from "../src/MortiseRootValidator.sol";
 import {MortiseTimelock} from "../src/MortiseTimelock.sol";
+import {MortiseSubVaults} from "../src/MortiseSubVaults.sol";
+import {MortiseSigner} from "../src/MortiseSigner.sol";
 import {IERC7579Account} from "erc7579/interfaces/IERC7579Account.sol";
 import {Roots} from "./Roots.sol";
 import {MorphoBlueAdapter} from "../src/adapters/MorphoBlueAdapter.sol";
@@ -136,7 +138,12 @@ contract MortiseHalmosTest is Test {
         morpho = new MorphoBlueAdapter();
         uniswap = new UniswapV4Adapter(address(gate));
         family = new FamilyTransferAdapter(address(gate));
-        timelock = new MortiseTimelock(address(gate), address(validator));
+        timelock = new MortiseTimelock(
+            address(gate),
+            address(validator),
+            address(new MortiseSubVaults(address(gate))),
+            address(new MortiseSigner(address(validator)))
+        );
         assertEq(timelock.MIN_DELAY(), MIN_DELAY, "min delay");
     }
 
