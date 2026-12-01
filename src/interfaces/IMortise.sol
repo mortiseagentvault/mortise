@@ -46,7 +46,8 @@ interface IMortiseAdapter {
 
 interface IMortiseModule {
     /// @notice Returns the actions to run now and the module's next state. Called with STATICCALL.
-    function propose(address vault, bytes calldata state)
+    /// @param caller The address that called the Gate's trigger, so a module can name who may run it.
+    function propose(address vault, address caller, bytes calldata state)
         external
         view
         returns (Action[] memory actions, bytes memory nextState);

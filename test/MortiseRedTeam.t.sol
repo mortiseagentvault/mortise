@@ -130,7 +130,7 @@ contract SwapOnceModule is IMortiseModule {
         _data = data;
     }
 
-    function propose(address, bytes calldata state)
+    function propose(address, address, bytes calldata state)
         external
         view
         returns (Action[] memory actions, bytes memory nextState)

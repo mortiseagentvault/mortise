@@ -79,6 +79,8 @@ contract MortiseHalmosTest is Test {
         bool isMarket;
         MortiseGate.Cap cap;
         uint256 minRate;
+        bool openMarkets;
+        bool openFloor;
         bool installed;
         uint256 epoch;
         bool paused;
@@ -190,6 +192,8 @@ contract MortiseHalmosTest is Test {
         gate.setMarket(x, market, true);
         gate.setCap(x, y, limit, period);
         gate.setMinRate(x, y, rate);
+        gate.setOpenMarkets(x, y, true);
+        gate.setOpenFloor(x, true);
         gate.setPauser(x);
         gate.pause(v);
         gate.onUninstall("");
@@ -207,6 +211,8 @@ contract MortiseHalmosTest is Test {
         MortiseGate.Cap memory c = gate.cap(v, x, y);
         assertEq(uint256(c.limit) + c.used + c.period + c.windowStart, 0, "cap");
         assertEq(gate.minRate(v, x, y), 0, "floor");
+        assertFalse(gate.hasOpenMarkets(v, x, y), "open markets");
+        assertFalse(gate.hasOpenFloor(v, x), "open floor");
     }
 
     function check_OnlyAgentsAndModulesRunActions(address v, address agent, address caller, address module) public {
@@ -734,8 +740,16 @@ contract MortiseHalmosTest is Test {
 
     function _trySetting(address caller, uint8 which, Setting memory s) internal returns (bool ok) {
         vm.prank(caller);
-        uint8 w = which % 9;
-        if (w == 0) {
+        uint8 w = which % 11;
+        if (w == 9) {
+            try gate.setOpenMarkets(s.x, s.y, s.flag) {
+                ok = true;
+            } catch {}
+        } else if (w == 10) {
+            try gate.setOpenFloor(s.x, s.flag) {
+                ok = true;
+            } catch {}
+        } else if (w == 0) {
             try gate.setAgent(s.x, s.until) {
                 ok = true;
             } catch {}
@@ -786,6 +800,8 @@ contract MortiseHalmosTest is Test {
         snap.isMarket = gate.isMarket(v, p1, market);
         snap.cap = gate.cap(v, p1, p2);
         snap.minRate = gate.minRate(v, p1, p2);
+        snap.openMarkets = gate.hasOpenMarkets(v, p1, p2);
+        snap.openFloor = gate.hasOpenFloor(v, p1);
         snap.installed = gate.installed(v);
         snap.epoch = gate.epoch(v);
         snap.paused = gate.isPaused(v);
@@ -804,6 +820,8 @@ contract MortiseHalmosTest is Test {
         assertEq(x.cap.period, y.cap.period, "cap period");
         assertEq(x.cap.windowStart, y.cap.windowStart, "cap window");
         assertEq(x.minRate, y.minRate, "floor");
+        assertEq(x.openMarkets, y.openMarkets, "open markets");
+        assertEq(x.openFloor, y.openFloor, "open floor");
         assertEq(x.installed, y.installed, "installed");
         assertEq(x.epoch, y.epoch, "epoch");
         assertEq(x.paused, y.paused, "paused");

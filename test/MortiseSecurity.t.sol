@@ -375,7 +375,7 @@ contract MortiseSecurityForkTest is Test {
 
     function test_TighteningRunsAtOnce() public {
         address agent2 = _withTimelock();
-        Execution[] memory calls = new Execution[](10);
+        Execution[] memory calls = new Execution[](12);
         calls[0] = Execution(
             address(gate), 0, abi.encodeCall(MortiseGate.setAgent, (agent2, uint64(block.timestamp + 1 hours)))
         );
@@ -390,6 +390,9 @@ contract MortiseSecurityForkTest is Test {
         calls[7] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setModule, (makeAddr("other"), false, "")));
         calls[8] = Execution(address(timelock), 0, abi.encodeCall(MortiseTimelock.cancelAll, ()));
         calls[9] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setAgent, (agent, 0)));
+        calls[10] =
+            Execution(address(gate), 0, abi.encodeCall(MortiseGate.setOpenMarkets, (agent, address(morpho), false)));
+        calls[11] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setOpenFloor, (agent, false)));
         _rootRuns(_batch(calls));
         assertFalse(gate.isAgent(vault, agent), "agent removed");
         assertTrue(gate.isPaused(vault), "paused");
@@ -408,7 +411,7 @@ contract MortiseSecurityForkTest is Test {
     function test_WideningNeedsASchedule() public {
         address agent2 = _withTimelock();
         address stranger = makeAddr("stranger");
-        bytes[] memory wide = new bytes[](24);
+        bytes[] memory wide = new bytes[](26);
         wide[0] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setAgent, (stranger, type(uint64).max)));
         wide[1] = _single(
             address(gate), 0, abi.encodeCall(MortiseGate.setAgent, (agent2, uint64(block.timestamp + 30 days)))
@@ -438,6 +441,8 @@ contract MortiseSecurityForkTest is Test {
         wide[21] = _single(address(validator), 0, abi.encodeCall(MortiseRootValidator.setPaymasterOnly, (false)));
         wide[22] = _single(address(validator), 0, abi.encodeCall(MortiseRootValidator.setPaymasterOnly, (true)));
         wide[23] = _single(address(timelock), 0, abi.encodeCall(MortiseTimelock.setDelay, (DELAY + 1 days)));
+        wide[24] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setOpenMarkets, (agent, address(morpho), true)));
+        wide[25] = _single(address(gate), 0, abi.encodeCall(MortiseGate.setOpenFloor, (agent, true)));
         for (uint256 i; i < wide.length; ++i) {
             _assertNeedsSchedule(wide[i]);
         }
@@ -459,6 +464,13 @@ contract MortiseSecurityForkTest is Test {
         mixed[0] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.pause, (vault)));
         mixed[1] = Execution(stranger, 1 ether, "");
         _assertNeedsSchedule(_batch(mixed));
+
+        // Turning one open-trading flag off does not carry turning another on.
+        Execution[] memory flags = new Execution[](2);
+        flags[0] = Execution(address(gate), 0, abi.encodeCall(MortiseGate.setOpenFloor, (agent, false)));
+        flags[1] =
+            Execution(address(gate), 0, abi.encodeCall(MortiseGate.setOpenMarkets, (agent, address(morpho), true)));
+        _assertNeedsSchedule(_batch(flags));
 
         // A call to the vault itself.
         _assertNeedsSchedule(

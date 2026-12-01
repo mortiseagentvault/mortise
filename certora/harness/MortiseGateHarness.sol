@@ -35,6 +35,7 @@ contract MortiseGateHarness is MortiseGate {
 
     function checkSwap(
         address vault,
+        address actor,
         address[] calldata tokens,
         address swapIn,
         address swapOut,
@@ -46,7 +47,7 @@ contract MortiseGateHarness is MortiseGate {
         p.isSwap = true;
         p.swapIn = swapIn;
         p.swapOut = swapOut;
-        _checkSwap(_key(vault), p, before, afterward);
+        _checkSwap(_key(vault), actor, p, before, afterward);
     }
 
     /// @dev The spec's own reading of call data, written apart from the Gate's assembly.

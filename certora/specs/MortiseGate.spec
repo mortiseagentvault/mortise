@@ -22,6 +22,8 @@ methods {
     function canUse(address, address, address) external returns (bool) envfree;
     function isMarket(address, address, bytes32) external returns (bool) envfree;
     function minRate(address, address, address) external returns (uint256) envfree;
+    function hasOpenMarkets(address, address, address) external returns (bool) envfree;
+    function hasOpenFloor(address, address) external returns (bool) envfree;
     function cap(address, address, address) external returns (MortiseGate.Cap) envfree;
     function isFamily(address, address) external returns (bool) envfree;
     function selectorOf(bytes) external returns (bytes4) envfree;
@@ -88,8 +90,9 @@ function ruleAllows(uint256 j, address vault, address[] tokens, address target, 
 }
 
 /// No call can change the settings of a vault other than the caller: not the agents and their times,
-/// modules, adapter access, markets, price floors, cap limits and periods, pause state and pauser, not the
-/// install state or epoch. The one exception is the vault's pauser, which can pause it and nothing else.
+/// modules, adapter access, markets, price floors, open markets and open floors, cap limits and periods,
+/// pause state and pauser, not the install state or epoch. The one exception is the vault's pauser, which
+/// can pause it and nothing else.
 /// External calls made by execute and trigger are assumed not to reenter the Gate; a contract they call can
 /// still change its own settings, as it can at any other time.
 rule onlyTheVaultChangesItsSettings(method f, env e, calldataarg args, address v, address a, address b,
@@ -106,6 +109,8 @@ rule onlyTheVaultChangesItsSettings(method f, env e, calldataarg args, address v
     bool canUseBefore = canUse(v, a, b);
     bool marketBefore = isMarket(v, a, m);
     uint256 rateBefore = minRate(v, a, b);
+    bool openMarketsBefore = hasOpenMarkets(v, a, b);
+    bool openFloorBefore = hasOpenFloor(v, a);
     MortiseGate.Cap capBefore = cap(v, a, c);
 
     f(e, args);
@@ -120,6 +125,8 @@ rule onlyTheVaultChangesItsSettings(method f, env e, calldataarg args, address v
     assert canUse(v, a, b) == canUseBefore;
     assert isMarket(v, a, m) == marketBefore;
     assert minRate(v, a, b) == rateBefore;
+    assert hasOpenMarkets(v, a, b) == openMarketsBefore;
+    assert hasOpenFloor(v, a) == openFloorBefore;
     assert capAfter.limit == capBefore.limit;
     assert capAfter.period == capBefore.period;
 }
@@ -225,15 +232,17 @@ rule chargeStaysWithinLimit(env e, address vault, address actor, address token, 
     assert !reverted && !reset => after.windowStart == before.windowStart;
 }
 
-/// A swap passes only if the vault spent swapIn, received swapOut, a floor is set for the pair, and
-/// received >= spent * floor / 1e18.
-rule swapMeetsTheFloor(env e, address vault, address[] tokens, address swapIn, address swapOut,
+/// A swap passes only if the vault spent swapIn, received swapOut, and either a floor is set for the pair
+/// and received >= spent * floor / 1e18, or the actor has an open floor and the pair has no rate either way.
+rule swapMeetsTheFloor(env e, address vault, address actor, address[] tokens, address swapIn, address swapOut,
     uint256[] before, uint256[] afterward)
 {
     require(before.length == tokens.length && afterward.length == tokens.length,
         "execute reads one balance per declared token before and after the calls");
 
-    checkSwap(e, vault, tokens, swapIn, swapOut, before, afterward);
+    require(installed(vault), "execute and trigger run only for a vault with the Gate installed");
+
+    checkSwap(e, vault, actor, tokens, swapIn, swapOut, before, afterward);
 
     uint256 i = firstIndex(tokens, swapIn);
     uint256 o = firstIndex(tokens, swapOut);
@@ -242,7 +251,7 @@ rule swapMeetsTheFloor(env e, address vault, address[] tokens, address swapIn, a
     mathint received = afterward[o] - before[o];
     uint256 rate = minRate(vault, swapIn, swapOut);
     assert i != o;
-    assert rate != 0;
+    assert rate != 0 || (hasOpenFloor(vault, actor) && minRate(vault, swapOut, swapIn) == 0);
     assert spent > 0 && received > 0;
     assert received * 1000000000000000000 >= spent * rate;
 }

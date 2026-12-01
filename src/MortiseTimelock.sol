@@ -288,6 +288,14 @@ contract MortiseTimelock is IHook {
             MortiseGate.Cap memory current = gate.cap(vault, actor, token);
             return period == current.period && limit <= current.limit;
         }
+        if (sel == MortiseGate.setOpenMarkets.selector) {
+            (,, bool open) = abi.decode(data[4:], (address, address, bool));
+            return !open;
+        }
+        if (sel == MortiseGate.setOpenFloor.selector) {
+            (, bool open) = abi.decode(data[4:], (address, bool));
+            return !open;
+        }
         if (sel == MortiseGate.setMinRate.selector) {
             (address tokenIn, address tokenOut, uint256 rate) = abi.decode(data[4:], (address, address, uint256));
             uint256 current = gate.minRate(vault, tokenIn, tokenOut);

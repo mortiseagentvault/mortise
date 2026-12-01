@@ -50,6 +50,8 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     address public constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     address public constant ENTRY_POINT = 0x0000000071727De22E5E9d8BAf0edAc6f37da032;
     address private constant ETH = address(0);
+    // Robinhood Chain WETH, treated as the twin of ETH when deciding whether the owner priced a pair.
+    address private constant WETH = 0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73;
     bytes4 private constant ERC20_APPROVE = 0x095ea7b3; // approve(address,uint256)
     bytes4 private constant PERMIT2_APPROVE = 0x87517c45; // approve(address,address,uint160,uint48)
 
@@ -79,6 +81,10 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     mapping(bytes32 key => mapping(address tokenIn => mapping(address tokenOut => uint256))) private _minRate;
     mapping(bytes32 key => bool) private _paused;
     mapping(bytes32 key => address) private _pauser;
+    // Open trading. An actor with open markets on an adapter may use any market the adapter accepts; an actor
+    // with an open floor may swap pairs that have no floor. Caps always apply, and a set floor always holds.
+    mapping(bytes32 key => mapping(address actor => mapping(address adapter => bool))) private _openMarkets;
+    mapping(bytes32 key => mapping(address actor => bool)) private _openFloor;
 
     event AgentSet(address indexed vault, address indexed agent, uint64 until);
     event ModuleSet(address indexed vault, address indexed module, bool enabled);
@@ -86,6 +92,8 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     event MarketSet(address indexed vault, address indexed adapter, bytes32 indexed market, bool allowed);
     event CapSet(address indexed vault, address indexed actor, address indexed token, uint128 limit, uint64 period);
     event MinRateSet(address indexed vault, address indexed tokenIn, address indexed tokenOut, uint256 rate);
+    event OpenMarketsSet(address indexed vault, address indexed actor, address indexed adapter, bool open);
+    event OpenFloorSet(address indexed vault, address indexed actor, bool open);
     event ProposedParentSet(address indexed child, address indexed proposedParent);
     event FamilyLinked(address indexed child, address indexed parentVault, uint256 childCount);
     event FamilyUnlinked(address indexed child, address indexed parentVault, uint256 childCount);
@@ -173,14 +181,15 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         }
     }
 
-    /// @notice Runs whatever an enabled catalog module proposes now. Anyone may trigger it.
+    /// @notice Runs whatever an enabled catalog module proposes now. The module is told who called, so it can
+    /// limit who may run it; otherwise anyone may trigger it.
     /// @return results The return data of every call, per action.
     function trigger(address vault, address module) external nonReentrant returns (bytes[][] memory results) {
         bytes32 key = _activeKey(vault);
         if (_paused[key]) revert VaultPaused(vault);
         if (!_isModule[key][module]) revert NotModule(module);
         (Action[] memory actions, bytes memory nextState) =
-            IMortiseModule(module).propose(vault, _moduleState[key][module]);
+            IMortiseModule(module).propose(vault, msg.sender, _moduleState[key][module]);
         _moduleState[key][module] = nextState;
         results = new bytes[][](actions.length);
         for (uint256 i; i < actions.length; ++i) {
@@ -194,7 +203,9 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     {
         if (!_canUse[key][actor][adapter]) revert AdapterNotAllowed(adapter);
         Plan memory p = IMortiseAdapter(adapter).plan(vault, data);
-        if (!_isMarket[key][adapter][p.market]) revert MarketNotAllowed(adapter, p.market);
+        if (!_isMarket[key][adapter][p.market] && !_openMarkets[key][actor][adapter]) {
+            revert MarketNotAllowed(adapter, p.market);
+        }
         if (p.calls.length == 0) revert EmptyPlan();
 
         _requireUnique(p.tokens);
@@ -211,7 +222,7 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         for (uint256 i; i < p.tokens.length; ++i) {
             if (afterward[i] < before[i]) _charge(key, actor, p.tokens[i], before[i] - afterward[i]);
         }
-        if (p.isSwap) _checkSwap(key, p, before, afterward);
+        if (p.isSwap) _checkSwap(key, actor, p, before, afterward);
         _checkApprovals(vault, p.calls);
     }
 
@@ -277,16 +288,39 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
         return false;
     }
 
-    function _checkSwap(bytes32 key, Plan memory p, uint256[] memory before, uint256[] memory afterward) internal view {
+    function _checkSwap(bytes32 key, address actor, Plan memory p, uint256[] memory before, uint256[] memory afterward)
+        internal
+        view
+    {
         uint256 i = _indexOf(p.tokens, p.swapIn);
         uint256 o = _indexOf(p.tokens, p.swapOut);
         if (i == o || afterward[i] >= before[i] || afterward[o] <= before[o]) revert SwapNotSettled();
         uint256 spent = before[i] - afterward[i];
         uint256 received = afterward[o] - before[o];
         uint256 rate = _minRate[key][p.swapIn][p.swapOut];
-        if (rate == 0) revert NoMinRate(p.swapIn, p.swapOut);
+        if (rate == 0) {
+            // With an open floor, a pair the owner never priced, in either direction or through the ETH and
+            // WETH twins, trades at the price the agent accepts. A pair priced only one way needs its own rate.
+            if (_openFloor[key][actor] && !_isPriced(key, p.swapIn, p.swapOut)) return;
+            revert NoMinRate(p.swapIn, p.swapOut);
+        }
         // rate is the minimum amount of swapOut per 1e18 raw units of swapIn.
         if (received * 1e18 < spent * rate) revert BelowMinRate(spent, received);
+    }
+
+    /// @dev True when the owner set a rate for the pair in either direction, counting ETH and WETH as one token.
+    function _isPriced(bytes32 key, address a, address b) internal view returns (bool) {
+        address a2 = _twin(a);
+        address b2 = _twin(b);
+        return _minRate[key][a][b] != 0 || _minRate[key][b][a] != 0 || _minRate[key][a2][b] != 0
+            || _minRate[key][b][a2] != 0 || _minRate[key][a][b2] != 0 || _minRate[key][b2][a] != 0
+            || _minRate[key][a2][b2] != 0 || _minRate[key][b2][a2] != 0;
+    }
+
+    function _twin(address token) private pure returns (address) {
+        if (token == ETH) return WETH;
+        if (token == WETH) return ETH;
+        return token;
     }
 
     /// @dev Every ERC-20 approve and every Permit2 approve in the plan must be fully spent by its end.
@@ -376,6 +410,26 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
     function setMinRate(address tokenIn, address tokenOut, uint256 rate) external {
         _minRate[_activeKey(msg.sender)][tokenIn][tokenOut] = rate;
         emit MinRateSet(msg.sender, tokenIn, tokenOut, rate);
+    }
+
+    /// @notice Lets `actor` use any market `adapter` accepts, not only the markets set with setMarket. What that
+    /// covers depends on the adapter: pools of the official Uniswap v3 factory, any Pons V2 curve or Flap pair,
+    /// but any Uniswap v4 pool with any hook and any Morpho Blue market with any oracle, which the actor may
+    /// have made itself. The actor's caps bound what it can lose each period. With open markets, a rate the
+    /// owner set becomes the price the actor can trade at, so rates should sit close to the market. Meant for a
+    /// sub-vault funded for open trading. For a module, the flag applies to whoever the module lets trigger it.
+    function setOpenMarkets(address actor, address adapter, bool open) external {
+        _openMarkets[_activeKey(msg.sender)][actor][adapter] = open;
+        emit OpenMarketsSet(msg.sender, actor, adapter, open);
+    }
+
+    /// @notice Lets `actor` swap pairs the owner never priced, at the price it accepts: a pair with a rate in
+    /// either direction, or through the ETH and WETH twins, still needs a rate for each direction traded. The
+    /// actor's caps still bound what it can spend, and a route through an unpriced token is open too. To stop an
+    /// actor at once, turn this off: adding a first rate to a pair waits for the timelock.
+    function setOpenFloor(address actor, bool open) external {
+        _openFloor[_activeKey(msg.sender)][actor] = open;
+        emit OpenFloorSet(msg.sender, actor, open);
     }
 
     /// @notice Names the one address, besides the vault, that may pause it. address(0) removes it.
@@ -486,6 +540,14 @@ contract MortiseGate is IExecutor, ReentrancyGuardTransient {
 
     function minRate(address vault, address tokenIn, address tokenOut) external view returns (uint256) {
         return _minRate[_key(vault)][tokenIn][tokenOut];
+    }
+
+    function hasOpenMarkets(address vault, address actor, address adapter) external view returns (bool) {
+        return installed[vault] && _openMarkets[_key(vault)][actor][adapter];
+    }
+
+    function hasOpenFloor(address vault, address actor) external view returns (bool) {
+        return installed[vault] && _openFloor[_key(vault)][actor];
     }
 
     /*//////////////////////////////////////////////////////////////
