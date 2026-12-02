@@ -101,7 +101,7 @@ flowchart TB
 | Guardians | Who can replace a lost root, how many must agree, and how long the change waits (7 to 90 days). The root can cancel it. |
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Adapters | Which protocol connectors each agent or module may use. |
-| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Pons V2 curve, a Flap pair, a Morpho Blue market, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
+| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a Pons V2 curve, a Flap pair, a Morpho Blue market, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
 | Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, where each limit is what the owner accepts to lose per period. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3 and v4 liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
@@ -132,7 +132,7 @@ flowchart TB
 | Path | What it is |
 |---|---|
 | `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook and `MortiseSigner`, and `MortiseDepositRouter` |
-| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter` |
+| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
@@ -159,8 +159,9 @@ The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` i
 `MortiseAdapters`, `MortisePasskey`, `MortiseFamily`, `MortiseRedTeam` and `MortiseFuzz` fork block
 125574635, so the endpoint must serve archive state. `MortiseVault`, `MortiseSecurity`, `MortiseVenues`,
 `MortiseDeposit`, `MortiseSubVaults`, `MortiseSigner`, `MortiseAutomation` and `MortiseDeploy` fork `FORK_BLOCK`, any
-recent block. The URL may carry an API key; nothing in the
-tests prints it.
+recent block.
+`MortiseUniswapV2` forks `FORK_BLOCK` when it is set, otherwise the block pinned in the suite. The URL may
+carry an API key; nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest'
@@ -182,6 +183,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseSigner.t.sol` | ERC-1271 with ERC-7739: the vault's domain served through the vault, PersonalSign and TypedDataSign valid only for the vault they name, multisig roots with their threshold, no signing without the module or by a sub-vault, never a user operation, the same verdict as Solady's ERC-7739 implementation, and digests checked against the ERC-7739 text |
 | `MortiseAutomation.t.sol` | Transfers only to listed recipients, wrapping and unwrapping, Across deposits only on listed routes and at their rate, deposits and withdrawals on a Morpho vault, a Uniswap v3 position opened, increased, reduced, collected and burned inside the price band, recurring transfers on schedule, take-profit and stop-loss cancelling each other, price conditions with stale and broken feeds, auto-compounding above a reserve, tasks sharing the balance and the module's limit, rebalancing back to target with an oracle minimum and within the limit |
 | `MortiseDeploy.t.sol` | The deployment script: every contract at its CREATE2 address and wired to the others, Safe7579 at its canonical address, a working vault from the deployed factory, a second run that changes nothing, no vault or sub-vault left behind if created before Safe7579 exists, and vaults created straight through the Safe proxy factory still recognised |
+| `MortiseUniswapV2.t.sol` | Uniswap v2 swaps from ETH to USDG and back on the WETH/USDG pair, paid to the vault within the limit and the swap rate, no allowance left, a swap below the rate refused |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -301,6 +303,11 @@ npm run check:packages
   least the route's rate, and the vault is the depositor, so under Across's rules only it can change a
   deposit and a deposit that expires is refunded to it. The SpokePool is an upgradeable proxy run by the
   Across team, and a deposit's quote time must be recent, so a bridge is prepared shortly before it runs.
+- `UniswapV2Adapter`: exact-input swaps on one pair of the official Uniswap v2 factory through Universal
+  Router 2.1.2 (`V2_SWAP_EXACT_IN`), paid to the vault. ETH is wrapped in the router and ETH output is
+  unwrapped to the vault; an ERC-20 input is approved to Permit2 and through Permit2 to the router for exactly
+  the amount, both spent by the swap. The minimum output is never below the owner's swap rate. The market is
+  the pair address.
 - `AutomationModule`: up to eight tasks, each with up to four actions, run by the keeper the owner named for
   the task: once at a set time, on an interval a set number of times, or when a Chainlink price crosses a
   level. Amounts can be taken from the balance above a reserve, so one engine covers scheduled and recurring
@@ -351,6 +358,7 @@ Across SpokePool are upgradeable contracts run by their own teams.
 | WETH | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` |
 | Pons V2 launch factory | `0x7eD598BcEf8bd9Edd8C97A195C6d13f40801EC7e` |
 | Flap Portal | `0x26605f322f7fF986f381bB9A6e3f5DAb0bEaEb09` |
+| Uniswap v2 factory | `0x8bcEaA40B9AcdfAedF85AdF4FF01F5Ad6517937f` |
 
 ## Deployment
 
@@ -391,6 +399,9 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 | AutomationModule | [`0x2aFf436334EbcafA4233363fcAf95bFE63219d7d`](https://robinhoodchain.blockscout.com/address/0x2aFf436334EbcafA4233363fcAf95bFE63219d7d) |
 | RebalanceModule | [`0xe6e501a2A6422587E8c81813B805D52B4b4fFc57`](https://robinhoodchain.blockscout.com/address/0xe6e501a2A6422587E8c81813B805D52B4b4fFc57) |
 
+`UniswapV2Adapter` was added after this deployment and is not deployed yet; the deployment script does not
+include it. It is tested on a fork of mainnet against the deployed Gate.
+
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
 
@@ -403,7 +414,7 @@ MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \
 
 | Package | For |
 |---|---|
-| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; agent actions for every adapter, simulation and execution |
+| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; agent actions for every deployed adapter, simulation and execution |
 | [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate |
 
 ```bash
