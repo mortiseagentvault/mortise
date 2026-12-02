@@ -1,0 +1,365 @@
+// Runs the real MCP server over stdio, through the official MCP client, against the live Mortise contracts on a
+// mainnet fork. The vault is set up with the SDK the way an owner would.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { parseEther, zeroAddress, type Address, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import {
+  ETH,
+  actions,
+  buildRootOp,
+  ecdsaRootSigner,
+  erc20Abi,
+  external,
+  gate,
+  gateAbi,
+  markets,
+  moduleState,
+  mortise,
+  predictVault,
+  rateOf,
+  root as rootCalls,
+  subVaults,
+  subVaultsAbi,
+  sendUserOpDirect,
+  singleKeyRoot,
+} from "@mortiseagentvault/sdk";
+import { startFork } from "../../sdk/test/fork.ts";
+
+const USDG: Address = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
+// The tests drive the bundle that is published, so build first.
+const MAIN = fileURLToPath(new URL("../dist/main.js", import.meta.url));
+const DAY = 86_400n;
+
+let f: Awaited<ReturnType<typeof startFork>>;
+let vault: Address;
+let ownerKey: Hex;
+const agentKey = generatePrivateKey();
+const agent = privateKeyToAccount(agentKey);
+const dir = mkdtempSync(join(tmpdir(), "mortise-mcp-"));
+
+function keyFile(name: string, key: string, mode: number) {
+  const p = join(dir, name);
+  writeFileSync(p, key + "\n");
+  chmodSync(p, mode);
+  return p;
+}
+
+/** Starts the server the way an MCP host would and connects a client to it. */
+async function connect(env: Record<string, string>) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [MAIN],
+    env: { PATH: process.env.PATH ?? "", ...env },
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "mortise-test", version: "0" });
+  await client.connect(transport);
+  return client;
+}
+
+/** Runs the server to its exit and returns what it printed, for the cases where it must refuse to start. */
+function startAndFail(env: Record<string, string>) {
+  const r = spawnSync(process.execPath, [MAIN], { env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8", timeout: 120_000, input: "" });
+  return { code: r.status, out: r.stdout + r.stderr };
+}
+
+async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const r = (await client.callTool({ name, arguments: args })) as { content: { type: string; text: string }[]; isError?: boolean };
+  const text = r.content.map((c) => c.text).join("");
+  return { isError: r.isError === true, text, value: r.isError ? undefined : JSON.parse(text) };
+}
+
+/** Sends a root userOp for a one-key root, with the first fork account as bundler. */
+async function ownerOp(v: Address, key: Hex, calls: Parameters<typeof buildRootOp>[2], salt?: bigint) {
+  const owner = privateKeyToAccount(key);
+  const op = await buildRootOp(f.client, v, calls, { root: singleKeyRoot(owner.address), signers: [ecdsaRootSigner(0, owner)], ...(salt === undefined ? {} : { create: { salt } }) });
+  const res = await sendUserOpDirect(f.client, f.wallets[0]!, op);
+  assert.equal(res.success, true);
+}
+
+before(async () => {
+  f = await startFork();
+  ownerKey = generatePrivateKey();
+  const owner = privateKeyToAccount(ownerKey);
+  const root = singleKeyRoot(owner.address);
+  vault = await predictVault(f.client, root, 11n);
+  await f.wallets[0]!.sendTransaction({ to: vault, value: parseEther("0.05") });
+  await f.test.setBalance({ address: agent.address, value: parseEther("1") });
+  const until = (await f.client.getBlock()).timestamp + DAY;
+  const dca = await moduleState.dca(f.client, {
+    action: actions.weth({ wrap: true, amount: parseEther("0.0001") }),
+    keeper: agent.address,
+    interval: 3600n,
+    firstAt: (await f.client.getBlock()).timestamp,
+    runs: 2,
+  });
+  const op = await buildRootOp(
+    f.client,
+    vault,
+    {
+      kind: "execute",
+      calls: [
+        gate.setAgent(agent.address, until),
+        gate.setAdapterAccess(agent.address, mortise.weth, true),
+        gate.setMarket(mortise.weth, markets.weth(), true),
+        gate.setCap(agent.address, ETH, parseEther("0.01"), DAY),
+        gate.setModule(mortise.dca, true, dca),
+        gate.setAdapterAccess(mortise.dca, mortise.weth, true),
+        gate.setCap(mortise.dca, ETH, parseEther("0.001"), DAY),
+        gate.setMinRate(external.weth, USDG, rateOf(10n ** 18n, 10n ** 6n)),
+      ],
+    },
+    { root, signers: [ecdsaRootSigner(0, owner)], create: { salt: 11n } },
+  );
+  const res = await sendUserOpDirect(f.client, f.wallets[0]!, op);
+  assert.equal(res.success, true);
+});
+after(() => f?.stop());
+
+test("refuses a key file other users can read", () => {
+  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("open.key", agentKey, 0o644), MORTISE_RPC_URL: f.url });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /chmod 600/);
+});
+
+test("refuses the vault's root key", () => {
+  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("root.key", ownerKey, 0o600), MORTISE_RPC_URL: f.url });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /root key/);
+});
+
+test("never prints the RPC URL's key", () => {
+  const url = "http://127.0.0.1:1/v2/SECRETKEY0123456789";
+  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent0.key", agentKey, 0o600), MORTISE_RPC_URL_FILE: keyFile("rpc", url, 0o600) });
+  assert.notEqual(r.code, 0);
+  assert.doesNotMatch(r.out, /SECRETKEY/);
+});
+
+test("an agent works through the tools, inside its limits", async () => {
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    const names = (await client.listTools()).tools.map((t) => t.name).sort();
+    assert.deepEqual(names, ["mortise_balances", "mortise_execute", "mortise_min_rate", "mortise_permissions", "mortise_simulate", "mortise_trigger", "mortise_vault"]);
+
+    const p = await call(client, "mortise_permissions", { tokens: [external.weth] });
+    assert.equal(p.value.live, true);
+    assert.equal(p.value.agent, agent.address);
+    assert.deepEqual(p.value.adapters.map((a: { name: string }) => a.name), ["weth"]);
+    assert.equal(p.value.caps[0].left, parseEther("0.01").toString());
+
+    const over = await call(client, "mortise_simulate", { actions: [{ kind: "weth", wrap: true, amount: parseEther("0.02").toString() }] });
+    assert.equal(over.value.ok, false);
+    assert.match(over.value.reason, /^CapExceeded/);
+    const notAllowed = await call(client, "mortise_simulate", { actions: [{ kind: "uniswapV3Swap", tokenIn: external.weth, tokenOut: USDG, fee: 100, amountIn: "1000", amountOutMinimum: "0" }] });
+    assert.equal(notAllowed.value.ok, false);
+
+    const bad = await call(client, "mortise_execute", { actions: [{ kind: "weth", wrap: true, amount: "1.5" }] });
+    assert.equal(bad.isError, true);
+
+    const done = await call(client, "mortise_execute", { actions: [{ kind: "weth", wrap: true, amount: parseEther("0.002").toString() }] });
+    assert.equal(done.isError, false, done.text);
+    assert.deepEqual(done.value.executed.map((e: { adapter: string }) => e.adapter), ["weth"]);
+    const balances = await call(client, "mortise_balances", { tokens: [external.weth] });
+    assert.equal(balances.value[1].balance, parseEther("0.002").toString());
+    assert.equal(balances.value[1].decimals, 18);
+
+    const t = await call(client, "mortise_trigger", { module: "dca" });
+    assert.equal(t.isError, false, t.text);
+    const early = await call(client, "mortise_trigger", { module: "dca" });
+    assert.equal(early.isError, true);
+    assert.match(early.text, /NotDue/);
+    assert.equal(
+      await f.client.readContract({ address: external.weth, abi: erc20Abi, functionName: "balanceOf", args: [vault] }),
+      parseEther("0.0021"),
+    );
+
+    const v = await call(client, "mortise_vault");
+    assert.equal(v.value.gate.installed, true);
+    assert.equal(v.value.timelock.installed, false);
+  } finally {
+    await client.close();
+  }
+});
+
+test("refuses a guardian's key, and the root key of a parent vault", async () => {
+  const guardianKey = generatePrivateKey();
+  const gv = await predictVault(f.client, singleKeyRoot(privateKeyToAccount(ownerKey).address), 12n);
+  await f.wallets[0]!.sendTransaction({ to: gv, value: parseEther("0.02") });
+  await ownerOp(gv, ownerKey, { kind: "execute", calls: [rootCalls.setGuardians([privateKeyToAccount(guardianKey).address], 1n, 7n * DAY)] }, 12n);
+  const g = startAndFail({ MORTISE_VAULT: gv, MORTISE_AGENT_KEY_FILE: keyFile("guardian.key", guardianKey, 0o600), MORTISE_RPC_URL: f.url });
+  assert.notEqual(g.code, 0);
+  assert.match(g.out, /guardian of the vault/);
+
+  // A sub-vault of the main vault, created but never accepted into the Gate's family: the parent's root still
+  // runs it through MortiseSubVaults, so its key must not serve as the child's agent key.
+  await ownerOp(vault, ownerKey, subVaults.install());
+  const child = await f.client.readContract({ address: mortise.subVaults, abi: subVaultsAbi, functionName: "predictSubVault", args: [vault, 1n] });
+  await ownerOp(vault, ownerKey, { kind: "execute", calls: [subVaults.create(vault, 1n)] });
+  assert.equal(await f.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "liveParent", args: [child] }), zeroAddress);
+  const p = startAndFail({ MORTISE_VAULT: child, MORTISE_AGENT_KEY_FILE: keyFile("parent.key", ownerKey, 0o600), MORTISE_RPC_URL: f.url });
+  assert.notEqual(p.code, 0);
+  assert.match(p.out, new RegExp(`root key of the parent vault ${vault}`, "i"));
+});
+
+test("refuses an empty RPC URL instead of falling back to another RPC", () => {
+  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent1.key", agentKey, 0o600), MORTISE_RPC_URL: "" });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /http\(s\) URL/);
+});
+
+test("tool output never carries the RPC URL's key, also when the RPC fails mid-session", async () => {
+  // A proxy in front of the fork, reached through a URL with a key in its path; it can be made to fail.
+  let mode: "pass" | "fail" | "hang" = "pass";
+  let dropBroadcast = false;
+  const proxy: Server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      if (mode === "hang") return;
+      if (dropBroadcast && body.includes("eth_sendRawTransaction")) {
+        res.writeHead(502).end("bad gateway");
+        return;
+      }
+      if (mode === "fail") {
+        res.writeHead(500).end("upstream down");
+        return;
+      }
+      const r = await fetch(f.url, { method: "POST", headers: { "content-type": "application/json" }, body });
+      res.writeHead(r.status, { "content-type": "application/json" }).end(await r.text());
+    });
+  });
+  await new Promise<void>((ok) => proxy.listen(0, "127.0.0.1", ok));
+  const port = (proxy.address() as { port: number }).port;
+  // No /v2/ in the path: only the exact-URL redaction can hide this key.
+  const url = `http://127.0.0.1:${port}/rpc/SECRETKEY0123456789`;
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent2.key", agentKey, 0o600), MORTISE_RPC_URL_FILE: keyFile("rpc2", url, 0o600) });
+  try {
+    const okCall = await call(client, "mortise_permissions");
+    assert.equal(okCall.isError, false);
+    mode = "fail";
+    for (const [name, args] of [
+      ["mortise_permissions", {}],
+      ["mortise_simulate", { actions: [{ kind: "weth", wrap: true, amount: "1" }] }],
+      ["mortise_execute", { actions: [{ kind: "weth", wrap: true, amount: "1" }] }],
+    ] as const) {
+      const r = await call(client, name, args);
+      assert.equal(r.isError, true, name);
+      assert.doesNotMatch(r.text, /SECRETKEY/, name);
+      assert.doesNotMatch(r.text, new RegExp(String(port)), name);
+    }
+    // An RPC that never answers: the tool still answers before the host's 60 s limit (the client would throw),
+    // and says nothing went out, as the hang comes before the transaction is signed.
+    mode = "hang";
+    const started = Date.now();
+    const hung = await call(client, "mortise_execute", { actions: [{ kind: "weth", wrap: true, amount: "1" }] });
+    assert.equal(hung.isError, true);
+    assert.ok(Date.now() - started < 60_000);
+    assert.doesNotMatch(hung.text, /SECRETKEY/);
+
+    // An RPC that serves everything but drops the broadcast: the answer is the signed hash, not an error.
+    mode = "pass";
+    dropBroadcast = true;
+    const dropped = await call(client, "mortise_execute", { actions: [{ kind: "weth", wrap: true, amount: "1" }] });
+    assert.equal(dropped.isError, false, dropped.text);
+    assert.equal(dropped.value.status, "unknown");
+    assert.match(dropped.value.transactionHash, /^0x[0-9a-f]{64}$/);
+    assert.doesNotMatch(dropped.text, /SECRETKEY/);
+  } finally {
+    await client.close();
+    proxy.close();
+  }
+});
+
+test("liquidity inputs map to what the adapter reads; the price floor reads back", async () => {
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent3.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    // Decrease without amount0/amount1 and increase without liquidity are complete inputs.
+    for (const a of [
+      { kind: "uniswapV3Liquidity", op: "decrease", tokenId: "1", liquidity: "1", amount0Min: "0", amount1Min: "0" },
+      { kind: "uniswapV3Liquidity", op: "increase", tokenId: "1", amount0: "1", amount1: "1", amount0Min: "0", amount1Min: "0" },
+    ]) {
+      const r = await call(client, "mortise_simulate", { actions: [a] });
+      assert.equal(r.isError, false, r.text);
+      assert.equal(r.value.ok, false);
+      assert.doesNotMatch(r.value.reason, /needs/);
+    }
+    const missing = await call(client, "mortise_simulate", { actions: [{ kind: "uniswapV3Liquidity", op: "decrease", tokenId: "1", amount0Min: "0", amount1Min: "0" }] });
+    assert.equal(missing.isError, true);
+    assert.match(missing.text, /needs liquidity/);
+
+    const floor = await call(client, "mortise_min_rate", { tokenIn: external.weth, tokenOut: USDG });
+    assert.equal(floor.value.rate, rateOf(10n ** 18n, 10n ** 6n).toString());
+  } finally {
+    await client.close();
+  }
+});
+
+test("a sent transaction that is not mined yet comes back as pending with its hash, not as a failure", async () => {
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent4.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    await f.test.setAutomine(false);
+    const before = await f.client.readContract({ address: external.weth, abi: erc20Abi, functionName: "balanceOf", args: [vault] });
+    const started = Date.now();
+    const r = await call(client, "mortise_execute", { actions: [{ kind: "weth", wrap: true, amount: "1000" }] });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.value.status, "pending");
+    assert.ok(Date.now() - started < 60_000, "within the host's limit");
+    await f.test.mine({ blocks: 1 });
+    const receipt = await f.client.waitForTransactionReceipt({ hash: r.value.transactionHash });
+    assert.equal(receipt.status, "success");
+    assert.equal((await f.client.readContract({ address: external.weth, abi: erc20Abi, functionName: "balanceOf", args: [vault] })) - before, 1000n);
+  } finally {
+    await f.test.setAutomine(true);
+    await client.close();
+  }
+});
+
+test("a timeout while the transaction is being broadcast returns its signed hash, which is the one that lands", async () => {
+  // Once armed, every request answers after 8 s: three requests come before signing (24 s), so the 30 s send
+  // deadline falls while the broadcast is in flight.
+  let armed = false;
+  const proxy: Server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      if (armed) await new Promise((r) => setTimeout(r, 8_000));
+      const r = await fetch(f.url, { method: "POST", headers: { "content-type": "application/json" }, body });
+      res.writeHead(r.status, { "content-type": "application/json" }).end(await r.text());
+    });
+  });
+  await new Promise<void>((ok) => proxy.listen(0, "127.0.0.1", ok));
+  const url = `http://127.0.0.1:${(proxy.address() as { port: number }).port}/`;
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent5.key", agentKey, 0o600), MORTISE_RPC_URL_FILE: keyFile("rpc5", url, 0o600) });
+  try {
+    const nonce = await f.client.getTransactionCount({ address: agent.address });
+    armed = true;
+    const started = Date.now();
+    // Two writes at once, as a host may send them: the second waits behind the first, and once the first has
+    // used up the send time it is refused without being started.
+    const wrap = { actions: [{ kind: "weth", wrap: true, amount: "1000" }] };
+    const [r, queued] = await Promise.all([call(client, "mortise_execute", wrap), call(client, "mortise_execute", wrap)]);
+    assert.ok(Date.now() - started < 60_000, "within the host's limit");
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.value.status, "unknown");
+    assert.equal(queued.isError, true, queued.text);
+    assert.match(queued.text, /not started; nothing was sent/);
+    const receipt = await f.client.waitForTransactionReceipt({ hash: r.value.transactionHash, timeout: 30_000 });
+    assert.equal(receipt.status, "success");
+    armed = false;
+    await new Promise((ok) => setTimeout(ok, 15_000));
+    assert.equal(await f.client.getTransactionCount({ address: agent.address }), nonce + 1);
+  } finally {
+    armed = false;
+    await client.close();
+    proxy.close();
+  }
+});

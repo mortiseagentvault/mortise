@@ -1,0 +1,48 @@
+{
+  "name": "@mortiseagentvault/mcp",
+  "version": "0.1.1",
+  "description": "MCP server that lets an AI agent act inside a Mortise vault, within the limits the vault's owner set on-chain.",
+  "license": "MIT",
+  "keywords": [
+    "mortise",
+    "mcp",
+    "model-context-protocol",
+    "robinhood-chain",
+    "vault",
+    "ai-agents"
+  ],
+  "homepage": "https://github.com/mortiseagentvault/mortise#readme",
+  "bugs": {
+    "url": "https://github.com/mortiseagentvault/mortise/issues"
+  },
+  "type": "module",
+  "bin": {
+    "mortise-mcp": "dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --experimental-strip-types --no-warnings --test --test-concurrency=1 test/*.test.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@mortiseagentvault/sdk": "0.1.1",
+    "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "viem": "2.58.8",
+    "zod": "4.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mortiseagentvault/mortise.git",
+    "directory": "mcp"
+  }
+}

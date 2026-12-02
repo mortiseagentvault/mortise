@@ -5,3 +5,6 @@ broadcast/
 out-halmos/
 cache-halmos/
 .certora_internal/
+node_modules/
+sdk/dist/
+mcp/dist/

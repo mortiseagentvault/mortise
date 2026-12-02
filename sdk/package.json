@@ -1,0 +1,55 @@
+{
+  "name": "@mortiseagentvault/sdk",
+  "version": "0.1.1",
+  "description": "TypeScript SDK for Mortise, the non-custodial vault for AI agents on Robinhood Chain.",
+  "license": "MIT",
+  "keywords": [
+    "mortise",
+    "robinhood-chain",
+    "vault",
+    "ai-agents",
+    "erc-4337",
+    "erc-7579",
+    "safe",
+    "viem"
+  ],
+  "homepage": "https://github.com/mortiseagentvault/mortise#readme",
+  "bugs": {
+    "url": "https://github.com/mortiseagentvault/mortise/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "abis": "node scripts/abis.mjs",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --experimental-strip-types --no-warnings --test --test-concurrency=1 test/*.test.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mortiseagentvault/mortise.git",
+    "directory": "sdk"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "viem": "2.58.8"
+  }
+}

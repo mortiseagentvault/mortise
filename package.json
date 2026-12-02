@@ -1,0 +1,17 @@
+{
+  "name": "mortise-packages",
+  "private": true,
+  "workspaces": [
+    "sdk",
+    "mcp"
+  ],
+  "scripts": {
+    "build": "npm run build -w sdk && npm run build -w mcp",
+    "typecheck": "npm run build && npm run typecheck -w sdk && npm run typecheck -w mcp",
+    "test": "npm run build && npm test -w sdk && npm test -w mcp",
+    "check:packages": "node tools/check-packages.mjs"
+  },
+  "overrides": {
+    "ws": "8.23.1"
+  }
+}

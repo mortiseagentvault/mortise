@@ -26,6 +26,7 @@
   <a href="#build-and-test">Build and test</a> ·
   <a href="#components-in-detail">Components</a> ·
   <a href="#deployment">Deployment</a> ·
+  <a href="#sdk-and-mcp">SDK and MCP</a> ·
   <a href="#security">Security</a>
 </p>
 
@@ -137,7 +138,9 @@ flowchart TB
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
 | `certora/` | Certora specification, harnesses and configuration for the Gate |
 | `script/` | `MortiseDeploy.s.sol`, which deploys Safe7579 v2.0.0 and every Mortise contract through CREATE2, and `Feeds.sol`, the Chainlink feeds the deposit router starts with |
-| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking |
+| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing |
+| `sdk/` | `@mortiseagentvault/sdk`, the TypeScript client for owners and agents, with its fork tests |
+| `mcp/` | `@mortiseagentvault/mcp`, the MCP server that lets an AI agent act inside one vault, with its tests |
 | `lib/` | Dependencies as git submodules, each pinned to a release commit |
 
 ## Build and test
@@ -184,6 +187,22 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
 | `MortiseHalmosAutomation.t.sol` | 6 symbolic properties: a task runs only for its keeper and when due, using up one run each time, one task per group, an amount taken from the balance above the reserve and within the limit, two tasks never planning more than the balance or the limit between them, transfers only to listed recipients, bridges only on listed routes |
 | `certora/` | 9 rules, all verified on this code: the call, approval, limit and swap checks (open trading included), settings changed only by their own vault, family links never ahead of their parent and ended by a removed Gate |
+
+The SDK and the MCP server are tested the same way, on a fork of mainnet with the deployed contracts, and
+need Node.js 22.6 or later and `anvil`:
+
+```bash
+npm install
+npm run build
+FORK_RPC=<rpc-url> npm test
+npm run check:packages
+```
+
+| Suite | What it covers |
+|---|---|
+| `sdk/test/flow.test.ts` | A vault created by its first user operation, Gate settings, an agent wrapping ETH and swapping on Uniswap v3 within its limits, errors by name, two-of-three and passkey roots, the timelock with a paymaster, sub-vaults, DCA, the deposit router, market ids against the adapters, sends stopped before they go out |
+| `sdk/test/coverage.test.ts` | Install failures named, a mixed passkey and ECDSA root, guardian recovery, root rotation, the deposit quote against the router, every remaining adapter encoder against its adapter, the automation and rebalance encoders, the gas-estimation signature for the members that sign |
+| `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed |
 
 ## Components in detail
 
@@ -379,6 +398,37 @@ already exists:
 MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \
   forge script script/MortiseDeploy.s.sol --rpc-url <rpc-url> --broadcast
 ```
+
+## SDK and MCP
+
+| Package | For |
+|---|---|
+| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; agent actions for every adapter, simulation and execution |
+| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate |
+
+```bash
+npm install @mortiseagentvault/sdk viem
+```
+
+Both packages are published as bundles with no runtime dependencies. viem's own `ws` pin and how to
+clear it in your project are covered in the [SDK README](sdk/README.md#install).
+
+```json
+{
+  "mcpServers": {
+    "mortise": {
+      "command": "npx",
+      "args": ["-y", "@mortiseagentvault/mcp"],
+      "env": { "MORTISE_VAULT": "0xYourVault", "MORTISE_AGENT_KEY_FILE": "/path/to/agent.key" }
+    }
+  }
+}
+```
+
+Root user operations go through an ERC-4337 bundler for EntryPoint v0.7 (Alchemy's serves Robinhood Chain)
+or straight to the EntryPoint from an ordinary account. The packages were run on mainnet through Alchemy's
+bundler before release: a vault created by its first user operation, an agent set up, wrapping and
+unwrapping through the Gate from the MCP server, a deposit through the router and a withdrawal.
 
 ## Security
 
