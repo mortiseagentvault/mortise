@@ -101,7 +101,7 @@ flowchart TB
 | Guardians | Who can replace a lost root, how many must agree, and how long the change waits (7 to 90 days). The root can cancel it. |
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Adapters | Which protocol connectors each agent or module may use. |
-| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a Pons V2 curve, a Flap pair, a Morpho Blue market, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
+| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch, a Pons V2 curve, a Flap pair, a Morpho Blue market, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
 | Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, where each limit is what the owner accepts to lose per period. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3 and v4 liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
@@ -132,7 +132,7 @@ flowchart TB
 | Path | What it is |
 |---|---|
 | `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook and `MortiseSigner`, and `MortiseDepositRouter` |
-| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter` |
+| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
@@ -160,9 +160,9 @@ The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` i
 125574635, so the endpoint must serve archive state. `MortiseVault`, `MortiseSecurity`, `MortiseVenues`,
 `MortiseDeposit`, `MortiseSubVaults`, `MortiseSigner`, `MortiseAutomation` and `MortiseDeploy` fork `FORK_BLOCK`, any
 recent block.
-`MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity` and `MortiseAeroSlipstream` fork `FORK_BLOCK`
-when it is set, otherwise the block pinned in each suite. The URL may carry an API key; nothing in the tests
-prints it.
+`MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity`, `MortiseAeroSlipstream` and `MortiseOneInch`
+fork `FORK_BLOCK` when it is set, otherwise the block pinned in each suite. The URL may carry an API key;
+nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest'
@@ -188,6 +188,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortisePancakeV3.t.sol` | PancakeSwap v3 swaps from ETH to USDG and back, no ETH left in the router, no allowance left, a swap below the rate refused |
 | `MortisePancakeInfinity.t.sol` | PancakeSwap Infinity swaps from WETH to USDG and back on a CL pool, no allowance left, a swap below the rate stopped inside the router |
 | `MortiseAeroSlipstream.t.sol` | Aero swaps from ETH to USDG and back, no ETH or WETH left in the router, a WETH swap with ETH parked in the router still spending its approval, a swap below the rate and an unlisted pool refused |
+| `MortiseOneInch.t.sol` | 1inch `swap` and `unoswap` from ETH to USDG and back paying at least the swap rate; outputs sent elsewhere, a minimum below the rate, an unpriced pair, other router functions, Permit2, no-wrap and v3 hop flags, a wrong ETH amount or layout, a misdeclared output token and a pool that lies about its reserves refused; a route that keeps part of the output still paying the rate |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -328,6 +329,12 @@ npm run check:packages
   ETH left in the router goes to the vault first, so the router cannot pay the swap from it and leave the
   approval unspent. The minimum output is never below the owner's swap rate. The market is the pool address
   from the Aero CL factory.
+- `OneInchAdapter`: swaps through the 1inch AggregationRouterV6 with calldata from the 1inch Swap API, `swap`
+  and the `unoswap` family. It reads the calldata before anything runs: the output must go to the vault, the
+  router must take exactly the declared amount, Permit2, partial fills and Uniswap v3 hops are refused, and
+  the pair must have a swap rate in the Gate, even with an open floor. The route is chosen off-chain, so the
+  swap rate, not the route, bounds the price: an agent can trade at any price down to that rate. The market is
+  the token pair in its direction.
 - `AutomationModule`: up to eight tasks, each with up to four actions, run by the keeper the owner named for
   the task: once at a set time, on an interval a set number of times, or when a Chainlink price crosses a
   level. Amounts can be taken from the balance above a reserve, so one engine covers scheduled and recurring
@@ -385,6 +392,7 @@ Across SpokePool are upgradeable contracts run by their own teams.
 | PancakeSwap Infinity CL pool manager | `0xeE04c68742e6Bf434bE8039580D2e89BBE55bc6f` |
 | Aero SwapRouter | `0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418` |
 | Aero CL factory | `0xc63d7338c178e805c544B8f897066bD3BBcBE136` |
+| 1inch AggregationRouterV6 | `0x5A705DE8982235a7fa45bB83dCaCf03a211389C7` |
 
 ## Deployment
 
@@ -425,9 +433,9 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 | AutomationModule | [`0x2aFf436334EbcafA4233363fcAf95bFE63219d7d`](https://robinhoodchain.blockscout.com/address/0x2aFf436334EbcafA4233363fcAf95bFE63219d7d) |
 | RebalanceModule | [`0xe6e501a2A6422587E8c81813B805D52B4b4fFc57`](https://robinhoodchain.blockscout.com/address/0xe6e501a2A6422587E8c81813B805D52B4b4fFc57) |
 
-`UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter` and `AeroSlipstreamAdapter` were added after
-this deployment and are not deployed yet; the deployment script does not include them. They are tested on a
-fork of mainnet against the deployed Gate.
+`UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter` and `OneInchAdapter`
+were added after this deployment and are not deployed yet; the deployment script does not include them. They
+are tested on a fork of mainnet against the deployed Gate.
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
