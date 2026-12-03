@@ -105,7 +105,7 @@ flowchart TB
 | Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, where each limit is what the owner accepts to lose per period. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3, Uniswap v4 and Aero liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
-| Strategy modules | Automations that propose actions on their own: tasks on a schedule or a Chainlink price, rebalancing between two tokens, dollar-cost averaging. A module learns who triggered it and accepts only the keeper the owner named; its actions pass the same checks as an agent's. |
+| Strategy modules | Automations that propose actions on their own: tasks on a schedule or a Chainlink price, rebalancing between two tokens, dollar-cost averaging, compounding liquidity fees into their positions. A module learns who triggered it and accepts only the keeper the owner named; its actions pass the same checks as an agent's. |
 | Sub-vaults | Separate vaults with no key of their own: the parent vault is their root. The owner creates one at a fixed address, funds it, gives it its own agents and limits, and sweeps it back in one call. One level deep. |
 | Family | Linked vaults that can send funds to each other, and nowhere else through the family adapter. |
 | Message signing | Optional ERC-1271 signing by the root, each signature bound to one vault through ERC-7739, so it cannot be used on another vault held by the same keys. Agents never sign. Off while a hook such as the timelock is installed. |
@@ -133,7 +133,7 @@ flowchart TB
 |---|---|
 | `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, and `MortiseDepositRouter` |
 | `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter`, `X402Adapter` |
-| `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
+| `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, `CompoundModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
 | `certora/` | Certora specification, harnesses and configuration for the Gate |
@@ -163,8 +163,8 @@ recent block.
 `MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity`, `MortiseAeroSlipstream`, `MortiseOneInch`,
 `MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy`, `MortisePendle`,
 `MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow`,
-`MortiseErc8004`, `MortisePauseGuard` and `MortiseX402` fork `FORK_BLOCK` when it is set, otherwise the block
-pinned in each suite. The URL may carry an API key; nothing in the tests prints it.
+`MortiseErc8004`, `MortisePauseGuard`, `MortiseX402` and `MortiseCompound` fork `FORK_BLOCK` when it is set,
+otherwise the block pinned in each suite. The URL may carry an API key; nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest'
@@ -205,6 +205,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseErc8004.t.sol` | An identity registered with the vault as owner and agent wallet, its URI and metadata updated, the adapter limited to registering and updating; the agentWallet key, another account's identity and an unlisted registry refused |
 | `MortisePauseGuard.t.sol` | A watcher pausing and only the root unpausing, anyone pausing once the ETH price leaves its bounds and again after an unpause; strangers, a price inside the bounds, a stale feed, a guard that is not the vault's pauser and bad bounds refused |
 | `MortiseX402.t.sol` | A server collecting a payment through USDG's `transferWithAuthorization` in both signature forms, with the escrow as the ERC-1271 payer; an uncollected payment back to its own funder after the deadline; a larger amount, another recipient, a late collection, cancel and receive calls, a reused nonce, a window over a day, a payment to the escrow itself, an unlisted payee (even with open markets) and a payment over the limit refused |
+| `MortiseCompound.t.sol` | A Uniswap v3 WETH/USDG position earning fees from real swaps: the fees collected, then only the fees deposited back, cut to the limit; rounds closed without a deposit after the hour, below the least amounts, with fees in one token only and with dust left by the limit; another keeper, an adapter the module may not use and bad positions refused |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -448,6 +449,15 @@ npm run check:packages
   the module's limit, with a minimum output set from the oracle value less the owner's slippage. A sale that
   cannot reach that minimum fails its keeper's trigger, so a pair that must not hold others up gets its own
   keeper.
+- `CompoundModule`: puts the fees of the vault's liquidity positions back into them, up to eight positions,
+  each on its own schedule and keeper. A position earns two tokens and its deposit takes both amounts at once,
+  so each round takes two triggers: the first collects the fees and notes the vault's balances, the second,
+  within an hour, deposits what each balance rose by, cut to the module's limits. Both amounts must reach the
+  owner's least amounts, which cannot be zero and should be large enough to add liquidity, or the round ends
+  without a deposit and the fees stay in the vault. A deposit that still fails holds up the keeper's other
+  positions until the hour passes, so a position that must not wait gets its own keeper. The rise counts
+  whatever reached the vault between the two triggers, so the module's limits should be sized to one round of
+  fees.
 - `DcaModule`: the same swap at a fixed interval, a set number of times, through any swap adapter.
   Every plan names a keeper, and only the keeper triggers it, so no one else can move the pool price and
   run the swap in the same transaction. A late trigger never lets missed runs pile up.
@@ -543,9 +553,9 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`,
 `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`,
 `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`,
-`Erc8004Adapter`, `MortisePauseGuard`, `X402Adapter` and `MortiseX402Escrow` were added after this deployment
-and are not deployed yet; the deployment script does not include them. They are tested on a fork of mainnet
-against the deployed Gate.
+`Erc8004Adapter`, `MortisePauseGuard`, `X402Adapter`, `MortiseX402Escrow` and `CompoundModule` were added
+after this deployment and are not deployed yet; the deployment script does not include them. They are tested
+on a fork of mainnet against the deployed Gate.
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
