@@ -55,6 +55,31 @@ abstract contract LiveVault is Test {
         return Execution(address(GATE), 0, data);
     }
 
+    function _enableAgent(address adapter) internal {
+        Execution[] memory s = new Execution[](2);
+        s[0] = _gateCall(abi.encodeCall(MortiseGate.setAgent, (agent, type(uint64).max)));
+        s[1] = _gateCall(abi.encodeCall(MortiseGate.setAdapterAccess, (agent, adapter, true)));
+        _rootBatch(s);
+    }
+
+    function _listMarket(address adapter, bytes32 market) internal {
+        Execution[] memory s = new Execution[](1);
+        s[0] = _gateCall(abi.encodeCall(MortiseGate.setMarket, (adapter, market, true)));
+        _rootBatch(s);
+    }
+
+    function _setCap(address token, uint128 amount) internal {
+        Execution[] memory s = new Execution[](1);
+        s[0] = _gateCall(abi.encodeCall(MortiseGate.setCap, (agent, token, amount, 1 days)));
+        _rootBatch(s);
+    }
+
+    function _setRate(address tokenIn, address tokenOut, uint256 rate) internal {
+        Execution[] memory s = new Execution[](1);
+        s[0] = _gateCall(abi.encodeCall(MortiseGate.setMinRate, (tokenIn, tokenOut, rate)));
+        _rootBatch(s);
+    }
+
     function _run(address adapter, bytes memory data) internal returns (bytes[][] memory results) {
         Action[] memory actions = new Action[](1);
         actions[0] = Action(adapter, data);
