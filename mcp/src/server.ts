@@ -3,8 +3,10 @@ import { z } from "zod";
 import type { Address, Hex } from "viem";
 import {
   ETH,
+  actions as sdkActions,
   decodeMortiseError,
   erc20Abi,
+  gateAbi,
   actionReceipt,
   minRate,
   mortise,
@@ -15,6 +17,15 @@ import {
   sendTrigger,
   simulateActions,
   vaultStatus,
+  x402Collected,
+  x402Escrow,
+  x402Header,
+  x402Required,
+  x402Settlement,
+  x402Terms,
+  robinhoodUsdg,
+  markets,
+  type ActionReceipt,
   type SendOptions,
 } from "@mortiseagentvault/sdk";
 import { actionSchema, toAction } from "./actions.ts";
@@ -33,9 +44,27 @@ const adapters = {
   weth: mortise.weth,
   across: mortise.across,
   familyTransfer: mortise.familyTransfer,
+  uniswapV2: mortise.uniswapV2,
+  pancakeV3: mortise.pancakeV3,
+  pancakeInfinity: mortise.pancakeInfinity,
+  aeroSlipstream: mortise.aeroSlipstream,
+  oneInch: mortise.oneInch,
+  sushi: mortise.sushi,
+  listaLending: mortise.listaLending,
+  aaveV3: mortise.aaveV3,
+  priors: mortise.priors,
+  beefy: mortise.beefy,
+  pendle: mortise.pendle,
+  aeroLiquidity: mortise.aeroLiquidity,
+  lighter: mortise.lighter,
+  layerZeroOft: mortise.layerZeroOft,
+  ccip: mortise.ccip,
+  morphoBorrow: mortise.morphoBorrow,
+  erc8004: mortise.erc8004,
+  x402: mortise.x402,
 } as const;
 const adapterName = new Map(Object.entries(adapters).map(([name, a]) => [a.toLowerCase(), name]));
-const modules = { dca: mortise.dca, automation: mortise.automation, rebalance: mortise.rebalance } as const;
+const modules = { dca: mortise.dca, automation: mortise.automation, rebalance: mortise.rebalance, compound: mortise.compound } as const;
 
 // MCP hosts give up on a request after about 60 s.
 const TOOL_DEADLINE_MS = 45_000;
@@ -43,13 +72,15 @@ const WRITE_BUDGET_MS = 45_000;
 const SEND_DEADLINE_MS = 30_000;
 // A queued write starts only with at least this much of its send time left.
 const MIN_SEND_MS = 10_000;
+// An x402 price is read before the write starts, inside the same budget.
+const QUOTE_DEADLINE_MS = 10_000;
 
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
 export function createServer(c: Connection, hide: (s: string) => string) {
-  const server = new McpServer({ name: "mortise", version: "0.1.1" });
+  const server = new McpServer({ name: "mortise", version: "0.2.0" });
 
   // Every output passes through hide, successful ones included: a reason inside a result is still an error text.
   const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: hide(json(value)) }] });
@@ -61,14 +92,21 @@ export function createServer(c: Connection, hide: (s: string) => string) {
   // Once it is out, the answer is its hash (confirmed, pending or unknown), never an invitation to resend.
   // Writes run one at a time, so two of them never pick the same nonce.
   let writes: Promise<unknown> = Promise.resolve();
-  const act = (fn: (o: SendOptions) => Promise<Hex>, signal?: AbortSignal) => {
+  // `then` runs after a confirmed send, within what is left of the budget; its result joins the answer.
+  // `info` joins every answer given once the transaction may be out, whatever its fate.
+  const act = (
+    fn: (o: SendOptions) => Promise<Hex>,
+    signal?: AbortSignal,
+    then?: (r: ActionReceipt) => Promise<Record<string, unknown>>,
+    info: Record<string, unknown> = {},
     // Time counts from arrival, queue included: the host's clock started then.
-    const arrived = Date.now();
-    const run = writes.then(() => actNow(fn, arrived, signal));
+    arrived = Date.now(),
+  ) => {
+    const run = writes.then(() => actNow(fn, arrived, signal, then, info));
     writes = run.catch(() => undefined);
     return run;
   };
-  const actNow = async (fn: (o: SendOptions) => Promise<Hex>, arrived: number, signal?: AbortSignal) => {
+  const actNow = async (fn: (o: SendOptions) => Promise<Hex>, arrived: number, signal?: AbortSignal, then?: (r: ActionReceipt) => Promise<Record<string, unknown>>, info: Record<string, unknown> = {}) => {
     const sendLeft = arrived + SEND_DEADLINE_MS - Date.now();
     if (sendLeft < MIN_SEND_MS || signal?.aborted) {
       return fail(new Error("too many writes were waiting, so this one was not started; nothing was sent"));
@@ -92,17 +130,24 @@ export function createServer(c: Connection, hide: (s: string) => string) {
       hash = await Promise.race([fn({ shouldSend: () => !stopped, onSigned: (h) => (signed = h) }), late]);
     } catch (err) {
       if (!signed) return fail(err);
-      return ok({ status: "unknown", transactionHash: signed, note: `sent but the RPC did not confirm it (${explain(err)}); check this hash before sending again` });
+      return ok({ status: "unknown", transactionHash: signed, note: `sent but the RPC did not confirm it (${explain(err)}); check this hash before sending again`, ...info });
     } finally {
       clearTimeout(timer);
       if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
+    let r: ActionReceipt;
     try {
-      const r = await actionReceipt(c.client, hash, Math.max(arrived + WRITE_BUDGET_MS - Date.now(), 2_000));
-      return ok({ status: "confirmed", ...r, executed: r.executed.map((e) => ({ ...e, adapter: adapterName.get(e.adapter.toLowerCase()) ?? e.adapter })) });
+      r = await actionReceipt(c.client, hash, Math.max(arrived + WRITE_BUDGET_MS - Date.now(), 2_000));
     } catch (err) {
       if ((err as { name?: unknown } | null)?.name === "TransactionRevertedError") return fail(err);
-      return ok({ status: "pending", transactionHash: hash, note: "sent but not confirmed yet; do not send it again, check this hash later" });
+      return ok({ status: "pending", transactionHash: hash, note: "sent but not confirmed yet; do not send it again, check this hash later", ...info });
+    }
+    const confirmed = { status: "confirmed", ...r, executed: r.executed.map((e) => ({ ...e, adapter: adapterName.get(e.adapter.toLowerCase()) ?? e.adapter })), ...info };
+    if (!then) return ok(confirmed);
+    try {
+      return ok({ ...confirmed, ...(await withDeadline(then(r), Math.max(arrived + WRITE_BUDGET_MS - Date.now(), 5_000), "the follow-up did not finish in time")) });
+    } catch (err) {
+      return ok({ ...confirmed, followUp: { error: explain(err) } });
     }
   };
 
@@ -236,11 +281,89 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     "mortise_trigger",
     {
       title: "Trigger a module",
-      description: "As the module's keeper, runs what an enabled automation module (dca, automation or rebalance) proposes now. The module refuses when nothing is due.",
-      inputSchema: { module: z.enum(["dca", "automation", "rebalance"]) },
+      description: "As the module's keeper, runs what an enabled automation module (dca, automation, rebalance or compound) proposes now. The module refuses when nothing is due. A compound round takes two triggers: collect, then deposit; send the second right after the first.",
+      inputSchema: { module: z.enum(["dca", "automation", "rebalance", "compound"]) },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     ({ module }, extra) => act((o) => sendTrigger(c.client, c.wallet, c.vault, modules[module], o), extra.signal),
+  );
+
+  server.registerTool(
+    "mortise_pay_x402",
+    {
+      title: "Pay an x402 resource",
+      description:
+        "Pays an x402 resource (HTTP 402) from the vault in USDG on Robinhood Chain, through the Mortise escrow: reads the price, funds one payment to the seller the owner listed, and asks again with it. Refuses a price above maxValue (USDG raw units, 1e-6). The seller's facilitator must accept a contract payer (ERC-1271), as the official x402 facilitator does. Every answer after funding carries reclaim.nonce: do not call again for the same purchase; if the seller did not collect (payment.collected false), take the payment back with mortise_x402_reclaim after reclaim.validBefore.",
+      inputSchema: {
+        url: z.string().url().regex(/^https?:\/\//),
+        method: z.enum(["GET", "POST"]).default("GET"),
+        body: z.string().max(100_000).optional().describe("request body, sent as application/json for POST"),
+        maxValue: z.string().regex(/^\d+$/).describe("the most this payment may cost, in USDG raw units (100000 is 0.10 USDG)"),
+      },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ url, method, body, maxValue }, extra) => {
+      const arrived = Date.now();
+      const init: RequestInit = method === "POST" ? { method, headers: { "content-type": "application/json" }, body: body ?? "{}" } : { method };
+      let quote: { required: ReturnType<typeof x402Required>; r: ReturnType<typeof robinhoodUsdg>; terms: ReturnType<typeof x402Terms> };
+      try {
+        quote = await withDeadline(
+          (async () => {
+            const first = await fetch(url, init);
+            if (first.status !== 402) throw new Error(`expected a 402 answer, got ${first.status}`);
+            let json: unknown;
+            try {
+              json = await first.json();
+            } catch {
+              json = undefined;
+            }
+            const required = x402Required(first.headers, json);
+            const r = robinhoodUsdg(required);
+            const terms = x402Terms(r, (await c.client.getBlock()).timestamp);
+            if (terms.value > BigInt(maxValue)) throw new Error(`the price ${terms.value} is above maxValue ${maxValue}; nothing was sent`);
+            const listed = await c.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "isMarket", args: [c.vault, mortise.x402, markets.x402Payee(terms.to)] });
+            if (!listed) throw new Error(`the seller's payee ${terms.to} is not listed by the vault's owner; nothing was sent`);
+            return { required, r, terms };
+          })(),
+          QUOTE_DEADLINE_MS,
+          "the seller or the RPC did not answer in time; nothing was sent",
+        );
+      } catch (err) {
+        return fail(err);
+      }
+      const { required, r, terms } = quote;
+      const reclaim = { nonce: terms.nonce, validBefore: terms.validBefore.toString() };
+      return act(
+        (o) => sendActions(c.client, c.wallet, c.vault, [sdkActions.x402(terms)], o),
+        extra.signal,
+        async () => {
+          const paid = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...x402Header(required, r, terms) } });
+          const text = await paid.text();
+          return { payment: { status: paid.status, body: text.slice(0, 4000), collected: await x402Collected(c.client, terms.nonce), settlement: x402Settlement(paid.headers) } };
+        },
+        { reclaim },
+        arrived,
+      );
+    },
+  );
+
+  server.registerTool(
+    "mortise_x402_reclaim",
+    {
+      title: "Take back an uncollected x402 payment",
+      description: "Sends an x402 payment the seller never collected back to the vault, once its validBefore has passed. The agent's key pays the gas.",
+      inputSchema: { nonce: z.string().regex(/^0x[0-9a-fA-F]{64}$/) },
+      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    ({ nonce }, extra) =>
+      act(async (o) => {
+        const call = x402Escrow.reclaim(nonce as Hex);
+        await c.client.call({ account: c.agent, to: call.to, data: call.data });
+        if (o.shouldSend && !o.shouldSend()) throw new Error("the send was stopped before the transaction went out");
+        const hash = await c.wallet.sendTransaction({ to: call.to, data: call.data });
+        o.onSigned?.(hash);
+        return hash;
+      }, extra.signal),
   );
 
   return server;

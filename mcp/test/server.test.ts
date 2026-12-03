@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { parseEther, zeroAddress, type Address, type Hex } from "viem";
+import { encodeFunctionData, parseEther, publicActions, zeroAddress, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   ETH,
@@ -32,6 +32,9 @@ import {
   sendUserOpDirect,
   singleKeyRoot,
 } from "@mortiseagentvault/sdk";
+import { encodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymentResponseHeader } from "@x402/core/http";
+import { ExactEvmScheme } from "@x402/evm/exact/facilitator";
+import { toFacilitatorEvmSigner } from "@x402/evm";
 import { startFork } from "../../sdk/test/fork.ts";
 
 const USDG: Address = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
@@ -148,7 +151,7 @@ test("an agent works through the tools, inside its limits", async () => {
   const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
   try {
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["mortise_balances", "mortise_execute", "mortise_min_rate", "mortise_permissions", "mortise_simulate", "mortise_trigger", "mortise_vault"]);
+    assert.deepEqual(names, ["mortise_balances", "mortise_execute", "mortise_min_rate", "mortise_pay_x402", "mortise_permissions", "mortise_simulate", "mortise_trigger", "mortise_vault", "mortise_x402_reclaim"]);
 
     const p = await call(client, "mortise_permissions", { tokens: [external.weth] });
     assert.equal(p.value.live, true);
@@ -363,3 +366,84 @@ test("a timeout while the transaction is being broadcast returns its signed hash
     proxy.close();
   }
 });
+
+test("the added adapters map through mortise_simulate to the markets the SDK gives", async () => {
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent5.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    const cases: [Record<string, unknown>, Hex][] = [
+      [{ kind: "uniswapV2Swap", tokenIn: ETH, tokenOut: USDG, amountIn: "10000000000000000", amountOutMinimum: "0" }, markets.uniswapV2Pair("0x8803c117ccae7B5146297876c2A25DF135141C4d")],
+      [{ kind: "aaveV3", op: "supply", asset: USDG, amount: "1000000" }, markets.aaveV3(USDG)],
+      [{ kind: "priors", op: "deposit", amount: "1000000", minShares: "0" }, markets.priorsLend()],
+      [{ kind: "lighter", op: "deposit", amount: "1000000" }, markets.lighter()],
+      [{ kind: "erc8004", op: "register", uri: "https://example.com/agent.json" }, markets.erc8004()],
+    ];
+    const r = await call(client, "mortise_simulate", { actions: cases.map(([a]) => a) });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.value.ok, false, "the agent has no access to these adapters");
+    assert.deepEqual(r.value.actions.map((a: { market: string }) => a.market), cases.map(([, m]) => m));
+    const missing = await call(client, "mortise_simulate", { actions: [{ kind: "priors", op: "borrow", agentId: "1", amount: "1000000", maxFee: "1" }] });
+    assert.equal(missing.isError, true);
+    assert.match(missing.text, /needs term/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("mortise_pay_x402 pays a seller with the official facilitator through the escrow; reclaim names the escrow's refusal", async () => {
+  const payee = f.accounts[6]!.address;
+  const facilitatorWallet = f.wallets[5]!;
+  const signer = { ...facilitatorWallet.extend(publicActions), address: facilitatorWallet.account.address } as unknown as Parameters<typeof toFacilitatorEvmSigner>[0];
+  const facilitator = new ExactEvmScheme(toFacilitatorEvmSigner(signer));
+  const accepted = { scheme: "exact", network: "eip155:4663", amount: "20000", asset: USDG, payTo: payee, maxTimeoutSeconds: 300, extra: { name: "Global Dollar", version: "1" } } as const;
+  const resource = { url: "http://127.0.0.1/", description: "test", mimeType: "application/json" };
+  const seller: Server = createServer(async (req, res) => {
+    const header = req.headers["payment-signature"];
+    if (!header) {
+      res.writeHead(402, { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, error: "payment required", resource, accepts: [accepted] }) });
+      return res.end("{}");
+    }
+    const payload = decodePaymentSignatureHeader(header as string);
+    const verify = await facilitator.verify(payload, accepted);
+    const settle = verify.isValid ? await facilitator.settle(payload, accepted) : undefined;
+    res.writeHead(settle?.success ? 200 : 402, settle ? { "PAYMENT-RESPONSE": encodePaymentResponseHeader(settle) } : {});
+    res.end(JSON.stringify({ hello: "paid" }));
+  });
+  await new Promise<void>((r) => seller.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(seller.address() as { port: number }).port}/`;
+
+  // USDG for the vault from the Morpho Blue singleton, and the agent's x402 access, cap and the listed payee.
+  const holder: Address = "0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010";
+  await f.test.impersonateAccount({ address: holder });
+  await f.test.setBalance({ address: holder, value: parseEther("1") });
+  const transfer = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [vault, 10n ** 6n] });
+  await f.client.waitForTransactionReceipt({ hash: await f.test.sendUnsignedTransaction({ from: holder, to: USDG, data: transfer }) });
+  await ownerOp(vault, ownerKey, { kind: "execute", calls: [gate.setAdapterAccess(agent.address, mortise.x402, true), gate.setCap(agent.address, USDG, 10n ** 6n, DAY)] });
+
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent6.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    const unlisted = await call(client, "mortise_pay_x402", { url, maxValue: "100000" });
+    assert.equal(unlisted.isError, true);
+    assert.match(unlisted.text, /not listed.*nothing was sent/);
+    const dear = await call(client, "mortise_pay_x402", { url, maxValue: "10000" });
+    assert.match(dear.text, /above maxValue 10000; nothing was sent/);
+
+    await ownerOp(vault, ownerKey, { kind: "execute", calls: [gate.setMarket(mortise.x402, markets.x402Payee(payee), true)] });
+    const balance = () => f.client.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [payee] });
+    const before = await balance();
+    const paid = await call(client, "mortise_pay_x402", { url, maxValue: "100000" });
+    assert.equal(paid.isError, false, paid.text);
+    assert.equal(paid.value.status, "confirmed");
+    assert.deepEqual(paid.value.executed.map((e: { adapter: string }) => e.adapter), ["x402"]);
+    assert.equal(paid.value.payment.status, 200, paid.text);
+    assert.equal(paid.value.payment.collected, true);
+    assert.equal((await balance()) - before, 20_000n);
+
+    const refused = await call(client, "mortise_x402_reclaim", { nonce: paid.value.reclaim.nonce });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /AlreadyPaid|StillOpen/);
+  } finally {
+    await client.close();
+    seller.close();
+  }
+});
+

@@ -16,10 +16,18 @@ Gate would refuse.
 | `mortise_min_rate` | The owner's price floor for selling one token for another |
 | `mortise_simulate` | Runs actions without sending them; returns the markets used or the reason for a refusal |
 | `mortise_execute` | Sends actions to the Gate in one transaction, after simulating them |
-| `mortise_trigger` | Runs a due step of the DCA, automation or rebalance module, as its keeper |
+| `mortise_trigger` | Runs a due step of the DCA, automation, rebalance or compound module, as its keeper |
+| `mortise_pay_x402` | Pays an x402 resource from the vault in USDG through the Mortise escrow, to a seller the owner listed |
+| `mortise_x402_reclaim` | Takes back an x402 payment the seller never collected, after its deadline |
 
-Actions cover WETH, Uniswap v3 and v4 swaps and positions, Morpho Blue, ERC-4626, Pons, Flap, Across,
-listed transfers and family transfers. Amounts are integer strings in the token's smallest unit.
+Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero
+Slipstream, 1inch, Sushi, Pons and Flap; Uniswap v3 and v4 and Aero positions; Morpho Blue (supply, and
+borrowing under a listed ceiling), Aave v3, Lista Lending, ERC-4626, Beefy, Pendle PT and the Priors pool;
+Across, LayerZero and Chainlink CCIP; Lighter margin; the vault's ERC-8004 identity; WETH, listed transfers
+and family transfers. Amounts are integer strings in the token's smallest unit.
+
+`mortise_pay_x402` needs a seller whose x402 facilitator accepts a contract payer (ERC-1271), as the
+official x402 facilitator does; the price is refused above the `maxValue` the agent gives.
 
 The server needs Node.js 20 or later. It is published as one bundled file with no runtime dependencies;
 the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.

@@ -16,6 +16,27 @@ const poolKey = z.object({
   hooks: address,
 });
 const marketParams = z.object({ loanToken: address, collateralToken: address, oracle: address, irm: address, lltv: amount });
+const hex = z.string().regex(/^0x([0-9a-fA-F]{2})*$/, "0x-prefixed hex bytes");
+const infinityKey = z.object({
+  currency0: address,
+  currency1: address,
+  hooks: address,
+  poolManager: address,
+  fee: z.number().int().min(0).max(16_777_215),
+  parameters: bytes32,
+});
+const liquidityFields = {
+  token0: address.optional(),
+  token1: address.optional(),
+  tickLower: z.number().int().optional(),
+  tickUpper: z.number().int().optional(),
+  tokenId: amount.optional(),
+  liquidity: amount.optional(),
+  amount0: amount.optional(),
+  amount1: amount.optional(),
+  amount0Min: amount.optional(),
+  amount1Min: amount.optional(),
+};
 
 export const actionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("weth"), wrap: z.boolean().describe("true wraps ETH into WETH, false unwraps"), amount }),
@@ -79,6 +100,72 @@ export const actionSchema = z.discriminatedUnion("kind", [
       amount1Min: amount.optional(),
     })
     .describe("Uniswap v4 position: amounts are maximums for mint and increase, minimums for decrease and burn"),
+  z.object({ kind: z.literal("uniswapV2Swap"), tokenIn: address, tokenOut: address, amountIn: amount, amountOutMinimum: amount }).describe(`Exact-input swap on one Uniswap v2 pair; ${ethNote}`),
+  z
+    .object({ kind: z.literal("pancakeV3Swap"), tokenIn: address, tokenOut: address, fee: z.number().int().describe("pool fee in hundredths of a bip, e.g. 100, 500, 2500"), amountIn: amount, amountOutMinimum: amount })
+    .describe(`Exact-input swap on one PancakeSwap v3 pool; ${ethNote}`),
+  z.object({ kind: z.literal("pancakeInfinitySwap"), key: infinityKey, zeroForOne: z.boolean(), amountIn: amount, amountOutMinimum: amount }).describe(`Exact-input swap on one PancakeSwap Infinity CL pool; ${ethNote}`),
+  z
+    .object({ kind: z.literal("aeroSlipstreamSwap"), tokenIn: address, tokenOut: address, tickSpacing: z.number().int(), amountIn: amount, amountOutMinimum: amount })
+    .describe(`Exact-input swap on one Aero Slipstream pool, chosen by tick spacing; ${ethNote}`),
+  z
+    .object({ kind: z.literal("oneInch"), tokenOut: address, ethIn: amount.describe("ETH sent with the call, 0 for an ERC-20 input"), routerCalldata: hex.describe("the 1inch v6 router call from 1inch's swap API, paying the vault") })
+    .describe(`A swap through the 1inch router; ${ethNote}`),
+  z.object({ kind: z.literal("sushi"), snwapCalldata: hex.describe("the RedSnwapper snwap call from Sushi's swap API, with the vault as recipient") }).describe("A swap through Sushi's RedSnwapper"),
+  z
+    .object({ kind: z.literal("listaLending"), op: z.enum(["supply", "withdraw"]), market: marketParams, assets: amount, shares: amount })
+    .describe("Supply or withdraw the loan token of a listed Lista Lending market; give assets or shares, the other 0"),
+  z
+    .object({ kind: z.literal("aaveV3"), op: z.enum(["supply", "withdraw"]), asset: address, amount: amount.describe("115792089237316195423570985008687907853269984665640564039457584007913129639935 withdraws everything") })
+    .describe("Supply an asset to Aave v3 (Kaskad) or withdraw it"),
+  z
+    .object({
+      kind: z.literal("priors"),
+      op: z.enum(["deposit", "withdraw", "borrow", "repay"]),
+      amount: amount.optional(),
+      minShares: amount.optional(),
+      shares: amount.optional(),
+      agentId: amount.optional(),
+      maxFee: amount.optional(),
+      term: amount.optional(),
+      loanId: amount.optional(),
+    })
+    .describe("The Priors credit pool: deposit needs amount and minShares; withdraw needs shares; borrow needs agentId, amount, maxFee and term (seconds); repay needs loanId"),
+  z
+    .object({
+      kind: z.literal("beefy"),
+      op: z.enum(["clmDeposit", "clmWithdraw", "vaultDeposit", "vaultWithdraw"]),
+      target: address,
+      amount: amount.optional(),
+      amount0: amount.optional(),
+      amount1: amount.optional(),
+      minShares: amount.optional(),
+      shares: amount.optional(),
+      minAmount0: amount.optional(),
+      minAmount1: amount.optional(),
+    })
+    .describe("Beefy at a listed target: clmDeposit needs amount0, amount1, minShares; clmWithdraw needs shares, minAmount0, minAmount1; vaultDeposit needs amount; vaultWithdraw needs shares"),
+  z
+    .object({ kind: z.literal("pendle"), op: z.enum(["buy", "sell", "redeem"]), market: address, token: address, amountIn: amount, minOut: amount })
+    .describe("Pendle PT on a listed market: amountIn is the token for buy and the PT for sell and redeem"),
+  z
+    .object({ kind: z.literal("aeroLiquidity"), op: z.enum(["mint", "increase", "decrease", "collect", "burn"]), tickSpacing: z.number().int().optional(), ...liquidityFields })
+    .describe("Aero CL position: mint needs token0, token1, tickSpacing, ticks, amount0/1 and amount0/1Min; increase needs tokenId, amount0/1 and amount0/1Min; decrease needs tokenId, liquidity and amount0/1Min; collect and burn need tokenId"),
+  z
+    .object({ kind: z.literal("lighter"), op: z.enum(["deposit", "withdraw", "claim", "cancelAll"]), accountIndex: z.number().int().nonnegative().optional(), amount: amount.optional() })
+    .describe("USDG margin in the vault's Lighter account: deposit and claim need amount; withdraw needs accountIndex and amount; cancelAll needs accountIndex"),
+  z
+    .object({ kind: z.literal("layerZeroOft"), dstEid: z.number().int().nonnegative(), to: bytes32, minRate: amount, maxFee: amount, amountLD: amount, minAmountLD: amount })
+    .describe("Send USDG over LayerZero on a listed route; the native fee comes from the vault's ETH"),
+  z
+    .object({ kind: z.literal("ccip"), destinationChainSelector: amount, receiver: address, token: address, maxFee: amount, amount })
+    .describe("Send a token over Chainlink CCIP on a listed route; the fee comes from the vault's ETH"),
+  z
+    .object({ kind: z.literal("morphoBorrow"), op: z.enum(["supplyCollateral", "withdrawCollateral", "borrow", "repay"]), market: marketParams, amount, maxLtv: amount.describe("the listed loan-to-value ceiling, a 1e18 fraction") })
+    .describe("Borrow on Morpho Blue under the ceiling the owner listed"),
+  z
+    .object({ kind: z.literal("erc8004"), op: z.enum(["register", "setUri", "setMetadata"]), agentId: amount.optional(), uri: z.string().optional(), key: z.string().optional(), value: hex.optional() })
+    .describe("The vault's ERC-8004 identity: register needs uri; setUri needs agentId and uri; setMetadata needs agentId, key and value"),
 ]);
 
 export type ActionInput = z.infer<typeof actionSchema>;
@@ -173,7 +260,97 @@ export function toAction(a: ActionInput): Action {
       if (op === "burn") return actions.uniswapV4Liquidity({ op, tokenId: B(n("tokenId")), amount0Min: B(n("amount0Min")), amount1Min: B(n("amount1Min")) });
       return actions.uniswapV4Liquidity({ op, tokenId: B(n("tokenId")), liquidity: B(n("liquidity")), amount0: B(n("amount0")), amount1: B(n("amount1")) });
     }
+    case "uniswapV2Swap":
+      return actions.uniswapV2Swap({ tokenIn: A(a.tokenIn), tokenOut: A(a.tokenOut), amountIn: B(a.amountIn), amountOutMinimum: B(a.amountOutMinimum) });
+    case "pancakeV3Swap":
+      return actions.pancakeV3Swap({ tokenIn: A(a.tokenIn), tokenOut: A(a.tokenOut), fee: a.fee, amountIn: B(a.amountIn), amountOutMinimum: B(a.amountOutMinimum) });
+    case "pancakeInfinitySwap":
+      return actions.pancakeInfinitySwap({
+        key: { currency0: A(a.key.currency0), currency1: A(a.key.currency1), hooks: A(a.key.hooks), poolManager: A(a.key.poolManager), fee: a.key.fee, parameters: a.key.parameters as Hex },
+        zeroForOne: a.zeroForOne,
+        amountIn: B(a.amountIn),
+        amountOutMinimum: B(a.amountOutMinimum),
+      });
+    case "aeroSlipstreamSwap":
+      return actions.aeroSlipstreamSwap({ tokenIn: A(a.tokenIn), tokenOut: A(a.tokenOut), tickSpacing: a.tickSpacing, amountIn: B(a.amountIn), amountOutMinimum: B(a.amountOutMinimum) });
+    case "oneInch":
+      return actions.oneInch({ tokenOut: A(a.tokenOut), ethIn: B(a.ethIn), routerCalldata: a.routerCalldata as Hex });
+    case "sushi":
+      return actions.sushi({ snwapCalldata: a.snwapCalldata as Hex });
+    case "listaLending":
+      return actions.listaLending({ op: a.op, market: market(a.market), assets: B(a.assets), shares: B(a.shares) });
+    case "aaveV3":
+      return actions.aaveV3({ op: a.op, asset: A(a.asset), amount: B(a.amount) });
+    case "priors": {
+      const n = (name: keyof typeof a) => B(need(a[name] as string | undefined, name, `priors ${a.op}`));
+      if (a.op === "deposit") return actions.priors({ op: "deposit", amount: n("amount"), minShares: n("minShares") });
+      if (a.op === "withdraw") return actions.priors({ op: "withdraw", shares: n("shares") });
+      if (a.op === "borrow") return actions.priors({ op: "borrow", agentId: n("agentId"), amount: n("amount"), maxFee: n("maxFee"), term: n("term") });
+      return actions.priors({ op: "repay", loanId: n("loanId") });
+    }
+    case "beefy": {
+      const n = (name: keyof typeof a) => B(need(a[name] as string | undefined, name, `beefy ${a.op}`));
+      const target = A(a.target);
+      if (a.op === "clmDeposit") return actions.beefy({ op: "clmDeposit", target, amount0: n("amount0"), amount1: n("amount1"), minShares: n("minShares") });
+      if (a.op === "clmWithdraw") return actions.beefy({ op: "clmWithdraw", target, shares: n("shares"), minAmount0: n("minAmount0"), minAmount1: n("minAmount1") });
+      if (a.op === "vaultDeposit") return actions.beefy({ op: "vaultDeposit", target, amount: n("amount") });
+      return actions.beefy({ op: "vaultWithdraw", target, shares: n("shares") });
+    }
+    case "pendle":
+      return actions.pendle({ op: a.op, market: A(a.market), token: A(a.token), amountIn: B(a.amountIn), minOut: B(a.minOut) });
+    case "aeroLiquidity": {
+      const op = a.op;
+      const n = (name: keyof typeof a) => need(a[name] as string | undefined, name, `aeroLiquidity ${op}`);
+      const i = (name: keyof typeof a) => need(a[name] as number | undefined, name, `aeroLiquidity ${op}`);
+      if (op === "mint") {
+        return actions.aeroLiquidity({
+          op,
+          token0: A(n("token0")),
+          token1: A(n("token1")),
+          tickSpacing: i("tickSpacing"),
+          tickLower: i("tickLower"),
+          tickUpper: i("tickUpper"),
+          amount0: B(n("amount0")),
+          amount1: B(n("amount1")),
+          amount0Min: B(n("amount0Min")),
+          amount1Min: B(n("amount1Min")),
+        });
+      }
+      if (op === "increase") {
+        return actions.aeroLiquidity({ op, tokenId: B(n("tokenId")), liquidity: 0n, amount0: B(n("amount0")), amount1: B(n("amount1")), amount0Min: B(n("amount0Min")), amount1Min: B(n("amount1Min")) });
+      }
+      if (op === "decrease") {
+        return actions.aeroLiquidity({ op, tokenId: B(n("tokenId")), liquidity: B(n("liquidity")), amount0: 0n, amount1: 0n, amount0Min: B(n("amount0Min")), amount1Min: B(n("amount1Min")) });
+      }
+      return actions.aeroLiquidity({ op, tokenId: B(n("tokenId")) });
+    }
+    case "lighter": {
+      const op = a.op;
+      const amt = () => B(need(a.amount, "amount", `lighter ${op}`));
+      const idx = () => need(a.accountIndex, "accountIndex", `lighter ${op}`);
+      if (op === "deposit") return actions.lighter({ op, amount: amt() });
+      if (op === "claim") return actions.lighter({ op, amount: amt() });
+      if (op === "withdraw") return actions.lighter({ op, accountIndex: idx(), amount: amt() });
+      return actions.lighter({ op, accountIndex: idx() });
+    }
+    case "layerZeroOft":
+      return actions.layerZeroOft({ dstEid: a.dstEid, to: a.to as Hex, minRate: B(a.minRate), maxFee: B(a.maxFee), amountLD: B(a.amountLD), minAmountLD: B(a.minAmountLD) });
+    case "ccip":
+      return actions.ccip({ destinationChainSelector: B(a.destinationChainSelector), receiver: A(a.receiver), token: A(a.token), maxFee: B(a.maxFee), amount: B(a.amount) });
+    case "morphoBorrow":
+      return actions.morphoBorrow({ op: a.op, market: market(a.market), amount: B(a.amount), maxLtv: B(a.maxLtv) });
+    case "erc8004": {
+      const op = a.op;
+      if (op === "register") return actions.erc8004({ op, uri: need(a.uri, "uri", "erc8004 register") });
+      const agentId = B(need(a.agentId, "agentId", `erc8004 ${op}`));
+      if (op === "setUri") return actions.erc8004({ op, agentId, uri: need(a.uri, "uri", "erc8004 setUri") });
+      return actions.erc8004({ op, agentId, key: need(a.key, "key", "erc8004 setMetadata"), value: need(a.value, "value", "erc8004 setMetadata") as Hex });
+    }
   }
+}
+
+function market(m: z.infer<typeof marketParams>) {
+  return { loanToken: A(m.loanToken), collateralToken: A(m.collateralToken), oracle: A(m.oracle), irm: A(m.irm), lltv: B(m.lltv) };
 }
 
 function key(k: z.infer<typeof poolKey>) {
