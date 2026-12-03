@@ -8,3 +8,4 @@ export * from "./agent.ts";
 export * from "./vault.ts";
 export * from "./modules.ts";
 export * from "./errors.ts";
+export * from "./x402.ts";

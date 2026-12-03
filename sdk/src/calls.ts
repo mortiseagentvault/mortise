@@ -1,5 +1,5 @@
-import { encodeAbiParameters, encodeFunctionData, keccak256, maxUint64, type Address, type Hex } from "viem";
-import { erc20Abi, gateAbi, rootValidatorAbi, subVaultsAbi, timelockAbi } from "./abis.ts";
+import { encodeAbiParameters, encodeFunctionData, keccak256, maxUint64, type Address, type ContractFunctionArgs, type Hex } from "viem";
+import { erc20Abi, gateAbi, pauseGuardAbi, rootValidatorAbi, subVaultsAbi, timelockAbi, x402EscrowAbi } from "./abis.ts";
 import { mortise } from "./addresses.ts";
 import { encodeRoot, type Root } from "./root.ts";
 import { encodeRootCall, MODULE_TYPE, type Call, type RootCall } from "./userop.ts";
@@ -114,6 +114,26 @@ export const signer = {
     module: mortise.signer,
     initData: encodeAbiParameters([{ type: "bytes4" }, { type: "bytes1" }, { type: "bytes" }], ["0x84b0196e", "0xfe", "0x"]),
   }),
+};
+
+/**
+ * The circuit breaker. The vault makes it its pauser with gate.setPauser(mortise.pauseGuard), then names watchers and
+ * price trips (root calls). Watchers call pause, and anyone calls trip once a fresh price leaves its bounds; those two
+ * are plain transactions. Unpausing stays with the root (gate.unpause).
+ */
+export const pauseGuard = {
+  setWatcher: (wallet: Address, allowed: boolean) =>
+    call(mortise.pauseGuard, encodeFunctionData({ abi: pauseGuardAbi, functionName: "setWatcher", args: [wallet, allowed] })),
+  /** Bounds are USD prices with 18 decimals; max 0 means no upper bound. Replaces the vault's trips. */
+  setTrips: (trips: ContractFunctionArgs<typeof pauseGuardAbi, "nonpayable", "setTrips">[0]) =>
+    call(mortise.pauseGuard, encodeFunctionData({ abi: pauseGuardAbi, functionName: "setTrips", args: [trips] })),
+  pause: (vault: Address) => call(mortise.pauseGuard, encodeFunctionData({ abi: pauseGuardAbi, functionName: "pause", args: [vault] })),
+  trip: (vault: Address, index: bigint) => call(mortise.pauseGuard, encodeFunctionData({ abi: pauseGuardAbi, functionName: "trip", args: [vault, index] })),
+};
+
+/** An x402 payment the server never collected goes back to the vault after its deadline; anyone may send this. */
+export const x402Escrow = {
+  reclaim: (nonce: Hex) => call(mortise.x402Escrow, encodeFunctionData({ abi: x402EscrowAbi, functionName: "reclaim", args: [nonce] })),
 };
 
 /** Moving funds out of the vault. */

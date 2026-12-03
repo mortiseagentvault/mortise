@@ -92,9 +92,49 @@ const receipt = await executeActions(client, agentWallet, vault, wrap);
 const p = await permissions(client, vault, agent.address, { adapters: [mortise.weth], tokens: [ETH] });
 ```
 
-`actions.*` encodes the input of each adapter: Uniswap v3 and v4 swaps and positions, Morpho Blue,
-ERC-4626, Pons, Flap, Across, WETH, listed transfers and family transfers. `markets.*` gives the
-market id the owner allows for each of them.
+`actions.*` encodes the input of each adapter, in exactly the layout its `plan()` decodes, and `markets.*`
+gives the market id the owner allows for it:
+
+| Kind | Adapters |
+|---|---|
+| Swaps | Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero Slipstream, 1inch, Sushi, Pons, Flap |
+| Liquidity | Uniswap v3 and v4 positions, Aero CL positions, Beefy CLM and vaults |
+| Lending and yield | Morpho Blue (supply, and borrowing under a listed loan-to-value ceiling), Aave v3, Lista Lending, ERC-4626, Pendle PT, the Priors credit pool |
+| Bridges | Across, LayerZero (USDG OFT), Chainlink CCIP |
+| Payments and identity | x402 through `MortiseX402Escrow`, the vault's ERC-8004 identity |
+| Venues and moves | Lighter perps margin, WETH, listed transfers, family transfers |
+
+1inch and Sushi take the router calldata from their own swap APIs: the adapters check it (output to the
+vault, the exact amount, a floor on the pair) before the vault signs anything.
+
+## x402 payments
+
+The vault pays x402 resources through `MortiseX402Escrow`, which stands as the EIP-3009 payer and approves
+exactly one payment per funding (ERC-1271). The owner lists each payee; the agent then pays it:
+
+```ts
+import { gate, markets, mortise, payX402 } from "@mortiseagentvault/sdk";
+
+// Owner, once per seller: gate.setMarket(mortise.x402, markets.x402Payee(PAYEE), true)
+const paid = await payX402(client, agentWallet, vault, "https://seller.example/resource", { maxValue: 100_000n });
+console.log(paid.status, paid.collected, paid.settlement);
+```
+
+`payX402` reads the 402 answer (v2 header or v1 body), funds one payment in USDG, and asks again with it.
+The seller's facilitator must accept a contract payer, as the official `@x402/evm` facilitator does. A
+payment the seller never collects goes back to the vault after its deadline with `x402Escrow.reclaim(nonce)`,
+which anyone may send. A failure after the payment's terms are fixed throws an `X402PaymentError` whose
+`terms.nonce` is the one to reclaim, so a funded payment is never lost track of.
+
+## Circuit breaker and auto-compound
+
+`pauseGuard.*` makes `MortisePauseGuard` the vault's pauser (`gate.setPauser(mortise.pauseGuard)`), names
+watchers that may pause at any time, and sets Chainlink price bounds that let anyone pause once a fresh price
+leaves them. Unpausing stays with the root.
+
+`moduleState.compound` builds the state of `CompoundModule`, which puts a position's fees back into it in two
+triggers: collect, then deposit what the balances rose by. The deposit is an `increase` action with zero
+amounts; `compoundWords.increase` names the words the module fills.
 
 ## Errors
 
