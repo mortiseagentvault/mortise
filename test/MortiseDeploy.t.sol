@@ -16,6 +16,9 @@ import {AaveV3Adapter} from "../src/adapters/AaveV3Adapter.sol";
 import {LayerZeroOftAdapter} from "../src/adapters/LayerZeroOftAdapter.sol";
 import {X402Adapter} from "../src/adapters/X402Adapter.sol";
 import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
+import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
+import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
+import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
 import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
 import {Roots} from "./Roots.sol";
 
@@ -121,6 +124,29 @@ contract MortiseDeployForkTest is Test {
         emit MortiseGate.Installed(MortiseFactory(d.factory).predictVault(root, 1), 1);
         address vault = MortiseFactory(d.factory).createVault(root, 1);
         assertTrue(MortiseGate(d.gate).installed(vault), "gate installed");
+
+        // The quantum lock, the signer and timelock it deployed, and the existing Setup and Factory code wired to it.
+        assertEq(MortiseSetup(d.quantumSetup).ROOT_VALIDATOR(), d.quantumLock, "quantum setup lock");
+        assertEq(MortiseSetup(d.quantumSetup).GATE(), d.gate, "quantum setup gate");
+        assertEq(MortiseFactory(d.quantumFactory).SETUP(), d.quantumSetup, "quantum factory setup");
+        assertEq(address(MortiseSigner(d.quantumSigner).ROOT_VALIDATOR()), d.quantumLock, "quantum signer lock");
+        assertEq(MortiseQuantumLock(d.quantumLock).GATE(), d.gate, "lock gate");
+        assertEq(MortiseQuantumLock(d.quantumLock).SUB_VAULTS(), d.subVaults, "lock sub-vaults");
+        assertEq(MortiseQuantumLock(d.quantumLock).TIMELOCK(), d.quantumTimelock, "lock timelock");
+        MortiseTimelock quantumTimelock = MortiseTimelock(d.quantumTimelock);
+        assertEq(quantumTimelock.GATE(), d.gate, "quantum timelock gate");
+        assertEq(quantumTimelock.ROOT_VALIDATOR(), d.quantumLock, "quantum timelock lock");
+        assertEq(quantumTimelock.SUB_VAULTS(), d.subVaults, "quantum timelock sub-vaults");
+        assertEq(quantumTimelock.SIGNER(), d.quantumSigner, "quantum timelock signer");
+        MortiseQuantumCheck check = MortiseQuantumCheck(d.quantumCheck);
+        assertEq(check.LOCK(), d.quantumLock, "check lock");
+        assertEq(check.SIGNER(), d.quantumSigner, "check signer");
+        assertEq(check.GATE(), d.gate, "check gate");
+        assertEq(check.SUB_VAULTS(), d.subVaults, "check sub-vaults");
+        assertEq(check.FACTORY(), d.quantumFactory, "check factory");
+        assertEq(MortiseQuantumAgentFactory(d.quantumAgents).GATE(), d.gate, "agent factory gate");
+        assertEq(MortiseQuantumLock(d.quantumLock).HSS_SIGNATURE_BYTES(), 5076, "lock parameters");
+        assertFalse(check.isLocked(vault), "an ECDSA vault is not locked");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault
@@ -180,7 +206,8 @@ contract MortiseDeployForkTest is Test {
     /// and the initcode, so the same address means the same code.
     function test_LiveContractsKeepTheirAddresses() public {
         string memory json = vm.readFile("deployments/4663.json");
-        string[24] memory keys = [
+        // Every live contract, in the order of the Deployment struct's first fields.
+        string[45] memory keys = [
             "rootValidator",
             "gate",
             "setup",
@@ -204,44 +231,50 @@ contract MortiseDeployForkTest is Test {
             "familyTransfer",
             "dca",
             "automation",
-            "rebalance"
+            "rebalance",
+            "uniswapV2",
+            "pancakeV3",
+            "pancakeInfinity",
+            "aeroSlipstream",
+            "oneInch",
+            "sushi",
+            "listaLending",
+            "aaveV3",
+            "priors",
+            "beefy",
+            "pendle",
+            "aeroLiquidity",
+            "lighter",
+            "layerZeroOft",
+            "ccip",
+            "morphoBorrow",
+            "erc8004",
+            "x402Escrow",
+            "x402",
+            "pauseGuard",
+            "compound"
         ];
+        assertEq(vm.parseJsonKeys(json, ".contracts").length, keys.length, "every live contract listed");
         address routerOwner = vm.parseJsonAddress(json, ".routerOwner");
         address feeRecipient = vm.parseJsonAddress(json, ".feeRecipient");
         for (uint256 i; i < keys.length; ++i) {
             assertGt(vm.parseJsonAddress(json, string.concat(".contracts.", keys[i])).code.length, 0, keys[i]);
         }
         MortiseDeploy.Deployment memory d = script.deploy(routerOwner, feeRecipient);
-        address[24] memory first = [
-            d.rootValidator,
-            d.gate,
-            d.setup,
-            d.factory,
-            d.subVaults,
-            d.signer,
-            d.timelock,
-            d.router,
-            d.uniswapV3,
-            d.uniswapV3Liquidity,
-            d.uniswapV4,
-            d.uniswapV4Liquidity,
-            d.ponsTrader,
-            d.pons,
-            d.flap,
-            d.morphoBlue,
-            d.erc4626,
-            d.transfer,
-            d.weth,
-            d.across,
-            d.familyTransfer,
-            d.dca,
-            d.automation,
-            d.rebalance
-        ];
+        bytes memory fields = abi.encode(d);
         for (uint256 i; i < keys.length; ++i) {
-            assertEq(first[i], vm.parseJsonAddress(json, string.concat(".contracts.", keys[i])), keys[i]);
+            bytes32 word;
+            assembly ("memory-safe") {
+                word := mload(add(add(fields, 32), mul(i, 32)))
+            }
+            assertEq(
+                address(uint160(uint256(word))),
+                vm.parseJsonAddress(json, string.concat(".contracts.", keys[i])),
+                keys[i]
+            );
         }
-        assertGt(d.compound.code.length, 0, "the new contracts deployed");
+        assertGt(d.quantumLock.code.length, 0, "the quantum contracts deployed");
+        assertGt(d.quantumAgents.code.length, 0, "the agent factory deployed");
     }
 
     function test_SecondRunChangesNothing() public {

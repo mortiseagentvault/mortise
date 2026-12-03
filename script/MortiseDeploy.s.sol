@@ -47,6 +47,9 @@ import {CcipAdapter} from "../src/adapters/CcipAdapter.sol";
 import {MorphoBorrowAdapter} from "../src/adapters/MorphoBorrowAdapter.sol";
 import {Erc8004Adapter} from "../src/adapters/Erc8004Adapter.sol";
 import {X402Adapter} from "../src/adapters/X402Adapter.sol";
+import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
+import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
+import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
 import {Feeds} from "./Feeds.sol";
 
 /// @title MortiseDeploy
@@ -114,6 +117,13 @@ contract MortiseDeploy is Script {
         address x402;
         address pauseGuard;
         address compound;
+        address quantumLock;
+        address quantumSetup;
+        address quantumFactory;
+        address quantumSigner;
+        address quantumTimelock;
+        address quantumCheck;
+        address quantumAgents;
     }
 
     error DeployFailed(address expected);
@@ -152,6 +162,22 @@ contract MortiseDeploy is Script {
         d.rebalance = _create2(abi.encodePacked(type(RebalanceModule).creationCode, abi.encode(d.gate)));
         _deployVenues(d);
         _deployServices(d);
+        _deployQuantum(d);
+    }
+
+    /// @dev The quantum lock, which deploys the signer and timelock that work with it, and the existing Setup and
+    /// Factory code deployed again for it, so vaults can be born locked.
+    function _deployQuantum(Deployment memory d) internal {
+        d.quantumLock =
+            _create2(abi.encodePacked(type(MortiseQuantumLock).creationCode, abi.encode(d.gate, d.subVaults)));
+        d.quantumSigner = MortiseQuantumLock(d.quantumLock).SIGNER();
+        d.quantumTimelock = MortiseQuantumLock(d.quantumLock).TIMELOCK();
+        d.quantumSetup = _create2(abi.encodePacked(type(MortiseSetup).creationCode, abi.encode(d.quantumLock, d.gate)));
+        d.quantumFactory = _create2(abi.encodePacked(type(MortiseFactory).creationCode, abi.encode(d.quantumSetup)));
+        d.quantumCheck = _create2(
+            abi.encodePacked(type(MortiseQuantumCheck).creationCode, abi.encode(d.quantumLock, d.quantumFactory))
+        );
+        d.quantumAgents = _create2(abi.encodePacked(type(MortiseQuantumAgentFactory).creationCode, abi.encode(d.gate)));
     }
 
     function _deployVenues(Deployment memory d) internal {
