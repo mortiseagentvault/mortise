@@ -206,8 +206,8 @@ contract MortiseDeployForkTest is Test {
     /// and the initcode, so the same address means the same code.
     function test_LiveContractsKeepTheirAddresses() public {
         string memory json = vm.readFile("deployments/4663.json");
-        // Every live contract, in the order of the Deployment struct's first fields.
-        string[45] memory keys = [
+        // Every live contract, in the order of the Deployment struct.
+        string[52] memory keys = [
             "rootValidator",
             "gate",
             "setup",
@@ -252,7 +252,14 @@ contract MortiseDeployForkTest is Test {
             "x402Escrow",
             "x402",
             "pauseGuard",
-            "compound"
+            "compound",
+            "quantumLock",
+            "quantumSetup",
+            "quantumFactory",
+            "quantumSigner",
+            "quantumTimelock",
+            "quantumCheck",
+            "quantumAgents"
         ];
         assertEq(vm.parseJsonKeys(json, ".contracts").length, keys.length, "every live contract listed");
         address routerOwner = vm.parseJsonAddress(json, ".routerOwner");
@@ -273,8 +280,6 @@ contract MortiseDeployForkTest is Test {
                 keys[i]
             );
         }
-        assertGt(d.quantumLock.code.length, 0, "the quantum contracts deployed");
-        assertGt(d.quantumAgents.code.length, 0, "the agent factory deployed");
     }
 
     function test_SecondRunChangesNothing() public {

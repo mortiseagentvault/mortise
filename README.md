@@ -604,10 +604,10 @@ singleton factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address d
 constructor arguments and the salt, so it is the same whoever sends the transactions, and a run that stops
 halfway can simply be repeated. The deposit router starts at a 10 bps fee with a $10,000 limit per vault.
 
-Mortise is deployed on Robinhood Chain mainnet from commit `5fbb21f`, in blocks 127492191 to 127492427, and
-the 21 contracts added since from commit `344a51c`, in blocks 128638726 to 128638841, by the same script. The
-quantum lock contracts are in the script but not deployed yet. The source of every contract below, Safe7579
-included, is verified on [Sourcify](https://sourcify.dev), and the addresses are also in
+Mortise is deployed on Robinhood Chain mainnet from commit `5fbb21f`, in blocks 127492191 to 127492427, the 21
+contracts added since from commit `344a51c`, in blocks 128638726 to 128638841, and the quantum lock contracts from
+commit `538df70`, in blocks 129077011 to 129077031, all by the same script. The source of every contract below,
+Safe7579 included, is verified on [Sourcify](https://sourcify.dev), and the addresses are also in
 [`deployments/4663.json`](deployments/4663.json). The deposit router's owner is
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32` and its fees go to `0x3c631944b878276B21971bDc6533511138dC3070`.
 
@@ -658,6 +658,13 @@ included, is verified on [Sourcify](https://sourcify.dev), and the addresses are
 | X402Adapter | [`0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb`](https://robinhoodchain.blockscout.com/address/0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb) |
 | MortisePauseGuard | [`0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0`](https://robinhoodchain.blockscout.com/address/0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0) |
 | CompoundModule | [`0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0`](https://robinhoodchain.blockscout.com/address/0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0) |
+| MortiseQuantumLock | [`0x5fB0b325d51849ddDA549f4FE893581a30ce1664`](https://robinhoodchain.blockscout.com/address/0x5fB0b325d51849ddDA549f4FE893581a30ce1664) |
+| MortiseSetup (quantum lock) | [`0xfB0135aD755F8b718317a05A31Efc127D07e45F5`](https://robinhoodchain.blockscout.com/address/0xfB0135aD755F8b718317a05A31Efc127D07e45F5) |
+| MortiseFactory (quantum lock) | [`0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A`](https://robinhoodchain.blockscout.com/address/0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A) |
+| MortiseSigner (quantum lock) | [`0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592`](https://robinhoodchain.blockscout.com/address/0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592) |
+| MortiseTimelock (quantum lock) | [`0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993`](https://robinhoodchain.blockscout.com/address/0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993) |
+| MortiseQuantumCheck | [`0x92d006B925556335FfF36A5169B254E8E8692941`](https://robinhoodchain.blockscout.com/address/0x92d006B925556335FfF36A5169B254E8E8692941) |
+| MortiseQuantumAgentFactory | [`0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131`](https://robinhoodchain.blockscout.com/address/0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131) |
 
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that

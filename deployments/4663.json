@@ -54,34 +54,57 @@
     "x402Escrow": "0x0fCB7f2e7023e94eCD7c31D831b3f172931723e1",
     "x402": "0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb",
     "pauseGuard": "0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0",
-    "compound": "0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0"
+    "compound": "0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0",
+    "quantumLock": "0x5fB0b325d51849ddDA549f4FE893581a30ce1664",
+    "quantumSetup": "0xfB0135aD755F8b718317a05A31Efc127D07e45F5",
+    "quantumFactory": "0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A",
+    "quantumSigner": "0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592",
+    "quantumTimelock": "0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993",
+    "quantumCheck": "0x92d006B925556335FfF36A5169B254E8E8692941",
+    "quantumAgents": "0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131"
   },
-  "added": {
-    "commit": "344a51c",
-    "firstBlock": 128638726,
-    "lastBlock": 128638841,
-    "contracts": [
-      "uniswapV2",
-      "pancakeV3",
-      "pancakeInfinity",
-      "aeroSlipstream",
-      "oneInch",
-      "sushi",
-      "listaLending",
-      "aaveV3",
-      "priors",
-      "beefy",
-      "pendle",
-      "aeroLiquidity",
-      "lighter",
-      "layerZeroOft",
-      "ccip",
-      "morphoBorrow",
-      "erc8004",
-      "x402Escrow",
-      "x402",
-      "pauseGuard",
-      "compound"
-    ]
-  }
+  "added": [
+    {
+      "commit": "344a51c",
+      "firstBlock": 128638726,
+      "lastBlock": 128638841,
+      "contracts": [
+        "uniswapV2",
+        "pancakeV3",
+        "pancakeInfinity",
+        "aeroSlipstream",
+        "oneInch",
+        "sushi",
+        "listaLending",
+        "aaveV3",
+        "priors",
+        "beefy",
+        "pendle",
+        "aeroLiquidity",
+        "lighter",
+        "layerZeroOft",
+        "ccip",
+        "morphoBorrow",
+        "erc8004",
+        "x402Escrow",
+        "x402",
+        "pauseGuard",
+        "compound"
+      ]
+    },
+    {
+      "commit": "538df70",
+      "firstBlock": 129077011,
+      "lastBlock": 129077031,
+      "contracts": [
+        "quantumLock",
+        "quantumSetup",
+        "quantumFactory",
+        "quantumSigner",
+        "quantumTimelock",
+        "quantumCheck",
+        "quantumAgents"
+      ]
+    }
+  ]
 }
