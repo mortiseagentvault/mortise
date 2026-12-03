@@ -518,7 +518,8 @@ singleton factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address d
 constructor arguments and the salt, so it is the same whoever sends the transactions, and a run that stops
 halfway can simply be repeated. The deposit router starts at a 10 bps fee with a $10,000 limit per vault.
 
-Mortise is deployed on Robinhood Chain mainnet from commit `5fbb21f`, in blocks 127492191 to 127492427. The
+Mortise is deployed on Robinhood Chain mainnet from commit `5fbb21f`, in blocks 127492191 to 127492427, and
+the 21 contracts added since from commit `344a51c`, in blocks 128638726 to 128638841, by the same script. The
 source of every contract below, Safe7579 included, is verified on [Sourcify](https://sourcify.dev), and the
 addresses are also in [`deployments/4663.json`](deployments/4663.json). The deposit router's owner is
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32` and its fees go to `0x3c631944b878276B21971bDc6533511138dC3070`.
@@ -549,14 +550,28 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 | DcaModule | [`0xC319309684725a0cF3F712F630A9e7c63ACE345a`](https://robinhoodchain.blockscout.com/address/0xC319309684725a0cF3F712F630A9e7c63ACE345a) |
 | AutomationModule | [`0x2aFf436334EbcafA4233363fcAf95bFE63219d7d`](https://robinhoodchain.blockscout.com/address/0x2aFf436334EbcafA4233363fcAf95bFE63219d7d) |
 | RebalanceModule | [`0xe6e501a2A6422587E8c81813B805D52B4b4fFc57`](https://robinhoodchain.blockscout.com/address/0xe6e501a2A6422587E8c81813B805D52B4b4fFc57) |
+| UniswapV2Adapter | [`0x41D0Be363De3b05F4A3C94820B690b1851A8a1Ed`](https://robinhoodchain.blockscout.com/address/0x41D0Be363De3b05F4A3C94820B690b1851A8a1Ed) |
+| PancakeV3Adapter | [`0xe35C76466C723C88E75B12469E813488065b6Eab`](https://robinhoodchain.blockscout.com/address/0xe35C76466C723C88E75B12469E813488065b6Eab) |
+| PancakeInfinityAdapter | [`0x1e403cf84375845216EB8335C84724033FB4FE44`](https://robinhoodchain.blockscout.com/address/0x1e403cf84375845216EB8335C84724033FB4FE44) |
+| AeroSlipstreamAdapter | [`0x8Ef073497C2782b31Bd691A8230FDcc6E9c1Aa0C`](https://robinhoodchain.blockscout.com/address/0x8Ef073497C2782b31Bd691A8230FDcc6E9c1Aa0C) |
+| OneInchAdapter | [`0xBBf54683bEa7964D4F54F68e61F50053e4a348FF`](https://robinhoodchain.blockscout.com/address/0xBBf54683bEa7964D4F54F68e61F50053e4a348FF) |
+| SushiAdapter | [`0xF03FDF71b37473865B7aee99ff1349458efE6bD1`](https://robinhoodchain.blockscout.com/address/0xF03FDF71b37473865B7aee99ff1349458efE6bD1) |
+| ListaLendingAdapter | [`0x91880854d8738564FcC681E2A14CD9186e7a0508`](https://robinhoodchain.blockscout.com/address/0x91880854d8738564FcC681E2A14CD9186e7a0508) |
+| AaveV3Adapter | [`0x3b1e415443ccBB11c5B0e64a71A33c6F3Ab70989`](https://robinhoodchain.blockscout.com/address/0x3b1e415443ccBB11c5B0e64a71A33c6F3Ab70989) |
+| PriorsAdapter | [`0xc7FB4a6B54b3ba55E31A7F58bA5d45169B2A6Fe9`](https://robinhoodchain.blockscout.com/address/0xc7FB4a6B54b3ba55E31A7F58bA5d45169B2A6Fe9) |
+| BeefyAdapter | [`0x61dB2eFA7561A9b99E3226d118b5Db9b7F63b92a`](https://robinhoodchain.blockscout.com/address/0x61dB2eFA7561A9b99E3226d118b5Db9b7F63b92a) |
+| PendleAdapter | [`0xe7B2BbFc3b2d5eE81991043A1FE35B52D86Fa249`](https://robinhoodchain.blockscout.com/address/0xe7B2BbFc3b2d5eE81991043A1FE35B52D86Fa249) |
+| AeroLiquidityAdapter | [`0x61DF34fE62a3276D819EA9D599479615b63a1DB0`](https://robinhoodchain.blockscout.com/address/0x61DF34fE62a3276D819EA9D599479615b63a1DB0) |
+| LighterAdapter | [`0xEE4CBD35bA70cd69d71D3b130f142b1886f7F67a`](https://robinhoodchain.blockscout.com/address/0xEE4CBD35bA70cd69d71D3b130f142b1886f7F67a) |
+| LayerZeroOftAdapter | [`0x61FE2335508cB2Cf818b173d6900bAE8cC720eAf`](https://robinhoodchain.blockscout.com/address/0x61FE2335508cB2Cf818b173d6900bAE8cC720eAf) |
+| CcipAdapter | [`0xfA875b19C28d32eeebfc5cE2d33dF1Df634f06e9`](https://robinhoodchain.blockscout.com/address/0xfA875b19C28d32eeebfc5cE2d33dF1Df634f06e9) |
+| MorphoBorrowAdapter | [`0xA89b35F26466d28D4270B728DA6B6643888707f0`](https://robinhoodchain.blockscout.com/address/0xA89b35F26466d28D4270B728DA6B6643888707f0) |
+| Erc8004Adapter | [`0x40714A05fF27C0fF24106299b1b584BCaedAa76b`](https://robinhoodchain.blockscout.com/address/0x40714A05fF27C0fF24106299b1b584BCaedAa76b) |
+| MortiseX402Escrow | [`0x0fCB7f2e7023e94eCD7c31D831b3f172931723e1`](https://robinhoodchain.blockscout.com/address/0x0fCB7f2e7023e94eCD7c31D831b3f172931723e1) |
+| X402Adapter | [`0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb`](https://robinhoodchain.blockscout.com/address/0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb) |
+| MortisePauseGuard | [`0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0`](https://robinhoodchain.blockscout.com/address/0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0) |
+| CompoundModule | [`0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0`](https://robinhoodchain.blockscout.com/address/0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0) |
 
-`UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`,
-`SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`,
-`AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`,
-`Erc8004Adapter`, `MortisePauseGuard`, `X402Adapter`, `MortiseX402Escrow` and `CompoundModule` were added
-after this deployment and are not deployed yet. They are tested on a fork of mainnet against the deployed
-Gate. The deployment script includes them: run on mainnet with the router owner and fee recipient above, it
-finds every contract above at its address, with its code unchanged, and deploys only these.
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
@@ -570,7 +585,7 @@ MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \
 
 | Package | For |
 |---|---|
-| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; agent actions for every deployed adapter, simulation and execution |
+| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; agent actions for each adapter of the first deployment, simulation and execution |
 | [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate |
 
 ```bash
