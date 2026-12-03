@@ -226,7 +226,8 @@ npm run check:packages
 |---|---|
 | `sdk/test/flow.test.ts` | A vault created by its first user operation, Gate settings, an agent wrapping ETH and swapping on Uniswap v3 within its limits, errors by name, two-of-three and passkey roots, the timelock with a paymaster, sub-vaults, DCA, the deposit router, market ids against the adapters, sends stopped before they go out |
 | `sdk/test/coverage.test.ts` | Install failures named, a mixed passkey and ECDSA root, guardian recovery, root rotation, the deposit quote against the router, every remaining adapter encoder against its adapter, the automation and rebalance encoders, the gas-estimation signature for the members that sign |
-| `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed |
+| `sdk/test/added.test.ts` | The adapters added after the first deployment: every encoder against its adapter's plan and every market id against its contract, the compound encoder, the pause guard with a watcher, and an x402 payment through the escrow settled by the official `@x402/evm` facilitator |
+| `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed, the added adapters, an x402 payment through the escrow |
 
 ## Components in detail
 
@@ -585,8 +586,8 @@ MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \
 
 | Package | For |
 |---|---|
-| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; agent actions for each adapter of the first deployment, simulation and execution |
-| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate |
+| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, simulation and execution |
+| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate, and pays x402 resources from the vault |
 
 ```bash
 npm install @mortiseagentvault/sdk viem
