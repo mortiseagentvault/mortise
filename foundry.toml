@@ -17,7 +17,11 @@ deny = "notes"
 # function body would leave the deployment script's type(X).creationCode stale.
 dynamic_test_linking = false
 # Fork tests deploy the official Safe7579 v2.0.0 artifact from the pinned release and read the live addresses.
-fs_permissions = [{ access = "read", path = "./lib/safe7579/artifacts" }, { access = "read", path = "./deployments" }]
+fs_permissions = [
+    { access = "read", path = "./lib/safe7579/artifacts" },
+    { access = "read", path = "./deployments" },
+    { access = "read", path = "./test/fixtures" },
+]
 
 [lint]
 # Every Mortise entry point is an all-or-nothing batch: one failing call or check must revert the
