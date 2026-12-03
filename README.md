@@ -109,7 +109,7 @@ flowchart TB
 | Sub-vaults | Separate vaults with no key of their own: the parent vault is their root. The owner creates one at a fixed address, funds it, gives it its own agents and limits, and sweeps it back in one call. One level deep. |
 | Family | Linked vaults that can send funds to each other, and nowhere else through the family adapter. |
 | Message signing | Optional ERC-1271 signing by the root, each signature bound to one vault through ERC-7739, so it cannot be used on another vault held by the same keys. Agents never sign. Off while a hook such as the timelock is installed. |
-| Pause | One switch that freezes every agent and module. The vault or a pauser it names can press it; only the root lifts it. |
+| Pause | One switch that freezes every agent and module. The vault or a pauser it names can press it; only the root lifts it. With `MortisePauseGuard` as its pauser, the vault can name several watchers and let anyone pause it once a Chainlink price leaves bounds the owner set. |
 | Gas | Optional paymaster-only mode: every root operation must name a paymaster, not the zero address, so the vault's own ETH never pays gas. |
 | Timelock | Optional, and needs paymaster-only mode. Changes that widen what the vault allows, opening trading and anything done to a sub-vault included, wait a delay the owner picks (1 to 30 days); tightening, withdrawals of ETH, tokens and positions (ERC-721) to the owner's registered addresses, and funds and positions brought back from sub-vaults run at once. |
 
@@ -131,7 +131,7 @@ flowchart TB
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook and `MortiseSigner`, and `MortiseDepositRouter` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, and `MortiseDepositRouter` |
 | `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
@@ -162,9 +162,9 @@ The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` i
 recent block.
 `MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity`, `MortiseAeroSlipstream`, `MortiseOneInch`,
 `MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy`, `MortisePendle`,
-`MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow` and
-`MortiseErc8004` fork `FORK_BLOCK` when it is set, otherwise the block pinned in each suite. The URL may carry
-an API key; nothing in the tests prints it.
+`MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow`,
+`MortiseErc8004` and `MortisePauseGuard` fork `FORK_BLOCK` when it is set, otherwise the block pinned in each
+suite. The URL may carry an API key; nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest'
@@ -203,6 +203,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseCcip.t.sol` | A LINK send to Ethereum with the fee paid in ETH and charged, the message naming the listed recipient; an unlisted route, a fee above the route's maximum and a send over the limit refused |
 | `MortiseMorphoBorrow.t.sol` | USDe supplied as collateral and USDG borrowed under a 50% ceiling, partial and full repayment with interest, the collateral withdrawn, no allowance left; a borrow or withdrawal above the ceiling, an unlisted ceiling (even with open markets), a ceiling at or above the LLTV and a repayment with no debt refused |
 | `MortiseErc8004.t.sol` | An identity registered with the vault as owner and agent wallet, its URI and metadata updated, the adapter limited to registering and updating; the agentWallet key, another account's identity and an unlisted registry refused |
+| `MortisePauseGuard.t.sol` | A watcher pausing and only the root unpausing, anyone pausing once the ETH price leaves its bounds and again after an unpause; strangers, a price inside the bounds, a stale feed, a guard that is not the vault's pauser and bad bounds refused |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -288,6 +289,12 @@ npm run check:packages
   hook after one day, which would cut the timelock short. Safe7579 sends an empty signature to Safe's own
   approved-hash check, so the ERC-7739 detection call does not reach the module; the Mortise SDK uses the
   format directly.
+- `MortisePauseGuard`: a circuit breaker a vault can set as its pauser. The vault names watchers who may pause
+  it at any time, and up to eight Chainlink price bounds: anyone can pause the vault once a fresh price leaves
+  its bounds, while a stale or broken feed never does, so no one can freeze a vault because a feed went quiet.
+  A pause freezes every agent and module, stop-loss tasks included, and only the root lifts it. With the
+  timelock installed, unpausing and changing the guard wait for the delay, so the owner sends them together.
+  Watchers and bounds are kept if the vault reinstalls the Gate.
 - `UniswapV4Adapter`: exact-input single-pool swaps through Universal Router 2.1.2 (`V4_SWAP` with
   `SWAP_EXACT_IN_SINGLE`, `SETTLE_ALL`, `TAKE_ALL`), so the output is paid to the vault. ERC-20
   input is approved to Permit2 and through Permit2 to the router for exactly the amount, both spent
@@ -526,9 +533,9 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 
 `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`,
 `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`,
-`AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter` and
-`Erc8004Adapter` were added after this deployment and are not deployed yet; the deployment script does not
-include them. They are tested on a fork of mainnet against the deployed Gate.
+`AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`,
+`Erc8004Adapter` and `MortisePauseGuard` were added after this deployment and are not deployed yet; the
+deployment script does not include them. They are tested on a fork of mainnet against the deployed Gate.
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
