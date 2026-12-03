@@ -12,6 +12,10 @@ import {MortiseSigner} from "../src/MortiseSigner.sol";
 import {MortiseTimelock} from "../src/MortiseTimelock.sol";
 import {MortiseDepositRouter} from "../src/MortiseDepositRouter.sol";
 import {PonsV2Adapter} from "../src/adapters/PonsV2Adapter.sol";
+import {AaveV3Adapter} from "../src/adapters/AaveV3Adapter.sol";
+import {LayerZeroOftAdapter} from "../src/adapters/LayerZeroOftAdapter.sol";
+import {X402Adapter} from "../src/adapters/X402Adapter.sol";
+import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
 import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
 import {Roots} from "./Roots.sol";
 
@@ -74,6 +78,35 @@ contract MortiseDeployForkTest is Test {
         assertGt(d.morphoBlue.code.length, 0, "morpho adapter");
         assertGt(d.weth.code.length, 0, "weth adapter");
         assertGt(d.dca.code.length, 0, "dca module");
+
+        address[17] memory gatedLater = [
+            d.uniswapV2,
+            d.pancakeV3,
+            d.pancakeInfinity,
+            d.aeroSlipstream,
+            d.oneInch,
+            d.sushi,
+            d.listaLending,
+            d.priors,
+            d.beefy,
+            d.pendle,
+            d.aeroLiquidity,
+            d.layerZeroOft,
+            d.ccip,
+            d.morphoBorrow,
+            d.x402,
+            d.pauseGuard,
+            d.compound
+        ];
+        for (uint256 i; i < gatedLater.length; ++i) {
+            assertEq(IGateOf(gatedLater[i]).GATE(), d.gate, "later contract gate");
+        }
+        assertEq(AaveV3Adapter(d.aaveV3).POOL(), script.KASKAD_POOL(), "aave pool");
+        assertEq(LayerZeroOftAdapter(d.layerZeroOft).OFT(), script.USDG_OFT(), "usdg oft");
+        assertEq(MortiseX402Escrow(d.x402Escrow).TOKEN(), script.USDG(), "escrow token");
+        assertEq(X402Adapter(d.x402).ESCROW(), d.x402Escrow, "x402 escrow");
+        assertGt(d.lighter.code.length, 0, "lighter adapter");
+        assertGt(d.erc8004.code.length, 0, "erc-8004 adapter");
 
         MortiseDepositRouter router = MortiseDepositRouter(d.router);
         assertEq(router.owner(), owner, "router owner");
@@ -140,6 +173,75 @@ contract MortiseDeployForkTest is Test {
         vm.recordLogs();
         factory.createVault(root, 7);
         assertEq(vm.getRecordedLogs().length, 0, "logged once");
+    }
+
+    /// @dev On mainnet the contracts of the first deployment are live: a new run must find every one of them at the
+    /// address in deployments/4663.json and deploy only what was added since. A CREATE2 address commits to the salt
+    /// and the initcode, so the same address means the same code.
+    function test_LiveContractsKeepTheirAddresses() public {
+        string memory json = vm.readFile("deployments/4663.json");
+        string[24] memory keys = [
+            "rootValidator",
+            "gate",
+            "setup",
+            "factory",
+            "subVaults",
+            "signer",
+            "timelock",
+            "router",
+            "uniswapV3",
+            "uniswapV3Liquidity",
+            "uniswapV4",
+            "uniswapV4Liquidity",
+            "ponsTrader",
+            "pons",
+            "flap",
+            "morphoBlue",
+            "erc4626",
+            "transfer",
+            "weth",
+            "across",
+            "familyTransfer",
+            "dca",
+            "automation",
+            "rebalance"
+        ];
+        address routerOwner = vm.parseJsonAddress(json, ".routerOwner");
+        address feeRecipient = vm.parseJsonAddress(json, ".feeRecipient");
+        for (uint256 i; i < keys.length; ++i) {
+            assertGt(vm.parseJsonAddress(json, string.concat(".contracts.", keys[i])).code.length, 0, keys[i]);
+        }
+        MortiseDeploy.Deployment memory d = script.deploy(routerOwner, feeRecipient);
+        address[24] memory first = [
+            d.rootValidator,
+            d.gate,
+            d.setup,
+            d.factory,
+            d.subVaults,
+            d.signer,
+            d.timelock,
+            d.router,
+            d.uniswapV3,
+            d.uniswapV3Liquidity,
+            d.uniswapV4,
+            d.uniswapV4Liquidity,
+            d.ponsTrader,
+            d.pons,
+            d.flap,
+            d.morphoBlue,
+            d.erc4626,
+            d.transfer,
+            d.weth,
+            d.across,
+            d.familyTransfer,
+            d.dca,
+            d.automation,
+            d.rebalance
+        ];
+        for (uint256 i; i < keys.length; ++i) {
+            assertEq(first[i], vm.parseJsonAddress(json, string.concat(".contracts.", keys[i])), keys[i]);
+        }
+        assertGt(d.compound.code.length, 0, "the new contracts deployed");
     }
 
     function test_SecondRunChangesNothing() public {

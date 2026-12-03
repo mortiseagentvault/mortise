@@ -26,6 +26,27 @@ import {FamilyTransferAdapter} from "../src/adapters/FamilyTransferAdapter.sol";
 import {DcaModule} from "../src/modules/DcaModule.sol";
 import {AutomationModule} from "../src/modules/AutomationModule.sol";
 import {RebalanceModule} from "../src/modules/RebalanceModule.sol";
+import {CompoundModule} from "../src/modules/CompoundModule.sol";
+import {MortisePauseGuard} from "../src/MortisePauseGuard.sol";
+import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
+import {UniswapV2Adapter} from "../src/adapters/UniswapV2Adapter.sol";
+import {PancakeV3Adapter} from "../src/adapters/PancakeV3Adapter.sol";
+import {PancakeInfinityAdapter} from "../src/adapters/PancakeInfinityAdapter.sol";
+import {AeroSlipstreamAdapter} from "../src/adapters/AeroSlipstreamAdapter.sol";
+import {OneInchAdapter} from "../src/adapters/OneInchAdapter.sol";
+import {SushiAdapter} from "../src/adapters/SushiAdapter.sol";
+import {ListaLendingAdapter} from "../src/adapters/ListaLendingAdapter.sol";
+import {AaveV3Adapter} from "../src/adapters/AaveV3Adapter.sol";
+import {PriorsAdapter} from "../src/adapters/PriorsAdapter.sol";
+import {BeefyAdapter} from "../src/adapters/BeefyAdapter.sol";
+import {PendleAdapter} from "../src/adapters/PendleAdapter.sol";
+import {AeroLiquidityAdapter} from "../src/adapters/AeroLiquidityAdapter.sol";
+import {LighterAdapter} from "../src/adapters/LighterAdapter.sol";
+import {LayerZeroOftAdapter} from "../src/adapters/LayerZeroOftAdapter.sol";
+import {CcipAdapter} from "../src/adapters/CcipAdapter.sol";
+import {MorphoBorrowAdapter} from "../src/adapters/MorphoBorrowAdapter.sol";
+import {Erc8004Adapter} from "../src/adapters/Erc8004Adapter.sol";
+import {X402Adapter} from "../src/adapters/X402Adapter.sol";
 import {Feeds} from "./Feeds.sol";
 
 /// @title MortiseDeploy
@@ -34,7 +55,8 @@ import {Feeds} from "./Feeds.sol";
 /// transactions, and a contract that already exists is skipped, so a run that stops halfway can be repeated.
 /// @dev From the repository root: forge script script/MortiseDeploy.s.sol --rpc-url <url> --broadcast, with
 /// MORTISE_ROUTER_OWNER and MORTISE_FEE_RECIPIENT set; both are part of the router's address. The router starts
-/// with a 10 bps fee and a $10,000 limit per vault.
+/// with a 10 bps fee and a $10,000 limit per vault. Contracts added later get their own addresses, so a run on a
+/// chain where Mortise is already deployed deploys only them.
 contract MortiseDeploy is Script {
     address public constant SINGLETON_FACTORY = 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7;
     /// @notice The salt of the official Safe7579 v2.0.0 deployment, which gives its canonical address.
@@ -42,6 +64,9 @@ contract MortiseDeploy is Script {
     bytes32 public constant SALT = keccak256("mortise.v1");
     uint256 public constant FEE_BPS = 10;
     uint256 public constant CAP_USD = 10_000e18;
+    address public constant USDG = 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168;
+    address public constant USDG_OFT = 0x0d54755f5106BfdB43f7a35f5D49a23F940628d1;
+    address public constant KASKAD_POOL = 0x91D1D9294a5e735746FA3e68BF88286cA6c485d5;
 
     struct Deployment {
         address rootValidator;
@@ -68,6 +93,27 @@ contract MortiseDeploy is Script {
         address dca;
         address automation;
         address rebalance;
+        address uniswapV2;
+        address pancakeV3;
+        address pancakeInfinity;
+        address aeroSlipstream;
+        address oneInch;
+        address sushi;
+        address listaLending;
+        address aaveV3;
+        address priors;
+        address beefy;
+        address pendle;
+        address aeroLiquidity;
+        address lighter;
+        address layerZeroOft;
+        address ccip;
+        address morphoBorrow;
+        address erc8004;
+        address x402Escrow;
+        address x402;
+        address pauseGuard;
+        address compound;
     }
 
     error DeployFailed(address expected);
@@ -104,6 +150,38 @@ contract MortiseDeploy is Script {
         d.dca = _create2(type(DcaModule).creationCode);
         d.automation = _create2(abi.encodePacked(type(AutomationModule).creationCode, abi.encode(d.gate)));
         d.rebalance = _create2(abi.encodePacked(type(RebalanceModule).creationCode, abi.encode(d.gate)));
+        _deployVenues(d);
+        _deployServices(d);
+    }
+
+    function _deployVenues(Deployment memory d) internal {
+        bytes memory gate = abi.encode(d.gate);
+        d.uniswapV2 = _create2(abi.encodePacked(type(UniswapV2Adapter).creationCode, gate));
+        d.pancakeV3 = _create2(abi.encodePacked(type(PancakeV3Adapter).creationCode, gate));
+        d.pancakeInfinity = _create2(abi.encodePacked(type(PancakeInfinityAdapter).creationCode, gate));
+        d.aeroSlipstream = _create2(abi.encodePacked(type(AeroSlipstreamAdapter).creationCode, gate));
+        d.oneInch = _create2(abi.encodePacked(type(OneInchAdapter).creationCode, gate));
+        d.sushi = _create2(abi.encodePacked(type(SushiAdapter).creationCode, gate));
+        d.listaLending = _create2(abi.encodePacked(type(ListaLendingAdapter).creationCode, gate));
+        d.aaveV3 = _create2(abi.encodePacked(type(AaveV3Adapter).creationCode, abi.encode(KASKAD_POOL)));
+        d.priors = _create2(abi.encodePacked(type(PriorsAdapter).creationCode, gate));
+        d.beefy = _create2(abi.encodePacked(type(BeefyAdapter).creationCode, gate));
+        d.pendle = _create2(abi.encodePacked(type(PendleAdapter).creationCode, gate));
+        d.aeroLiquidity = _create2(abi.encodePacked(type(AeroLiquidityAdapter).creationCode, gate));
+        d.morphoBorrow = _create2(abi.encodePacked(type(MorphoBorrowAdapter).creationCode, gate));
+    }
+
+    function _deployServices(Deployment memory d) internal {
+        bytes memory gate = abi.encode(d.gate);
+        d.lighter = _create2(type(LighterAdapter).creationCode);
+        d.layerZeroOft =
+            _create2(abi.encodePacked(type(LayerZeroOftAdapter).creationCode, abi.encode(d.gate, USDG_OFT)));
+        d.ccip = _create2(abi.encodePacked(type(CcipAdapter).creationCode, gate));
+        d.erc8004 = _create2(type(Erc8004Adapter).creationCode);
+        d.x402Escrow = _create2(abi.encodePacked(type(MortiseX402Escrow).creationCode, abi.encode(USDG)));
+        d.x402 = _create2(abi.encodePacked(type(X402Adapter).creationCode, abi.encode(d.gate, d.x402Escrow)));
+        d.pauseGuard = _create2(abi.encodePacked(type(MortisePauseGuard).creationCode, gate));
+        d.compound = _create2(abi.encodePacked(type(CompoundModule).creationCode, gate));
     }
 
     function _deployAdapters(Deployment memory d) internal {
