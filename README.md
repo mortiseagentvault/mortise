@@ -101,7 +101,7 @@ flowchart TB
 | Guardians | Who can replace a lost root, how many must agree, and how long the change waits (7 to 90 days). The root can cancel it. |
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Adapters | Which protocol connectors each agent or module may use. |
-| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Morpho Blue market to borrow on with its loan-to-value ceiling, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, the vault's Lighter account, the ERC-8004 identity registry, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), a LayerZero route (destination, recipient, lowest rate and highest fee), a CCIP route (destination chain, recipient, token and highest fee), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
+| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Morpho Blue market to borrow on with its loan-to-value ceiling, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, the vault's Lighter account, the ERC-8004 identity registry, an ERC-4626 vault, a recipient for each token, an x402 payee, an Across route (destination chain, recipient, tokens and lowest rate), a LayerZero route (destination, recipient, lowest rate and highest fee), a CCIP route (destination chain, recipient, token and highest fee), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
 | Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, where each limit is what the owner accepts to lose per period. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3, Uniswap v4 and Aero liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
@@ -118,7 +118,7 @@ flowchart TB
 | ID | Guarantee |
 |---|---|
 | I1 | Calls reach only targets the adapter declared, in a plain batch, never through delegatecall and never back into the vault. |
-| I2 | The included adapters pay every output and position to the vault or its family, or to a recipient or bridge route the owner listed for that adapter, and grant no operator rights. Lighter deposits credit the vault's own Lighter account. Open trading never adds a recipient, a route, an ERC-4626 vault, a Lista Lending market, a Morpho borrowing ceiling, a Priors identity to borrow on, a Beefy target or a Pendle market. |
+| I2 | The included adapters pay every output and position to the vault or its family, or to a recipient or bridge route the owner listed for that adapter, and grant no operator rights. Lighter deposits credit the vault's own Lighter account. x402 payments wait in the x402 escrow for their listed payee, and after the deadline anyone can send an uncollected payment back to the vault. Open trading never adds a recipient, a route, an ERC-4626 vault, a Lista Lending market, a Morpho borrowing ceiling, an x402 payee, a Priors identity to borrow on, a Beefy target or a Pendle market. |
 | I3 | No approval the batch leaves behind can move funds: every ERC-20 approve in it must end at zero, and so must every approve on Uniswap's Permit2. A Permit2 run by another protocol, such as PancakeSwap's, can pull nothing afterwards, because the ERC-20 allowance to it is back at zero. |
 | I4 | Without the optional signer, or while a hook such as the timelock is installed, the vault signs no ERC-1271 message, so no off-chain permit can move its funds. Otherwise only the root signs, and each signature is bound to that one vault. |
 | I5 | Limits count raw balance changes, so fee-on-transfer and stock tokens are charged exactly. |
@@ -131,8 +131,8 @@ flowchart TB
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, and `MortiseDepositRouter` |
-| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, and `MortiseDepositRouter` |
+| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter`, `X402Adapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
@@ -163,8 +163,8 @@ recent block.
 `MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity`, `MortiseAeroSlipstream`, `MortiseOneInch`,
 `MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy`, `MortisePendle`,
 `MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow`,
-`MortiseErc8004` and `MortisePauseGuard` fork `FORK_BLOCK` when it is set, otherwise the block pinned in each
-suite. The URL may carry an API key; nothing in the tests prints it.
+`MortiseErc8004`, `MortisePauseGuard` and `MortiseX402` fork `FORK_BLOCK` when it is set, otherwise the block
+pinned in each suite. The URL may carry an API key; nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest'
@@ -204,6 +204,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseMorphoBorrow.t.sol` | USDe supplied as collateral and USDG borrowed under a 50% ceiling, partial and full repayment with interest, the collateral withdrawn, no allowance left; a borrow or withdrawal above the ceiling, an unlisted ceiling (even with open markets), a ceiling at or above the LLTV and a repayment with no debt refused |
 | `MortiseErc8004.t.sol` | An identity registered with the vault as owner and agent wallet, its URI and metadata updated, the adapter limited to registering and updating; the agentWallet key, another account's identity and an unlisted registry refused |
 | `MortisePauseGuard.t.sol` | A watcher pausing and only the root unpausing, anyone pausing once the ETH price leaves its bounds and again after an unpause; strangers, a price inside the bounds, a stale feed, a guard that is not the vault's pauser and bad bounds refused |
+| `MortiseX402.t.sol` | A server collecting a payment through USDG's `transferWithAuthorization` in both signature forms, with the escrow as the ERC-1271 payer; an uncollected payment back to its own funder after the deadline; a larger amount, another recipient, a late collection, cancel and receive calls, a reused nonce, a window over a day, a payment to the escrow itself, an unlisted payee (even with open markets) and a payment over the limit refused |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -421,6 +422,14 @@ npm run check:packages
   transfers or approves the identity or points its agent wallet elsewhere, and the registry refuses the
   reserved agentWallet metadata key. An allowed agent can register more identities and update any identity the
   vault owns. No token moves. The registry is an upgradeable contract run by its owner.
+- `X402Adapter` and `MortiseX402Escrow`: x402 payments from the vault. An x402 payment is an EIP-3009
+  `transferWithAuthorization` signed by the payer, and an agent cannot sign for the vault, so the agent funds
+  the escrow with exactly the payment and the escrow stands as the payer: through ERC-1271 it approves only
+  the transfer it recorded, to that payee, for that amount, before its deadline. The server sees the escrow as
+  the payer. After its deadline, at most a day away, anyone can send a payment no server collected back to the
+  vault that funded it. Each payee must be listed even with open markets, and the payment counts against the
+  USDG limit when it is funded; a payment sent back does not restore the limit. Nonces are shared by everyone
+  who uses the escrow, so an agent picks a random one.
 - `AutomationModule`: up to eight tasks, each with up to four actions, run by the keeper the owner named for
   the task: once at a set time, on an interval a set number of times, or when a Chainlink price crosses a
   level. Amounts can be taken from the balance above a reserve, so one engine covers scheduled and recurring
@@ -534,8 +543,9 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`,
 `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`,
 `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`,
-`Erc8004Adapter` and `MortisePauseGuard` were added after this deployment and are not deployed yet; the
-deployment script does not include them. They are tested on a fork of mainnet against the deployed Gate.
+`Erc8004Adapter`, `MortisePauseGuard`, `X402Adapter` and `MortiseX402Escrow` were added after this deployment
+and are not deployed yet; the deployment script does not include them. They are tested on a fork of mainnet
+against the deployed Gate.
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
