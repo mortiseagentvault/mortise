@@ -101,7 +101,7 @@ flowchart TB
 | Guardians | Who can replace a lost root, how many must agree, and how long the change waits (7 to 90 days). The root can cancel it. |
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Adapters | Which protocol connectors each agent or module may use. |
-| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
+| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
 | Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, where each limit is what the owner accepts to lose per period. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3 and v4 liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
@@ -118,7 +118,7 @@ flowchart TB
 | ID | Guarantee |
 |---|---|
 | I1 | Calls reach only targets the adapter declared, in a plain batch, never through delegatecall and never back into the vault. |
-| I2 | The included adapters pay every output and position to the vault or its family, or to a recipient or Across route the owner listed for that adapter, and grant no operator rights. Open trading never adds a recipient, a route, an ERC-4626 vault, a Lista Lending market, a Priors identity to borrow on or a Beefy target. |
+| I2 | The included adapters pay every output and position to the vault or its family, or to a recipient or Across route the owner listed for that adapter, and grant no operator rights. Open trading never adds a recipient, a route, an ERC-4626 vault, a Lista Lending market, a Priors identity to borrow on, a Beefy target or a Pendle market. |
 | I3 | No approval the batch leaves behind can move funds: every ERC-20 approve in it must end at zero, and so must every approve on Uniswap's Permit2. A Permit2 run by another protocol, such as PancakeSwap's, can pull nothing afterwards, because the ERC-20 allowance to it is back at zero. |
 | I4 | Without the optional signer, or while a hook such as the timelock is installed, the vault signs no ERC-1271 message, so no off-chain permit can move its funds. Otherwise only the root signs, and each signature is bound to that one vault. |
 | I5 | Limits count raw balance changes, so fee-on-transfer and stock tokens are charged exactly. |
@@ -132,7 +132,7 @@ flowchart TB
 | Path | What it is |
 |---|---|
 | `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook and `MortiseSigner`, and `MortiseDepositRouter` |
-| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter` |
+| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
@@ -161,9 +161,9 @@ The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` i
 `MortiseDeposit`, `MortiseSubVaults`, `MortiseSigner`, `MortiseAutomation` and `MortiseDeploy` fork `FORK_BLOCK`, any
 recent block.
 `MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity`, `MortiseAeroSlipstream`, `MortiseOneInch`,
-`MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors` and `MortiseBeefy` fork `FORK_BLOCK`
-when it is set, otherwise the block pinned in each suite. The URL may carry an API key; nothing in the tests
-prints it.
+`MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy` and `MortisePendle`
+fork `FORK_BLOCK` when it is set, otherwise the block pinned in each suite. The URL may carry an API key;
+nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest'
@@ -195,6 +195,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseAaveV3.t.sol` | Supply and full withdrawal on Kaskad with a limit on USDG only, the aToken held by the vault, an unlisted asset refused |
 | `MortisePriors.t.sol` | Lending to Priors and withdrawing within the seven-day hold, a listed identity accepted by the adapter; repaying another account's loan and borrowing on an unlisted identity refused, even with open markets |
 | `MortiseBeefy.t.sol` | A Beefy CLM deposit, the CLM shares into and out of the Beefy vault, the CLM withdrawn after the gauge lock with both tokens back, no allowance left, an unlisted target refused |
+| `MortisePendle.t.sol` | Buying PT, selling half before maturity and redeeming the rest after, no allowance left; a redeem before maturity, a contract that is not a Pendle market and an unlisted market refused |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -365,6 +366,11 @@ npm run check:packages
   tokens go to the vault, approvals are reset to zero after a deposit, and share tokens are declared, so
   withdrawals count against the limit on the shares. Each target must be listed even with open markets, since
   a fake vault would keep what it is approved.
+- `PendleAdapter`: fixed yield on Pendle. It buys a market's PT with a token, sells it back before maturity
+  and redeems it after, on markets of the official Pendle market factory only, with no aggregator swaps and no
+  limit orders. The PT and the tokens go to the vault, approvals are exact, and every trade keeps the owner's
+  swap rate. Each market must be listed even with open markets, since anyone can create one on the official
+  factory around an SY of their own.
 - `AutomationModule`: up to eight tasks, each with up to four actions, run by the keeper the owner named for
   the task: once at a set time, on an interval a set number of times, or when a Chainlink price crosses a
   level. Amounts can be taken from the balance above a reserve, so one engine covers scheduled and recurring
@@ -396,7 +402,8 @@ npm run check:packages
 
 Contracts Mortise builds on, all on Robinhood Chain mainnet. Safe7579 v2.0.0 is deployed by the Mortise
 deployment script from its official release artifact, at its canonical address. WETH, the Flap Portal, the
-Across SpokePool, Lista Lending and the Kaskad pool are upgradeable contracts run by their own teams.
+Across SpokePool, Lista Lending, the Kaskad pool and Pendle's router and market factory are upgradeable
+contracts run by their own teams.
 
 | Contract | Address |
 |---|---|
@@ -427,6 +434,8 @@ Across SpokePool, Lista Lending and the Kaskad pool are upgradeable contracts ru
 | Lista Lending (Moolah) | `0xE4153Eb04417bE05b8d6B2222E4Cdd8AE674ee76` |
 | Kaskad (Aave v3) Pool | `0x91D1D9294a5e735746FA3e68BF88286cA6c485d5` |
 | Priors CreditPoolV2 | `0x281210097f0de7A8FB6F87310AF0f089c9C8DE21` |
+| Pendle Router v4 | `0x888888888889758F76e7103c6CbF23ABbF58F946` |
+| Pendle market factory | `0x544BF81c855AE84c1e8b65d5E38770898D01EeE2` |
 
 ## Deployment
 
@@ -468,9 +477,9 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 | RebalanceModule | [`0xe6e501a2A6422587E8c81813B805D52B4b4fFc57`](https://robinhoodchain.blockscout.com/address/0xe6e501a2A6422587E8c81813B805D52B4b4fFc57) |
 
 `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`,
-`SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter` and `BeefyAdapter` were added after
-this deployment and are not deployed yet; the deployment script does not include them. They are tested on a
-fork of mainnet against the deployed Gate.
+`SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter` and `PendleAdapter`
+were added after this deployment and are not deployed yet; the deployment script does not include them. They
+are tested on a fork of mainnet against the deployed Gate.
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
