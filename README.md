@@ -101,7 +101,7 @@ flowchart TB
 | Guardians | Who can replace a lost root, how many must agree, and how long the change waits (7 to 90 days). The root can cancel it. |
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Adapters | Which protocol connectors each agent or module may use. |
-| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, the vault's Lighter account, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), a LayerZero route (destination, recipient, lowest rate and highest fee), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
+| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, the vault's Lighter account, an ERC-4626 vault, a recipient for each token, an Across route (destination chain, recipient, tokens and lowest rate), a LayerZero route (destination, recipient, lowest rate and highest fee), a CCIP route (destination chain, recipient, token and highest fee), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
 | Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, where each limit is what the owner accepts to lose per period. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3, Uniswap v4 and Aero liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
@@ -132,7 +132,7 @@ flowchart TB
 | Path | What it is |
 |---|---|
 | `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook and `MortiseSigner`, and `MortiseDepositRouter` |
-| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter` |
+| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
@@ -162,8 +162,8 @@ The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` i
 recent block.
 `MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity`, `MortiseAeroSlipstream`, `MortiseOneInch`,
 `MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy`, `MortisePendle`,
-`MortiseAeroLiquidity`, `MortiseLighter` and `MortiseLayerZeroOft` fork `FORK_BLOCK` when it is set, otherwise
-the block pinned in each suite. The URL may carry an API key; nothing in the tests prints it.
+`MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft` and `MortiseCcip` fork `FORK_BLOCK` when it is
+set, otherwise the block pinned in each suite. The URL may carry an API key; nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest'
@@ -199,6 +199,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseAeroLiquidity.t.sol` | An Aero position opened inside the price band, reduced and burned, owned by the vault, no allowance left, an unlisted pool refused |
 | `MortiseLighter.t.sol` | A USDG deposit to Lighter naming the vault as the account owner and charged to the limit; withdraw and claim with nothing on Lighter and a deposit over the limit refused |
 | `MortiseLayerZeroOft.t.sol` | A USDG send to Ethereum with the fee paid in ETH and charged, the packet naming the listed recipient; an unlisted route, a fee above the route's maximum and a send over the limit refused |
+| `MortiseCcip.t.sol` | A LINK send to Ethereum with the fee paid in ETH and charged, the message naming the listed recipient; an unlisted route, a fee above the route's maximum and a send over the limit refused |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -390,6 +391,11 @@ npm run check:packages
   messaging fee. The fee is paid in ETH from the vault and any excess is refunded to it; no compose message
   and no extra options. The token and ETH both count against the agent's limits. The OFT's owner controls its
   peers, the same issuer trust the token already carries.
+- `CcipAdapter`: sends a token through Chainlink CCIP to an EVM recipient on a route the owner listed:
+  destination chain, recipient, token and highest fee. Token only, no message; the fee is paid in ETH from the
+  vault and the vault is the sender of record. The owner should list only tokens whose pools burn and mint on
+  both sides, since lock and release pools depend on liquidity at the destination. Chainlink runs the network
+  and each token's pool owner configures its pool, the same trust the token already carries on CCIP.
 - `AutomationModule`: up to eight tasks, each with up to four actions, run by the keeper the owner named for
   the task: once at a set time, on an interval a set number of times, or when a Chainlink price crosses a
   level. Amounts can be taken from the balance above a reserve, so one engine covers scheduled and recurring
@@ -458,6 +464,7 @@ are upgradeable contracts run by their own teams.
 | Aero NonfungiblePositionManager | `0x4857DB576eE0e45F10525eC59527BfD10beeC60b` |
 | Lighter (ZkLighter) | `0x94bAB9693Ba2f6358507eFfcbd372b0660AFfF9d` |
 | USDG OFT (LayerZero) | `0x0d54755f5106BfdB43f7a35f5D49a23F940628d1` |
+| Chainlink CCIP Router | `0x06fC836cf9839B1cd891C440A0a45242DA6Ae1c9` |
 
 ## Deployment
 
@@ -500,9 +507,9 @@ addresses are also in [`deployments/4663.json`](deployments/4663.json). The depo
 
 `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`,
 `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`,
-`AeroLiquidityAdapter`, `LighterAdapter` and `LayerZeroOftAdapter` were added after this deployment and are
-not deployed yet; the deployment script does not include them. They are tested on a fork of mainnet against
-the deployed Gate.
+`AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter` and `CcipAdapter` were added after this
+deployment and are not deployed yet; the deployment script does not include them. They are tested on a fork of
+mainnet against the deployed Gate.
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
 already exists:
