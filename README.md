@@ -635,8 +635,9 @@ constructor arguments and the salt, so it is the same whoever sends the transact
 halfway can simply be repeated. The deposit router starts at a 10 bps fee with a $10,000 limit per vault.
 
 Mortise is deployed on Robinhood Chain mainnet from commit `5fbb21f`, in blocks 127492191 to 127492427, the 21
-contracts added since from commit `344a51c`, in blocks 128638726 to 128638841, and the quantum lock contracts from
-commit `538df70`, in blocks 129077011 to 129077031, all by the same script. The source of every contract below,
+contracts added since from commit `344a51c`, in blocks 128638726 to 128638841, the quantum lock contracts from
+commit `538df70`, in blocks 129077011 to 129077031, and the gas tanks from commit `8136f96`, in block 129417642,
+all by the same script. The source of every contract below,
 Safe7579 included, is verified on [Sourcify](https://sourcify.dev), and the addresses are also in
 [`deployments/4663.json`](deployments/4663.json). The deposit router's owner is
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32` and its fees go to `0x3c631944b878276B21971bDc6533511138dC3070`.
@@ -695,6 +696,7 @@ Safe7579 included, is verified on [Sourcify](https://sourcify.dev), and the addr
 | MortiseTimelock (quantum lock) | [`0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993`](https://robinhoodchain.blockscout.com/address/0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993) |
 | MortiseQuantumCheck | [`0x92d006B925556335FfF36A5169B254E8E8692941`](https://robinhoodchain.blockscout.com/address/0x92d006B925556335FfF36A5169B254E8E8692941) |
 | MortiseQuantumAgentFactory | [`0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131`](https://robinhoodchain.blockscout.com/address/0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131) |
+| MortiseGasTanks | [`0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A`](https://robinhoodchain.blockscout.com/address/0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A) |
 
 
 Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that

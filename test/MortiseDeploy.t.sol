@@ -216,7 +216,7 @@ contract MortiseDeployForkTest is Test {
     function test_LiveContractsKeepTheirAddresses() public {
         string memory json = vm.readFile("deployments/4663.json");
         // Every live contract, in the order of the Deployment struct.
-        string[52] memory keys = [
+        string[53] memory keys = [
             "rootValidator",
             "gate",
             "setup",
@@ -268,7 +268,8 @@ contract MortiseDeployForkTest is Test {
             "quantumSigner",
             "quantumTimelock",
             "quantumCheck",
-            "quantumAgents"
+            "quantumAgents",
+            "gasTanks"
         ];
         assertEq(vm.parseJsonKeys(json, ".contracts").length, keys.length, "every live contract listed");
         address routerOwner = vm.parseJsonAddress(json, ".routerOwner");

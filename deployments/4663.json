@@ -61,7 +61,8 @@
     "quantumSigner": "0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592",
     "quantumTimelock": "0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993",
     "quantumCheck": "0x92d006B925556335FfF36A5169B254E8E8692941",
-    "quantumAgents": "0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131"
+    "quantumAgents": "0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131",
+    "gasTanks": "0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A"
   },
   "added": [
     {
@@ -104,6 +105,14 @@
         "quantumTimelock",
         "quantumCheck",
         "quantumAgents"
+      ]
+    },
+    {
+      "commit": "8136f96",
+      "firstBlock": 129417642,
+      "lastBlock": 129417642,
+      "contracts": [
+        "gasTanks"
       ]
     }
   ]
