@@ -809,6 +809,8 @@ npm run check:packages
 - To report a vulnerability, open a [private security advisory](https://github.com/mortiseagentvault/mortise/security/advisories/new)
   on this repository rather than a public issue.
 
+The full security model is in the [docs](https://docs.mortiseagentvault.xyz/reference/security).
+
 ## License
 
 [MIT](LICENSE), except `lib/`, which keeps the licenses of its dependencies.
