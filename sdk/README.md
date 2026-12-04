@@ -8,8 +8,8 @@ TypeScript client for [Mortise](../README.md) vaults on Robinhood Chain (chain i
 - **Agent side.** Actions for every adapter, simulation, execution through the Gate, module triggers and a
   read of what an agent may still do.
 - **Post-quantum.** Vaults under the quantum lock, whose root operations need the owner's keys and a
-  hash-based HSS signature (RFC 8554, NIST SP 800-208). The SDK signs HSS itself and keeps every one-time
-  key used once.
+  hash-based HSS signature (RFC 8554, NIST SP 800-208), and quantum agents signed by an HSS key alone. The
+  SDK signs HSS itself and keeps every one-time key used once.
 - **Gas tanks.** A vault's own paymaster: the vault's root operations paid from ETH set aside for gas, within
   caps per operation and per day.
 
@@ -211,6 +211,26 @@ UTC day. A guardian or the Gate pauser can `freezeTank` or `emptyTank` (which se
 vault) at any time. A frozen tank still pays the way back, single calls built with `wayBack`: unfreeze,
 unpause, the tank's own transfer, timelock schedules, cancelRecovery and setGuardians. An emptied tank is
 refilled with a plain transfer (`fillTank`).
+
+## Quantum agents
+
+A quantum agent is a `MortiseQuantumAgent` contract whose only key is an HSS key. The vault names its address
+in the Gate like any agent; the Gate applies every limit. A relayer account sends its calls and pays their gas,
+and is named in each signature, so no one else can send them.
+
+```ts
+import { createQuantumAgent, predictQuantumAgent, sendAsQuantumAgent, quantumActReceipt, actions } from "@mortiseagentvault/sdk";
+
+const key = new HssSigner(hssKeyFromPhrase(agentPhrase, 0));
+const agent = await predictQuantumAgent(client, key.publicKey()); // owner: gate.setAgent(agent, until), adapters, caps
+await createQuantumAgent(client, relayer, key.publicKey()); // { agent, created }
+const hash = await sendAsQuantumAgent(client, relayer, agent, { signer: key, store }, {
+  kind: "execute", vault, actions: [actions.weth({ wrap: true, amount: parseEther("0.01") })],
+});
+const receipt = await quantumActReceipt(client, agent, hash);
+```
+
+The Gate call is simulated as the agent before it is signed, so a call the Gate would refuse spends no index.
 
 ## Errors
 

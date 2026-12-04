@@ -13,5 +13,8 @@ await bundle({
   outfile: "dist/main.js",
   platform: "node",
   // Bundle the SDK from source so the output holds one copy of viem.
-  alias: { "@mortiseagentvault/sdk": fileURLToPath(new URL("../../sdk/src/index.ts", import.meta.url)) },
+  alias: {
+    "@mortiseagentvault/sdk/node": fileURLToPath(new URL("../../sdk/src/node.ts", import.meta.url)),
+    "@mortiseagentvault/sdk": fileURLToPath(new URL("../../sdk/src/index.ts", import.meta.url)),
+  },
 });

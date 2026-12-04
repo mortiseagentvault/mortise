@@ -14,8 +14,12 @@ import {
   planAction,
   revertData,
   sendActions,
+  sendAsQuantumAgent,
   sendTrigger,
   simulateActions,
+  quantumActReceipt,
+  quantumAgentStatus,
+  tankStatus,
   vaultStatus,
   x402Collected,
   x402Escrow,
@@ -26,6 +30,7 @@ import {
   robinhoodUsdg,
   markets,
   type ActionReceipt,
+  type GateCall,
   type SendOptions,
 } from "@mortiseagentvault/sdk";
 import { actionSchema, toAction } from "./actions.ts";
@@ -82,6 +87,13 @@ const actionList = z.array(actionSchema).min(1).max(16);
 export function createServer(c: Connection, hide: (s: string) => string) {
   const server = new McpServer({ name: "mortise", version: "0.2.0" });
 
+  // An ECDSA agent sends from its own key. A quantum agent signs with its hash-based key and its relayer sends.
+  const sendGate = (call: GateCall, o: SendOptions): Promise<Hex> => {
+    if (c.quantum) return sendAsQuantumAgent(c.client, c.wallet, c.agent, c.quantum.key, call, o);
+    return call.kind === "execute" ? sendActions(c.client, c.wallet, c.vault, call.actions, o) : sendTrigger(c.client, c.wallet, c.vault, call.module, o);
+  };
+  const receiptOf = (hash: Hex, timeoutMs: number) => (c.quantum ? quantumActReceipt(c.client, c.agent, hash, timeoutMs) : actionReceipt(c.client, hash, timeoutMs));
+
   // Every output passes through hide, successful ones included: a reason inside a result is still an error text.
   const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: hide(json(value)) }] });
   const fail = (err: unknown) => ({ content: [{ type: "text" as const, text: hide(explain(err)) }], isError: true });
@@ -137,9 +149,10 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     }
     let r: ActionReceipt;
     try {
-      r = await actionReceipt(c.client, hash, Math.max(arrived + WRITE_BUDGET_MS - Date.now(), 2_000));
+      r = await receiptOf(hash, Math.max(arrived + WRITE_BUDGET_MS - Date.now(), 2_000));
     } catch (err) {
-      if ((err as { name?: unknown } | null)?.name === "TransactionRevertedError") return fail(err);
+      const name = (err as { name?: unknown } | null)?.name;
+      if (name === "TransactionRevertedError" || name === "QuantumActRefusedError") return fail(err);
       return ok({ status: "pending", transactionHash: hash, note: "sent but not confirmed yet; do not send it again, check this hash later", ...info });
     }
     const confirmed = { status: "confirmed", ...r, executed: r.executed.map((e) => ({ ...e, adapter: adapterName.get(e.adapter.toLowerCase()) ?? e.adapter })), ...info };
@@ -182,7 +195,8 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     "mortise_vault",
     {
       title: "Vault status",
-      description: "The vault's state: whether the Gate is installed or paused, the timelock delay, the family (parent and number of sub-vaults) and its ETH balance.",
+      description:
+        "The vault's state: whether the Gate is installed or paused, the timelock delay, the family (parent and number of sub-vaults), its ETH balance, its quantum lock (when it has one) and its gas tank. For a quantum agent, also how many signatures its hash-based key has left.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -190,7 +204,19 @@ export function createServer(c: Connection, hide: (s: string) => string) {
       run(async () => {
         const s = await vaultStatus(c.client, c.vault);
         if (!s.exists) throw new Error(`no vault at ${c.vault}`);
-        return { vault: s.vault, gate: s.gate, timelock: s.timelock, family: s.family, paymasterOnly: s.paymasterOnly, ethBalance: s.ethBalance };
+        const t = await tankStatus(c.client, c.vault);
+        return {
+          vault: s.vault,
+          kind: s.kind,
+          gate: s.gate,
+          timelock: s.timelock,
+          family: s.family,
+          paymasterOnly: s.paymasterOnly,
+          ethBalance: s.ethBalance,
+          quantumLock: s.quantum ? { locked: s.quantum.locked, tainted: s.quantum.tainted, pendingRecovery: s.quantum.pendingRecovery, signaturesLeft: s.quantum.key.left } : undefined,
+          gasTank: t.exists ? { tank: t.tank, deposit: t.deposit, perOpCap: t.perOpCap, leftToday: t.leftToday, frozen: t.frozen } : undefined,
+          agent: c.quantum ? { kind: "quantum", address: c.agent, signaturesLeft: (await quantumAgentStatus(c.client, c.agent)).left } : { kind: "ecdsa", address: c.agent },
+        };
       }),
   );
 
@@ -270,11 +296,11 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     {
       title: "Execute actions",
       description:
-        "Sends the actions to the Gate from the agent's key, in one transaction: all of them run or none. They are simulated first, and the Gate refuses anything outside the owner's limits. The agent's key pays the gas in ETH. Amounts are integer strings in the token's smallest unit.",
+        "Sends the actions to the Gate as the agent, in one transaction: all of them run or none. They are simulated first, and the Gate refuses anything outside the owner's limits. The agent's key (for a quantum agent, its relayer) pays the gas in ETH. Amounts are integer strings in the token's smallest unit.",
       inputSchema: { actions: actionList },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    ({ actions }, extra) => act((o) => sendActions(c.client, c.wallet, c.vault, actions.map(toAction), o), extra.signal),
+    ({ actions }, extra) => act((o) => sendGate({ kind: "execute", vault: c.vault, actions: actions.map(toAction) }, o), extra.signal),
   );
 
   server.registerTool(
@@ -285,7 +311,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
       inputSchema: { module: z.enum(["dca", "automation", "rebalance", "compound"]) },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    ({ module }, extra) => act((o) => sendTrigger(c.client, c.wallet, c.vault, modules[module], o), extra.signal),
+    ({ module }, extra) => act((o) => sendGate({ kind: "trigger", vault: c.vault, module: modules[module] }, o), extra.signal),
   );
 
   server.registerTool(
@@ -334,7 +360,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
       const { required, r, terms } = quote;
       const reclaim = { nonce: terms.nonce, validBefore: terms.validBefore.toString() };
       return act(
-        (o) => sendActions(c.client, c.wallet, c.vault, [sdkActions.x402(terms)], o),
+        (o) => sendGate({ kind: "execute", vault: c.vault, actions: [sdkActions.x402(terms)] }, o),
         extra.signal,
         async () => {
           const paid = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...x402Header(required, r, terms) } });
@@ -351,7 +377,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     "mortise_x402_reclaim",
     {
       title: "Take back an uncollected x402 payment",
-      description: "Sends an x402 payment the seller never collected back to the vault, once its validBefore has passed. The agent's key pays the gas.",
+      description: "Sends an x402 payment the seller never collected back to the vault, once its validBefore has passed. The agent's key (for a quantum agent, its relayer) pays the gas.",
       inputSchema: { nonce: z.string().regex(/^0x[0-9a-fA-F]{64}$/) },
       annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },

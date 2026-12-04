@@ -11,7 +11,7 @@ Gate would refuse.
 | Tool | What it does |
 | --- | --- |
 | `mortise_permissions` | Whether the agent is live and until when, the adapters it may use, the cap left per token |
-| `mortise_vault` | Gate and pause state, timelock delay, family, ETH balance |
+| `mortise_vault` | Gate and pause state, timelock delay, family, ETH balance, quantum lock and gas tank, signatures left |
 | `mortise_balances` | The vault's balances of ETH and the tokens given |
 | `mortise_min_rate` | The owner's price floor for selling one token for another |
 | `mortise_simulate` | Runs actions without sending them; returns the markets used or the reason for a refusal |
@@ -67,11 +67,33 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
 | `MORTISE_RPC_URL_FILE` | File holding an RPC URL that carries an API key, mode 600 (optional) |
 | `MORTISE_RPC_URL` | RPC URL (optional; defaults to the public Robinhood Chain RPC) |
 
+### A quantum agent
+
+A quantum agent signs with a hash-based HSS key from its own 24-word backup phrase instead of an ECDSA key;
+a relayer account sends its calls and pays their gas. The owner names the agent's address in the Gate as for
+any agent (the [SDK](../sdk/README.md)'s `predictQuantumAgent` gives it before it exists). On its first start
+the server creates the agent contract, with the relayer paying.
+
+| Variable | |
+| --- | --- |
+| `MORTISE_QUANTUM_PHRASE_FILE` | File holding the agent's 24-word phrase, mode 600 (instead of `MORTISE_AGENT_KEY_FILE`) |
+| `MORTISE_QUANTUM_STATE_DIR` | Where the key's used indices are recorded; never back it up, sync or copy it |
+| `MORTISE_RELAYER_KEY_FILE` | File holding the relayer's private key, mode 600; it needs a little ETH |
+| `MORTISE_QUANTUM_KEY_NUMBER` | Which key of the phrase the agent holds (optional; default 0) |
+| `MORTISE_QUANTUM_AGENT` | The agent's address (optional; by default the one its first key gives) |
+| `MORTISE_QUANTUM_RESTORE` | `1` for one start only: restoring the phrase on a machine without the key's record, or continuing past 64 signed calls that will never land |
+
+A one-time HSS key must never sign twice, so the server records every index before it signs and refuses to
+start without the key's record, unless told it is a restore. A restore is numbered on chain (the relayer
+funds one small transaction) and starts past anything the phrase signed elsewhere.
+
 The server refuses to start when:
 - the key file is readable or writable by other users;
 - the vault does not exist;
 - the RPC serves another chain;
-- the key is one of the vault's root keys or guardians.
+- the key (or the relayer's) is one of the vault's root keys or guardians, or the quantum agent's HSS key is
+  the vault's own;
+- a quantum agent's key has no record on this machine and no restore was asked for.
 
 Neither the key nor the RPC URL ever appears in its output or errors.
 

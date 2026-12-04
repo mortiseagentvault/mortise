@@ -8,12 +8,16 @@ import { join } from "node:path";
 import { createWalletClient, encodeAbiParameters, http, parseEther, sha256, toBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
+  ETH,
   HSS,
   HSS_LEAD,
   HssSigner,
+  NEVER,
+  actions,
   buildLockedRootOp,
   buildRootOp,
   createLockedVault,
+  createQuantumAgent,
   createTank,
   createVault,
   ecdsaRootSigner,
@@ -22,6 +26,7 @@ import {
   freezeTank,
   funds,
   generateQuantumPhrase,
+  gate,
   hssKeyFromPhrase,
   hssKeyHolders,
   hssVerify,
@@ -31,14 +36,19 @@ import {
   releaseIndex,
   lock,
   lockStatus,
+  markets,
   migrateToLock,
   mortise,
   numberRestore,
+  predictQuantumAgent,
+  quantumActReceipt,
+  quantumAgentStatus,
   reserveIndex,
   restoreCounterKey,
   restoreIndex,
   reviewLockCall,
   robinhood,
+  sendAsQuantumAgent,
   sendUserOpDirect,
   singleKeyRoot,
   tank,
@@ -277,6 +287,56 @@ test("a restore from the phrase is numbered on chain and starts past anything si
   const second = fileIndexStore(join(dir, "restore-b"), vaultKey.publicKey().quantumId);
   assert.equal(await restoreIndex(second, vault, base + 1, 1), base + 1 + 2 * HSS_LEAD);
   vaultStore = restored;
+});
+
+// --- quantum agent --------------------------------------------------------------------------------------------
+
+test("a quantum agent acts through its relayer within the vault's limits", async () => {
+  const key = new HssSigner(hssKeyFromPhrase(runPhrase, 2));
+  const agent = await predictQuantumAgent(f.client, key.publicKey());
+  const setup = await lockedOp({
+    kind: "execute",
+    calls: [
+      gate.setAgent(agent, NEVER),
+      gate.setAdapterAccess(agent, mortise.weth, true),
+      gate.setMarket(mortise.weth, markets.weth(), true),
+      gate.setCap(agent, ETH, parseEther("0.01"), DAY),
+    ],
+  });
+  assert.equal(setup.res.success, true);
+  assert.deepEqual(await createQuantumAgent(f.client, f.wallets[0]!, key.publicKey()), { agent, created: true });
+  assert.deepEqual(await createQuantumAgent(f.client, f.wallets[0]!, key.publicKey()), { agent, created: false });
+  const store = fileIndexStore(join(dir, "keys"), key.publicKey().quantumId);
+  await initIndex(store, { contract: agent });
+  const relayer = f.wallets[3]!;
+
+  const hash = await sendAsQuantumAgent(f.client, relayer, agent, { signer: key, store }, { kind: "execute", vault, actions: [actions.weth({ wrap: true, amount: parseEther("0.001") })] });
+  const r = await quantumActReceipt(f.client, agent, hash);
+  assert.equal(r.executed.length, 1);
+  assert.equal((await quantumAgentStatus(f.client, agent)).nextIndex, 1);
+
+  // A relayer without the ETH for the call: refused before signing.
+  const broke = createWalletClient({ account: privateKeyToAccount(generatePrivateKey()), chain: robinhood, transport: http(f.url) });
+  await assert.rejects(
+    sendAsQuantumAgent(f.client, broke, agent, { signer: key, store }, { kind: "execute", vault, actions: [actions.weth({ wrap: true, amount: 1n })] }),
+    /nothing was signed/,
+  );
+  // A send stopped right after signing gives the index back: the signature never left.
+  let asked = 0;
+  await assert.rejects(
+    sendAsQuantumAgent(f.client, relayer, agent, { signer: key, store }, { kind: "execute", vault, actions: [actions.weth({ wrap: true, amount: 1n })] }, { shouldSend: () => asked++ === 0 }),
+    /stopped before the transaction went out/,
+  );
+  // Over the cap: the Gate's refusal is found before signing, so no index is spent.
+  await assert.rejects(
+    sendAsQuantumAgent(f.client, relayer, agent, { signer: key, store }, { kind: "execute", vault, actions: [actions.weth({ wrap: true, amount: parseEther("0.5") })] }),
+    /CapExceeded/,
+  );
+  assert.equal(await reserveIndex(store, agent, async () => 1), 1);
+
+  // The key is now known to belong to the agent; the vault's key to the vault.
+  assert.deepEqual(await hssKeyHolders(f.client, key.publicKey().quantumId), [agent]);
+  await assert.rejects(createLockedVault(f.client, f.wallets[0]!, { root: singleKeyRoot(owner().address), ...key.publicKey() }, 9n), /already belongs/);
 });
 
 // --- migration ------------------------------------------------------------------------------------------------
