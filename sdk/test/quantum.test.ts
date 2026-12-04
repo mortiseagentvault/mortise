@@ -33,13 +33,19 @@ import {
   initIndex,
   isWayBack,
   encodeRootCall,
+  entryPointAbi,
+  external,
+  packUserOp,
+  userOpHash,
   releaseIndex,
   lock,
+  lockKeyOf,
   lockStatus,
   markets,
   migrateToLock,
   mortise,
   numberRestore,
+  numberRestoreAt,
   predictQuantumAgent,
   quantumActReceipt,
   quantumAgentStatus,
@@ -150,6 +156,21 @@ test("only a rotation may use a key's last indices", async () => {
   assert.equal(await reserveIndex(store, someContract, async () => last, { rotation: true }), last);
 });
 
+test("a record stops signing once its phrase was restored elsewhere", async () => {
+  const store = fileIndexStore(join(dir, "unit"), "0x000000000000000000000000000000ee");
+  await initIndex(store, { contract: someContract, generation: 2 });
+  assert.equal(await reserveIndex(store, someContract, async () => 0, { generation: async () => 2 }), 0);
+  // The generation survives every write.
+  assert.match(readFileSync(join(dir, "unit", "0x000000000000000000000000000000ee.json"), "utf8"), /"generation":2/);
+  await assert.rejects(reserveIndex(store, someContract, async () => 0, { generation: async () => 3 }), /restored on another device/);
+  assert.match(readFileSync(join(dir, "unit", "0x000000000000000000000000000000ee.json"), "utf8"), /"next":1/);
+  // With head, the next index and the restore counter are read at one block.
+  const seen: (bigint | undefined)[] = [];
+  const at = async (b?: bigint) => (seen.push(b), 0);
+  await reserveIndex(store, someContract, at, { generation: async (b) => (seen.push(b), 2), head: async () => 77n });
+  assert.deepEqual(seen, [77n, 77n]);
+});
+
 // --- locked vault ---------------------------------------------------------------------------------------------
 
 let vault: Address;
@@ -188,6 +209,8 @@ test("a vault born locked runs root operations signed by its keys and its HSS ke
   const { op, res } = await lockedOp({ kind: "execute", calls: [funds.sendEth(to, 12345n)] });
   assert.equal(res.success, true, `userOp failed: ${res.revertReason}`);
   assert.equal(op.hssIndex, 0);
+  // The hash both keys sign is computed locally; it must be the EntryPoint's own.
+  assert.equal(await userOpHash(f.client, op), await f.client.readContract({ address: external.entryPoint, abi: entryPointAbi, functionName: "getUserOpHash", args: [packUserOp(op)] }));
   assert.equal(await f.client.getBalance({ address: to }), before + 12345n);
   assert.equal((await lockStatus(f.client, vault)).installed && (await lockStatus(f.client, vault)).key?.nextIndex, 1);
 });
@@ -272,16 +295,23 @@ test("the HSS key rotates to the phrase's next key, which then signs", async () 
 
 test("a restore from the phrase is numbered on chain and starts past anything signed elsewhere", async () => {
   const counter = createWalletClient({ account: privateKeyToAccount(restoreCounterKey(runPhrase)), chain: robinhood, transport: http(f.url) });
-  await f.wallets[0]!.sendTransaction({ to: counter.account.address, value: parseEther("0.001") });
-  const chainNext = (await lockStatus(f.client, vault)).key!.nextIndex;
-  const n0 = await numberRestore(f.client, counter);
+  await f.client.waitForTransactionReceipt({ hash: await f.wallets[0]!.sendTransaction({ to: counter.account.address, value: parseEther("0.001") }) });
+  const { number: n0, block } = await numberRestoreAt(f.client, counter);
+  const chainNext = (await lockKeyOf(f.client, vault, block)).nextIndex;
   assert.equal(n0, 0);
   const restored = fileIndexStore(join(dir, "restore-a"), vaultKey.publicKey().quantumId);
   const base = await restoreIndex(restored, vault, chainNext, n0);
   assert.equal(base, chainNext + HSS_LEAD);
-  const r = await lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, {}, vaultKey, restored);
+  // The restore retires every record started before it: the first device can no longer sign, and spends nothing.
+  const counterAddress = counter.account.address;
+  const pay = { kind: "execute" as const, calls: [funds.sendEth(f.accounts[6]!.address, 1n)] };
+  const firstNext = (await vaultStore.update(async (x) => ({ result: x })))!.next;
+  await assert.rejects(lockedOp(pay, { hss: { signer: vaultKey, store: vaultStore, counter: counterAddress } }), /restored on another device/);
+  assert.equal((await vaultStore.update(async (x) => ({ result: x })))!.next, firstNext);
+  const r = await lockedOp(pay, { hss: { signer: vaultKey, store: restored, counter: counterAddress } });
   assert.equal(r.res.success, true);
   assert.equal(r.op.hssIndex, base);
+  assert.match(readFileSync(join(dir, "restore-a", `${vaultKey.publicKey().quantumId.toLowerCase()}.json`), "utf8"), /"generation":1/);
   // A second restore gets the next number, so a range of its own.
   assert.equal(await numberRestore(f.client, counter), 1);
   const second = fileIndexStore(join(dir, "restore-b"), vaultKey.publicKey().quantumId);

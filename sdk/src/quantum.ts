@@ -18,7 +18,7 @@ import {
 import { accountAbi, entryPointAbi, factoryAbi, quantumCheckAbi, quantumLockAbi, safe7579Abi } from "./abis.ts";
 import { external, mortise } from "./addresses.ts";
 import { HSS, type HssSigner } from "./hss.ts";
-import { hssKeyHolders, signWithStore, type HssIndexStore } from "./hssIndex.ts";
+import { headBlock, hssKeyHolders, restoreGeneration, signWithStore, type HssIndexStore } from "./hssIndex.ts";
 import { encodeRootSignature, type Root, type RootMember } from "./root.ts";
 import {
   applyBundlerGas,
@@ -233,15 +233,18 @@ export function isLockRotation(c: RootCall, hook: Address): boolean {
   }
 }
 
-/** The lock's record of a vault's HSS key: the key and the lowest leaf index its next userOp may use. */
-export async function lockKeyOf(client: PublicClient, vault: Address) {
-  const [quantumId, quantumRoot, nextIndex] = await client.readContract({ address: mortise.quantumLock, abi: quantumLockAbi, functionName: "quantumKeyOf", args: [vault] });
+/** The lock's record of a vault's HSS key (at `blockNumber`, or the latest block): the key and the lowest leaf index its next userOp may use. */
+export async function lockKeyOf(client: PublicClient, vault: Address, blockNumber?: bigint) {
+  const [quantumId, quantumRoot, nextIndex] = await client.readContract({ address: mortise.quantumLock, abi: quantumLockAbi, functionName: "quantumKeyOf", args: [vault], blockNumber });
   return { quantumId, quantumRoot, nextIndex: Number(nextIndex), left: Math.max(0, HSS.capacity - HSS.reserved - Number(nextIndex)) };
 }
 
 export interface LockedRootOpOptions extends Omit<RootOpOptions, "create"> {
-  /** The vault's HSS key and the store that records its indices. */
-  hss: { signer: HssSigner; store: HssIndexStore };
+  /**
+   * The vault's HSS key and the store that records its indices. With `counter`, the phrase's restore counter
+   * (restoreCounterKey), the record stops signing once the phrase was restored anywhere after it started.
+   */
+  hss: { signer: HssSigner; store: HssIndexStore; counter?: Address };
 }
 
 /**
@@ -301,7 +304,13 @@ export async function buildLockedRootOp(client: PublicClient, vault: Address, ca
   const hash = await userOpHash(client, op);
   const sigs = await Promise.all(o.signers.map(async (s) => ({ index: s.index, signature: await s.sign(hash) })));
   const keys = encodeRootSignature(o.root, sigs);
-  const { index, signature } = await signWithStore(o.hss.signer, o.hss.store, vault, async () => (await lockKeyOf(client, vault)).nextIndex, hexToBytes(hash), { rotation });
+  const counter = o.hss.counter;
+  const generation = counter ? (b?: bigint) => restoreGeneration(client, counter, b) : undefined;
+  const { index, signature } = await signWithStore(o.hss.signer, o.hss.store, vault, async (b) => (await lockKeyOf(client, vault, b)).nextIndex, hexToBytes(hash), {
+    rotation,
+    generation,
+    head: () => headBlock(client),
+  });
   op.signature = concat([bytesToHex(signature), keys]);
   return { ...op, hssIndex: index };
 }

@@ -17,6 +17,11 @@ export interface HssIndexRecord {
   base: number;
   /** The one contract (lock vault or quantum agent) this key signs for, once known. */
   contract?: Address;
+  /**
+   * The phrase's restore counter nonce when this record started (0 when absent). A restore anywhere moves the
+   * counter past it, and the record stops signing: only the latest restore of a phrase signs.
+   */
+  generation?: number;
 }
 
 /**
@@ -29,29 +34,66 @@ export interface HssIndexStore {
   update<T>(fn: (record: HssIndexRecord | undefined) => Promise<{ record?: HssIndexRecord; result: T }>): Promise<T>;
 }
 
-/** Starts the record of a key whose every signature so far is counted in `next` (0 for a key never used). */
-export async function initIndex(store: HssIndexStore, o: { next?: number; contract?: Address } = {}): Promise<void> {
+/**
+ * Starts the record of a key whose every signature so far is counted in `next` (0 for a key never used). For a key
+ * from a phrase, pass the restore counter's current nonce as `generation` (restoreGeneration), so a later restore
+ * elsewhere retires this record.
+ */
+export async function initIndex(store: HssIndexStore, o: { next?: number; contract?: Address; generation?: number } = {}): Promise<void> {
   const next = o.next ?? 0;
   if (!Number.isInteger(next) || next < 0 || next > HSS.capacity) throw new Error("bad start index");
+  const generation = o.generation ?? 0;
+  if (!Number.isInteger(generation) || generation < 0) throw new Error("bad generation");
   await store.update(async (r) => {
     if (r) throw new Error("this key already has an index record");
-    return { record: { next, base: next, ...(o.contract ? { contract: o.contract } : {}) }, result: undefined };
+    return { record: { next, base: next, generation, ...(o.contract ? { contract: o.contract } : {}) }, result: undefined };
   });
+}
+
+/** The restore counter's nonce on chain (at `blockNumber`, or the latest block): how many restores were numbered. */
+export async function restoreGeneration(client: PublicClient, counter: Address, blockNumber?: bigint): Promise<number> {
+  return client.getTransactionCount(blockNumber === undefined ? { address: counter, blockTag: "latest" } : { address: counter, blockNumber });
+}
+
+/** The latest block number, never cached, for reading a contract's next index and the restore counter together. */
+export async function headBlock(client: PublicClient): Promise<bigint> {
+  return client.getBlockNumber({ cacheTime: 0 });
+}
+
+/** ETH the restore counter needs for one numberRestore transaction, with a margin; the funder sends the shortfall. */
+export async function restoreFunding(client: PublicClient, counter: Address): Promise<bigint> {
+  const data = keccak256(toHex("mortise restore estimate"));
+  const [gas, fees] = await Promise.all([client.estimateGas({ account: counter, to: counter, value: 0n, data }), client.estimateFeesPerGas()]);
+  return (gas * fees.maxFeePerGas * 2n);
 }
 
 /**
  * Hands out the next index for `contract`, after reading the contract's own next index inside the store's lock: never
  * one handed out before, never below the contract's, never more than HSS_LEAD ahead of where the contract or this
  * store's restore stands, and the last HSS.reserved indices only for a key rotation. The record is on disk before the
- * index is returned, so a crash after this can lose an index but never reuse one.
+ * index is returned, so a crash after this can lose an index but never reuse one. With `head`, the contract's next
+ * index and the restore counter are both read at one block, so a node behind the others cannot pair an old count
+ * of restores with a newer next index.
  */
-export async function reserveIndex(store: HssIndexStore, contract: Address, chainNext: () => Promise<number>, o: { rotation?: boolean } = {}): Promise<number> {
+export async function reserveIndex(
+  store: HssIndexStore,
+  contract: Address,
+  chainNext: (blockNumber?: bigint) => Promise<number>,
+  o: { rotation?: boolean; generation?: (blockNumber?: bigint) => Promise<number>; head?: () => Promise<bigint> } = {},
+): Promise<number> {
   return store.update(async (r) => {
     if (!r) throw new Error("no index record for this key: start it with initIndex (a new key) or restoreIndex (a restore)");
     if (r.contract && r.contract.toLowerCase() !== contract.toLowerCase()) {
       throw new Error(`this HSS key signs for ${r.contract}; one key never signs for two contracts`);
     }
-    const onChain = await chainNext();
+    const block = o.head ? await o.head() : undefined;
+    if (o.generation) {
+      const now = await o.generation(block);
+      if (now > (r.generation ?? 0)) {
+        throw new Error("the phrase was restored on another device after this record started, so this record no longer signs; restore here to sign again");
+      }
+    }
+    const onChain = await chainNext(block);
     const index = Math.max(r.next, r.base, onChain);
     const floor = Math.max(onChain, r.base);
     if (index >= floor + HSS_LEAD) {
@@ -63,7 +105,7 @@ export async function reserveIndex(store: HssIndexStore, contract: Address, chai
     if (index >= HSS.capacity - HSS.reserved && !o.rotation) {
       throw new Error("this HSS key has only its rotation indices left: rotate it (setQuantumKey or rotate) first");
     }
-    return { record: { next: index + 1, base: r.base, contract }, result: index };
+    return { record: { next: index + 1, base: r.base, contract, ...(r.generation !== undefined ? { generation: r.generation } : {}) }, result: index };
   });
 }
 
@@ -87,9 +129,9 @@ export async function signWithStore(
   signer: HssSigner,
   store: HssIndexStore,
   contract: Address,
-  chainNext: () => Promise<number>,
+  chainNext: (blockNumber?: bigint) => Promise<number>,
   message: Uint8Array,
-  o: { rotation?: boolean } = {},
+  o: { rotation?: boolean; generation?: (blockNumber?: bigint) => Promise<number>; head?: () => Promise<bigint> } = {},
 ): Promise<{ index: number; signature: Uint8Array }> {
   const index = await reserveIndex(store, contract, chainNext, o);
   return { index, signature: signer.sign(index, message) };
@@ -103,6 +145,15 @@ type Wallet = WalletClient<Transport, Chain, Account>;
  * lost its nonce tries the next. The account needs a little ETH for gas.
  */
 export async function numberRestore(client: PublicClient, counter: Wallet): Promise<number> {
+  return (await numberRestoreAt(client, counter)).number;
+}
+
+/**
+ * numberRestore, also giving the block that holds the restore's transaction: read the contract's next index for
+ * restoreIndex at that block (lockKeyOf or quantumAgentStatus with `blockNumber`), so a node behind it cannot give
+ * an index from before the restore.
+ */
+export async function numberRestoreAt(client: PublicClient, counter: Wallet): Promise<{ number: number; block: bigint }> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const nonce = await client.getTransactionCount({ address: counter.account.address, blockTag: "pending" });
     // Random data, so two restores never send the same transaction.
@@ -110,7 +161,7 @@ export async function numberRestore(client: PublicClient, counter: Wallet): Prom
     const hash = await counter.sendTransaction({ to: counter.account.address, value: 0n, data, nonce });
     let replaced = false;
     const receipt = await client.waitForTransactionReceipt({ hash, onReplaced: () => (replaced = true) });
-    if (!replaced && receipt.transactionHash === hash && receipt.status === "success") return nonce;
+    if (!replaced && receipt.transactionHash === hash && receipt.status === "success") return { number: nonce, block: receipt.blockNumber };
   }
   throw new Error("could not number this restore: the restore counter's transactions keep being replaced");
 }
@@ -118,8 +169,9 @@ export async function numberRestore(client: PublicClient, counter: Wallet): Prom
 /**
  * Starts the record of a key restored from its phrase: restore number `restoreNumber` (numberRestore) starts
  * HSS_LEAD × (restoreNumber + 1) above the contract's next index, past anything an earlier device or restore may
- * have signed and not yet put on chain. A record already on this device is replaced only when the restore starts
- * at or past everything it handed out (the way past HSS_LEAD operations that will never land).
+ * have signed and not yet put on chain. Read `contractNext` after the restore was numbered, not before. The record
+ * takes the counter's new nonce as its generation, which retires every record started before this restore. A
+ * record already on this device is replaced only when the restore starts at or past everything it handed out.
  */
 export async function restoreIndex(store: HssIndexStore, contract: Address, contractNext: number, restoreNumber: number): Promise<number> {
   const base = contractNext + HSS_LEAD * (restoreNumber + 1);
@@ -127,9 +179,17 @@ export async function restoreIndex(store: HssIndexStore, contract: Address, cont
   await store.update(async (r) => {
     if (r && r.next > base) throw new Error(`this device's record of the key is at ${r.next}, past the restore's start ${base}`);
     if (r?.contract && r.contract.toLowerCase() !== contract.toLowerCase()) throw new Error(`this HSS key signs for ${r.contract}; one key never signs for two contracts`);
-    return { record: { next: base, base, contract }, result: undefined };
+    return { record: { next: base, base, contract, generation: restoreNumber + 1 }, result: undefined };
   });
   return base;
+}
+
+/** What restoreIndex would refuse on this device, checked before a restore is numbered (and its gas spent). */
+export async function checkRestore(store: HssIndexStore, contract: Address): Promise<void> {
+  await store.update(async (r) => {
+    if (r?.contract && r.contract.toLowerCase() !== contract.toLowerCase()) throw new Error(`this HSS key signs for ${r.contract}; one key never signs for two contracts`);
+    return { result: undefined };
+  });
 }
 
 /**
@@ -169,6 +229,7 @@ export async function hssKeyHolders(client: PublicClient, quantumId: Hex, o: { f
   };
   await scan(mortise.quantumLock, quantumLockAbi, "RootSet");
   await scan(mortise.quantumAgents, quantumAgentFactoryAbi, "AgentCreated");
-  if (agents.length) await scan(agents, quantumAgentAbi, "KeyRotated");
+  // A few agents per query: gateways limit the addresses of one log query.
+  for (let i = 0; i < agents.length; i += 10) await scan(agents.slice(i, i + 10), quantumAgentAbi, "KeyRotated");
   return [...holders].map((a) => getAddress(a));
 }

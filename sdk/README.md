@@ -153,8 +153,10 @@ number: one per contract and one per rotation.
 ```ts
 import {
   generateQuantumPhrase, hssKeyFromPhrase, HssSigner, singleKeyRoot, ecdsaRootSigner,
-  createLockedVault, buildLockedRootOp, initIndex, funds, sendUserOpToBundler,
+  createLockedVault, buildLockedRootOp, initIndex, funds, sendUserOpToBundler, restoreCounterKey,
+  restoreGeneration,
 } from "@mortiseagentvault/sdk";
+import { privateKeyToAccount } from "viem/accounts";
 import { fileIndexStore } from "@mortiseagentvault/sdk/node";
 
 const phrase = generateQuantumPhrase(); // write it down; it is the only backup of the HSS key
@@ -162,10 +164,11 @@ const hss = new HssSigner(hssKeyFromPhrase(phrase, 0));
 const lockRoot = { root: singleKeyRoot(owner.address), ...hss.publicKey() };
 const vault = await createLockedVault(client, wallet, lockRoot, 0n);
 const store = fileIndexStore(STATE_DIR, hss.publicKey().quantumId);
-await initIndex(store, { contract: vault });
+const counter = privateKeyToAccount(restoreCounterKey(phrase)).address;
+await initIndex(store, { contract: vault, generation: await restoreGeneration(client, counter) });
 
 const op = await buildLockedRootOp(client, vault, { kind: "execute", calls: [funds.sendEth(TO, AMOUNT)] }, {
-  root: lockRoot.root, signers: [ecdsaRootSigner(0, owner)], hss: { signer: hss, store }, bundlerUrl: BUNDLER_URL,
+  root: lockRoot.root, signers: [ecdsaRootSigner(0, owner)], hss: { signer: hss, store, counter }, bundlerUrl: BUNDLER_URL,
 });
 await sendUserOpToBundler(client, BUNDLER_URL, op);
 ```
@@ -177,12 +180,20 @@ An HSS one-time key that signs two different messages can be forged, so the SDK 
   indices ahead of it;
 - everything that can refuse the operation (the lock's own rules, the simulation, a paymaster's checks or
   the vault's own funds) runs before an index is taken, so a refused operation costs none;
-- one key signs for one contract: a key any other contract ever held is refused.
+- one key signs for one contract: a key any other contract ever held is refused;
+- the user operation hash both keys sign is computed locally, never taken from the RPC.
 
-The store must stay on the machine that signs: never back it up, sync it or copy it. On a new machine the
-phrase is restored with `numberRestore`, which sends one small transaction from the phrase's own restore
-counter (`restoreCounterKey`), and `restoreIndex`, which starts the new store past anything signed elsewhere.
-Two restores never share an index. This follows RFC 10033 on the state and backup of hash-based signatures.
+The store must stay on the machine that signs: never back it up, sync it or copy it. On a new machine the phrase
+is restored with `numberRestore`, which sends one small transaction from the phrase's own restore counter
+(`restoreCounterKey`; `restoreFunding` gives the ETH it needs and `checkRestore` what would refuse the restore
+before it is numbered), then `restoreIndex`, with the contract's next index read in the block that numbered the
+restore (`numberRestoreAt` gives that block), which starts the new store past anything signed elsewhere. Each
+record keeps the counter's nonce from when it started; pass the counter's address (`hss.counter`, or `counter`
+in a quantum agent's key) and a record stops signing once the phrase was restored anywhere after it, so only the
+latest restore signs and two devices never reach the same index. The SDK reads the counter and the contract's
+next index at one block, so a node behind the others cannot mix old and new state. Start a new key's record with
+`initIndex(store, { contract, generation })`, the generation being `restoreGeneration(client, counter)`. This
+follows RFC 10033 on the state and backup of hash-based signatures.
 
 The SDK also refuses to sign a root call the lock would refuse or that would mark the vault tainted for
 good (`reviewLockCall`). `lock.*` holds the lock's settings, `quantumTimelock.*` its timelock, `lock.setQuantumKey`

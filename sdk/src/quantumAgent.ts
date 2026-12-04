@@ -21,7 +21,9 @@ import type { Action } from "./actions.ts";
 import { TransactionRevertedError, type ActionReceipt, type SendOptions } from "./agent.ts";
 import { decodeMortiseError, revertData } from "./errors.ts";
 import type { HssSigner } from "./hss.ts";
-import { releaseIndex, signWithStore, type HssIndexStore } from "./hssIndex.ts";
+import { headBlock, releaseIndex, restoreGeneration, signWithStore, type HssIndexStore } from "./hssIndex.ts";
+
+const generationOf = (client: PublicClient, key: QuantumAgentKey) => (key.counter ? (b?: bigint) => restoreGeneration(client, key.counter!, b) : undefined);
 import { assertKeyFree } from "./quantum.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
@@ -30,6 +32,8 @@ type Wallet = WalletClient<Transport, Chain, Account>;
 export interface QuantumAgentKey {
   signer: HssSigner;
   store: HssIndexStore;
+  /** The phrase's restore counter: the record stops signing once the phrase was restored elsewhere after it. */
+  counter?: Address;
 }
 
 /** What the agent asks the Gate to do. */
@@ -73,9 +77,9 @@ function gateCallData(c: GateCall): Hex {
     : encodeFunctionData({ abi: gateAbi, functionName: "trigger", args: [c.vault, c.module] });
 }
 
-/** The agent's next HSS index and how many it has left before its rotation-only indices. */
-export async function quantumAgentStatus(client: PublicClient, agent: Address) {
-  const A = { address: agent, abi: quantumAgentAbi } as const;
+/** The agent's next HSS index (at `blockNumber`, or the latest block) and how many it has left before its rotation-only indices. */
+export async function quantumAgentStatus(client: PublicClient, agent: Address, blockNumber?: bigint) {
+  const A = { address: agent, abi: quantumAgentAbi, blockNumber } as const;
   const [quantumId, quantumRoot, nextIndex, capacity, reserved] = await Promise.all([
     client.readContract({ ...A, functionName: "quantumId" }),
     client.readContract({ ...A, functionName: "quantumRoot" }),
@@ -126,7 +130,10 @@ export async function sendAsQuantumAgent(client: PublicClient, relayer: Wallet, 
   const has = await client.getBalance({ address: relayer.account.address });
   if (has < need) throw new Error(`the relayer ${relayer.account.address} holds ${has} wei and the call may cost up to ${need}; nothing was signed`);
   if (o.shouldSend && !o.shouldSend()) throw new Error("the send was stopped before anything was signed");
-  const { index, signature } = await signWithStore(key.signer, key.store, agent, async () => (await quantumAgentStatus(client, agent)).nextIndex, hexToBytes(digest));
+  const { index, signature } = await signWithStore(key.signer, key.store, agent, async (b) => (await quantumAgentStatus(client, agent, b)).nextIndex, hexToBytes(digest), {
+    generation: generationOf(client, key),
+    head: () => headBlock(client),
+  });
   if (o.shouldSend && !o.shouldSend()) {
     // The signature never left this process, so its index may be handed out again.
     await releaseIndex(key.store, agent, index);
@@ -203,7 +210,11 @@ export async function rotateQuantumAgent(client: PublicClient, relayer: Wallet, 
       [BigInt(await client.getChainId()), agent, toFunctionSelector("rotate(bytes16,bytes32,bytes)"), next.quantumId, next.quantumRoot],
     ),
   );
-  const { signature } = await signWithStore(key.signer, key.store, agent, async () => (await quantumAgentStatus(client, agent)).nextIndex, hexToBytes(digest), { rotation: true });
+  const { signature } = await signWithStore(key.signer, key.store, agent, async (b) => (await quantumAgentStatus(client, agent, b)).nextIndex, hexToBytes(digest), {
+    rotation: true,
+    generation: generationOf(client, key),
+    head: () => headBlock(client),
+  });
   const { request, result } = await client.simulateContract({
     account: relayer.account,
     address: agent,

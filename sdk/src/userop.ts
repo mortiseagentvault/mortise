@@ -7,6 +7,7 @@ import {
   encodeFunctionData,
   numberToHex,
   hexToBigInt,
+  keccak256,
   pad,
   size,
   slice,
@@ -21,7 +22,7 @@ import {
   zeroAddress,
 } from "viem";
 import { accountAbi, entryPointAbi, factoryAbi, safe7579Abi } from "./abis.ts";
-import { external, mortise } from "./addresses.ts";
+import { external, mortise, robinhood } from "./addresses.ts";
 import { decodeMortiseError, revertData } from "./errors.ts";
 import { encodePasskeySignature, encodeRoot, encodeRootSignature, type Root } from "./root.ts";
 
@@ -146,13 +147,19 @@ export async function rootNonce(client: PublicClient, vault: Address): Promise<b
   });
 }
 
-export async function userOpHash(client: PublicClient, op: UserOperation): Promise<Hex> {
-  return client.readContract({
-    address: external.entryPoint,
-    abi: entryPointAbi,
-    functionName: "getUserOpHash",
-    args: [packUserOp(op)],
-  });
+/**
+ * The EntryPoint v0.7 hash of `op` on Robinhood Chain, computed here rather than asked of the RPC, so a node that
+ * lies cannot get a signature on an operation this code did not build. `client` is kept for compatibility.
+ */
+export async function userOpHash(_client: PublicClient | undefined, op: UserOperation): Promise<Hex> {
+  const p = packUserOp(op);
+  const inner = keccak256(
+    encodeAbiParameters(
+      [{ type: "address" }, { type: "uint256" }, { type: "bytes32" }, { type: "bytes32" }, { type: "bytes32" }, { type: "uint256" }, { type: "bytes32" }, { type: "bytes32" }],
+      [p.sender, p.nonce, keccak256(p.initCode), keccak256(p.callData), p.accountGasLimits, p.preVerificationGas, p.gasFees, keccak256(p.paymasterAndData)],
+    ),
+  );
+  return keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "address" }, { type: "uint256" }], [inner, external.entryPoint, BigInt(robinhood.id)]));
 }
 
 /**

@@ -32,12 +32,23 @@ export function fileIndexStore(dir: string, quantumId: Hex): HssIndexStore {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw err;
     }
-    const r = JSON.parse(text) as { quantumId?: string; next?: unknown; base?: unknown; contract?: unknown };
+    const r = JSON.parse(text) as { quantumId?: string; next?: unknown; base?: unknown; contract?: unknown; generation?: unknown };
     const ok = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
-    if (r.quantumId?.toLowerCase() !== quantumId.toLowerCase() || !ok(r.next) || !ok(r.base) || (r.contract !== undefined && !isAddress(String(r.contract)))) {
+    if (
+      r.quantumId?.toLowerCase() !== quantumId.toLowerCase() ||
+      !ok(r.next) ||
+      !ok(r.base) ||
+      (r.contract !== undefined && !isAddress(String(r.contract))) ||
+      (r.generation !== undefined && !ok(r.generation))
+    ) {
       throw new Error(`${file} is not an index record of this key`);
     }
-    return { next: r.next as number, base: r.base as number, ...(r.contract ? { contract: r.contract as Hex } : {}) };
+    return {
+      next: r.next as number,
+      base: r.base as number,
+      ...(r.contract ? { contract: r.contract as Hex } : {}),
+      ...(r.generation !== undefined ? { generation: r.generation as number } : {}),
+    };
   };
 
   const write = (r: HssIndexRecord) => {
