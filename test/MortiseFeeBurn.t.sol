@@ -5,6 +5,7 @@ import {Test, Vm} from "forge-std/Test.sol";
 import {MortiseFeeSplitter} from "../src/MortiseFeeSplitter.sol";
 import {MortiseBuybackBurner} from "../src/MortiseBuybackBurner.sol";
 import {PoolKeyV4} from "../src/interfaces/IPoolManagerV4.sol";
+import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
 
 interface IToken {
     function balanceOf(address account) external view returns (uint256);
@@ -20,6 +21,10 @@ interface IWethDeposit {
 interface IPonsHook {
     function pendingFees(bytes32 poolId, address currency) external view returns (uint256);
     function pendingCreatorTax(bytes32 poolId, address currency) external view returns (uint256);
+}
+
+interface IQuantumCheck {
+    function isLocked(address vault) external view returns (bool);
 }
 
 interface ILiveRouter {
@@ -45,6 +50,10 @@ contract MortiseFeeBurnForkTest is Test {
     bytes32 internal constant G3TEST_POOL_ID = 0xb2b9ab1c3fc57916d391062711167097e58ca7c4102fa85d7b54c06e68023dd6;
     // A live vault created by the quantum factory, so the Gate counts it as installed.
     address internal constant LIVE_VAULT = 0x63dE6BE34BffaE67d1b7CabAE5817Da3F9E74066;
+    // The deployment's owner and research vault, as approved: the operator wallet and a born-locked vault.
+    address internal constant FEE_OWNER = 0x3479aD05eA7f405859F0835ACba7016DeEEbBb64;
+    address internal constant RESEARCH_VAULT = 0x3f24f8f94e051f329fCaaA8435C28232003a73bB;
+    address internal constant QUANTUM_CHECK = 0x92d006B925556335FfF36A5169B254E8E8692941;
 
     MortiseFeeSplitter internal splitter;
     MortiseBuybackBurner internal burner;
@@ -356,6 +365,53 @@ contract MortiseFeeBurnForkTest is Test {
         assertEq(address(burner).balance, 0, "nothing left in the burner");
     }
 
+    /// @notice The two contracts exactly as the deployment script builds them, against the live router and the
+    /// live research vault: a deposit fee ends as MORTISE burned by the operator wallet and as ETH in the vault.
+    function test_DeployedContractsPayTheLiveResearchVault() public {
+        string memory json = vm.readFile("deployments/4663.json");
+        MortiseDeploy script = new MortiseDeploy();
+        assertEq(script.FEE_OWNER(), FEE_OWNER, "owner as approved");
+        assertEq(script.RESEARCH_VAULT(), RESEARCH_VAULT, "research vault as approved");
+        MortiseDeploy.Deployment memory d =
+            script.deploy(vm.parseJsonAddress(json, ".routerOwner"), vm.parseJsonAddress(json, ".feeRecipient"));
+        assertEq(d.router, ROUTER, "the script resolves to the live router");
+        MortiseFeeSplitter liveSplitter = MortiseFeeSplitter(payable(d.feeSplitter));
+        MortiseBuybackBurner liveBurner = MortiseBuybackBurner(payable(d.burner));
+        assertEq(keccak256(abi.encode(liveBurner.poolKey())), POOL_ID, "the burner trades in the live pool");
+        assertTrue(IQuantumCheck(QUANTUM_CHECK).isLocked(RESEARCH_VAULT), "the research vault is locked");
+
+        vm.prank(ILiveRouter(ROUTER).owner());
+        ILiveRouter(ROUTER).setFeeRecipient(d.feeSplitter);
+        address alice = makeAddr("alice");
+        vm.deal(alice, 1 ether);
+        // Differences, so the test still holds once the live contracts have received fees of their own.
+        uint256 splitterBefore = address(liveSplitter).balance;
+        vm.prank(alice);
+        ILiveRouter(ROUTER).depositETH{value: 1 ether}(LIVE_VAULT);
+        uint256 held = address(liveSplitter).balance;
+        assertEq(held - splitterBefore, 0.001 ether, "the 10 bps fee reached the splitter");
+
+        uint256 burnerBefore = address(liveBurner).balance;
+        uint256 researchBefore = RESEARCH_VAULT.balance;
+        vm.prank(stranger);
+        liveSplitter.distribute();
+        uint256 toBurner = held * 7_000 / 10_000;
+        assertEq(address(liveBurner).balance - burnerBefore, toBurner, "70% to the burner");
+        assertEq(RESEARCH_VAULT.balance - researchBefore, held - toBurner, "30% reached the research vault");
+        assertEq(address(liveSplitter).balance, 0, "nothing left in the splitter");
+
+        uint256 supplyBefore = IToken(MORTISE).totalSupply();
+        uint256 ethHeld = address(liveBurner).balance;
+        vm.recordLogs();
+        vm.prank(FEE_OWNER);
+        liveBurner.buyAndBurn(ethHeld, 1);
+        (,, uint256 burned) = _burnedEventOf(address(liveBurner));
+        assertGt(burned, 0, "bought MORTISE");
+        assertEq(supplyBefore - IToken(MORTISE).totalSupply(), burned, "the operator wallet burned what it held");
+        assertEq(address(liveBurner).balance, 0, "nothing left in the burner");
+        assertTrue(IQuantumCheck(QUANTUM_CHECK).isLocked(RESEARCH_VAULT), "still locked after receiving ETH");
+    }
+
     /*//////////////////////////////////////////////////////////////
                                 HELPERS
     //////////////////////////////////////////////////////////////*/
@@ -375,10 +431,14 @@ contract MortiseFeeBurnForkTest is Test {
     }
 
     function _burnedEvent() internal view returns (uint256 ethIn, uint256 bought, uint256 burned) {
+        return _burnedEventOf(address(burner));
+    }
+
+    function _burnedEventOf(address emitter) internal view returns (uint256 ethIn, uint256 bought, uint256 burned) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 topic = MortiseBuybackBurner.Burned.selector;
         for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(burner) && logs[i].topics[0] == topic) {
+            if (logs[i].emitter == emitter && logs[i].topics[0] == topic) {
                 return abi.decode(logs[i].data, (uint256, uint256, uint256));
             }
         }

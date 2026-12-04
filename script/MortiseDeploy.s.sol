@@ -51,6 +51,8 @@ import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
 import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
 import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
+import {MortiseFeeSplitter} from "../src/MortiseFeeSplitter.sol";
+import {MortiseBuybackBurner} from "../src/MortiseBuybackBurner.sol";
 import {Feeds} from "./Feeds.sol";
 
 /// @title MortiseDeploy
@@ -71,6 +73,16 @@ contract MortiseDeploy is Script {
     address public constant USDG = 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168;
     address public constant USDG_OFT = 0x0d54755f5106BfdB43f7a35f5D49a23F940628d1;
     address public constant KASKAD_POOL = 0x91D1D9294a5e735746FA3e68BF88286cA6c485d5;
+    address public constant POOL_MANAGER = 0x8366a39CC670B4001A1121B8F6A443A643e40951;
+    /// @notice $MORTISE and the Pons hook of its Uniswap v4 pool (ETH/MORTISE, fee 0, tick spacing 200).
+    address public constant MORTISE = 0x616a037Cc0fC9B32DC039112D9c8876045abbCd0;
+    address public constant PONS_HOOK = 0xB496109611aAFb4F4B3792fff19F7bc80e5D65Cc;
+    uint24 public constant MORTISE_POOL_FEE = 0;
+    int24 public constant MORTISE_TICK_SPACING = 200;
+    /// @notice The operator wallet that runs the weekly buyback and converts fee tokens.
+    address public constant FEE_OWNER = 0x3479aD05eA7f405859F0835ACba7016DeEEbBb64;
+    /// @notice The born-locked Mortise vault that receives 30% of the deposit fees.
+    address public constant RESEARCH_VAULT = 0x3f24f8f94e051f329fCaaA8435C28232003a73bB;
 
     struct Deployment {
         address rootValidator;
@@ -126,11 +138,14 @@ contract MortiseDeploy is Script {
         address quantumCheck;
         address quantumAgents;
         address gasTanks;
+        address burner;
+        address feeSplitter;
     }
 
     error DeployFailed(address expected);
     error WrongSafe7579();
     error WrongChain(uint256 chainId);
+    error RouterNotLive(address predicted);
 
     function run() external returns (Deployment memory d) {
         // Every external address the contracts hold is Robinhood Chain's.
@@ -139,6 +154,11 @@ contract MortiseDeploy is Script {
         address feeRecipient = vm.envAddress("MORTISE_FEE_RECIPIENT");
         console2.log("router owner", owner);
         console2.log("fee recipient", feeRecipient);
+        // The router's address commits to the owner and fee recipient it was deployed with, not the current ones
+        // after setFeeRecipient. Other values would deploy a second router, so the run stops before broadcasting.
+        address router =
+            _predict(SALT, _routerCode(_predict(SALT, type(MortiseGate).creationCode), owner, feeRecipient));
+        if (router.code.length == 0) revert RouterNotLive(router);
         vm.startBroadcast();
         d = deploy(owner, feeRecipient);
         vm.stopBroadcast();
@@ -169,6 +189,24 @@ contract MortiseDeploy is Script {
             abi.encodePacked(
                 type(MortiseGasTanks).creationCode,
                 abi.encode(d.gate, d.rootValidator, d.quantumLock, d.timelock, d.quantumTimelock)
+            )
+        );
+        _deployFees(d);
+    }
+
+    /// @dev The buyback burner, then the fee splitter that sends it 70% of the deposit fees and the research vault
+    /// the rest. The router starts paying the splitter once its owner calls setFeeRecipient.
+    function _deployFees(Deployment memory d) internal {
+        d.burner = _create2(
+            abi.encodePacked(
+                type(MortiseBuybackBurner).creationCode,
+                abi.encode(POOL_MANAGER, MORTISE, PONS_HOOK, MORTISE_POOL_FEE, MORTISE_TICK_SPACING, FEE_OWNER)
+            )
+        );
+        d.feeSplitter = _create2(
+            abi.encodePacked(
+                type(MortiseFeeSplitter).creationCode,
+                abi.encode(POOL_MANAGER, d.router, d.burner, RESEARCH_VAULT, MORTISE, PONS_HOOK, FEE_OWNER)
             )
         );
     }

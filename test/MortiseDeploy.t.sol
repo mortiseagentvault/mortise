@@ -20,6 +20,8 @@ import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
 import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
 import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
+import {MortiseFeeSplitter} from "../src/MortiseFeeSplitter.sol";
+import {MortiseBuybackBurner} from "../src/MortiseBuybackBurner.sol";
 import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
 import {Roots} from "./Roots.sol";
 
@@ -156,6 +158,23 @@ contract MortiseDeployForkTest is Test {
         assertEq(tanks.QUANTUM_LOCK(), d.quantumLock, "tanks lock");
         assertEq(tanks.TIMELOCK(), d.timelock, "tanks timelock");
         assertEq(tanks.QUANTUM_TIMELOCK(), d.quantumTimelock, "tanks quantum timelock");
+
+        // The buyback burner on the MORTISE pool, and the fee splitter that prices fees with this router.
+        MortiseBuybackBurner burner = MortiseBuybackBurner(payable(d.burner));
+        assertEq(address(burner.POOL_MANAGER()), script.POOL_MANAGER(), "burner pool manager");
+        assertEq(burner.MORTISE(), script.MORTISE(), "burner token");
+        assertEq(burner.HOOKS(), script.PONS_HOOK(), "burner hook");
+        assertEq(burner.FEE(), 0, "burner pool fee");
+        assertEq(burner.TICK_SPACING(), 200, "burner tick spacing");
+        assertEq(burner.owner(), script.FEE_OWNER(), "burner owner");
+        MortiseFeeSplitter splitter = MortiseFeeSplitter(payable(d.feeSplitter));
+        assertEq(address(splitter.POOL_MANAGER()), script.POOL_MANAGER(), "splitter pool manager");
+        assertEq(address(splitter.ROUTER()), d.router, "splitter router");
+        assertEq(splitter.BURNER(), d.burner, "splitter burner");
+        assertEq(splitter.RESEARCH(), script.RESEARCH_VAULT(), "splitter research vault");
+        assertEq(splitter.MORTISE(), script.MORTISE(), "splitter token");
+        assertEq(splitter.PONS_HOOK(), script.PONS_HOOK(), "splitter hook");
+        assertEq(splitter.owner(), script.FEE_OWNER(), "splitter owner");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault
@@ -290,6 +309,16 @@ contract MortiseDeployForkTest is Test {
                 keys[i]
             );
         }
+    }
+
+    /// @dev Found in review: a fee recipient other than the router's constructor argument would deploy a second
+    /// router, and a splitter tied to it. The run stops before anything is broadcast.
+    function test_RunStopsBeforeASecondRouter() public {
+        string memory json = vm.readFile("deployments/4663.json");
+        vm.setEnv("MORTISE_ROUTER_OWNER", vm.toString(vm.parseJsonAddress(json, ".routerOwner")));
+        vm.setEnv("MORTISE_FEE_RECIPIENT", vm.toString(treasury));
+        vm.expectPartialRevert(MortiseDeploy.RouterNotLive.selector);
+        script.run();
     }
 
     function test_SecondRunChangesNothing() public {
