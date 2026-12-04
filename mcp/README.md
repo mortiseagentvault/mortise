@@ -74,6 +74,16 @@ a relayer account sends its calls and pays their gas. The owner names the agent'
 any agent (the [SDK](../sdk/README.md)'s `predictQuantumAgent` gives it before it exists). On its first start
 the server creates the agent contract, with the relayer paying.
 
+Make the agent's keys on the machine it runs on:
+
+```sh
+npx -y @mortiseagentvault/mcp quantum-new ~/.mortise
+```
+
+It writes a new phrase (`agent.phrase`) and relayer key (`relayer.key`), both mode 600, and an empty index
+directory (`hss`), and prints the agent's address and the relayer's. It never replaces files that exist and
+never prints the phrase: copy it from `agent.phrase` to an offline backup.
+
 | Variable | |
 | --- | --- |
 | `MORTISE_QUANTUM_PHRASE_FILE` | File holding the agent's 24-word phrase, mode 600 (instead of `MORTISE_AGENT_KEY_FILE`) |

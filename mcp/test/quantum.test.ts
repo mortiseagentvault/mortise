@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -151,4 +151,51 @@ test("refuses a relayer key that is a root key of the vault, and both kinds of a
   const both = spawnSync(process.execPath, [MAIN], { env: env("state-c", { MORTISE_AGENT_KEY_FILE: file("a.key", generatePrivateKey() as Hex) }), encoding: "utf8", timeout: 60_000, input: "" });
   assert.notEqual(both.status, 0);
   assert.match(both.stdout + both.stderr, /not both/);
+});
+
+test("quantum-new makes an agent's keys that the server then starts with", async () => {
+  const home = join(dir, "new-agent");
+  const r = spawnSync(process.execPath, [MAIN, "quantum-new", home], { env: { PATH: process.env.PATH ?? "", MORTISE_RPC_URL: f.url }, encoding: "utf8", timeout: 120_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const phraseFile = join(home, "agent.phrase");
+  const keyFile = join(home, "relayer.key");
+  for (const p of [phraseFile, keyFile]) assert.equal(statSync(p).mode & 0o777, 0o600);
+  assert.equal(statSync(home).mode & 0o777, 0o700);
+  assert.equal(statSync(join(home, "hss")).mode & 0o777, 0o700);
+  const newPhrase = readFileSync(phraseFile, "utf8").trim();
+  assert.equal(newPhrase.split(" ").length, 24);
+  // The phrase itself is never printed.
+  assert.ok(!r.stdout.includes(newPhrase.split(" ").slice(0, 3).join(" ")));
+  const newAgent = await predictQuantumAgent(f.client, new HssSigner(hssKeyFromPhrase(newPhrase, 0)).publicKey());
+  const relayer = privateKeyToAccount(readFileSync(keyFile, "utf8").trim() as Hex).address;
+  assert.match(r.stdout, new RegExp(`Agent address +${newAgent}`));
+  assert.match(r.stdout, new RegExp(`Relayer address +${relayer}`));
+
+  // Never replaces keys that exist.
+  const again = spawnSync(process.execPath, [MAIN, "quantum-new", home], { env: { PATH: process.env.PATH ?? "", MORTISE_RPC_URL: f.url }, encoding: "utf8", timeout: 60_000 });
+  assert.notEqual(again.status, 0);
+  assert.match(again.stderr, /already exists/);
+  assert.equal(readFileSync(phraseFile, "utf8").trim(), newPhrase);
+
+  // The owner plugs the printed address in; the server starts with the written files and creates the agent.
+  await f.test.setBalance({ address: relayer, value: parseEther("1") });
+  const owner = privateKeyToAccount(ownerKey);
+  const op = await buildRootOp(f.client, vault, { kind: "execute", calls: [gate.setAgent(newAgent, NEVER)] }, { root: singleKeyRoot(owner.address), signers: [ecdsaRootSigner(0, owner)] });
+  assert.equal((await sendUserOpDirect(f.client, f.wallets[0]!, op)).success, true);
+  const client = await connect({
+    PATH: process.env.PATH ?? "",
+    MORTISE_VAULT: vault,
+    MORTISE_RPC_URL: f.url,
+    MORTISE_QUANTUM_PHRASE_FILE: phraseFile,
+    MORTISE_QUANTUM_STATE_DIR: join(home, "hss"),
+    MORTISE_RELAYER_KEY_FILE: keyFile,
+  });
+  try {
+    const v = await call(client, "mortise_vault");
+    assert.equal(v.isError, false, v.text);
+    assert.equal(v.value.agent.address, newAgent);
+    assert.equal(v.value.agent.kind, "quantum");
+  } finally {
+    await client.close();
+  }
 });

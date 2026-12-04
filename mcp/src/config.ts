@@ -6,13 +6,16 @@ import { privateKeyToAccount } from "viem/accounts";
 import {
   HSS_LEAD,
   HssSigner,
+  checkRestore,
   createQuantumAgent,
   hssKeyFromPhrase,
   initIndex,
-  numberRestore,
+  numberRestoreAt,
   predictQuantumAgent,
   quantumAgentStatus,
   restoreCounterKey,
+  restoreFunding,
+  restoreGeneration,
   restoreIndex,
   robinhood,
   vaultStatus,
@@ -72,11 +75,16 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const keyFile = quantum ? env.MORTISE_RELAYER_KEY_FILE! : env.MORTISE_AGENT_KEY_FILE;
   if (!keyFile) throw new Error("MORTISE_AGENT_KEY_FILE must point to a file holding the agent's private key");
+  return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum };
+}
+
+/** The RPC URL from MORTISE_RPC_URL_FILE or MORTISE_RPC_URL, else the public Robinhood Chain RPC. */
+export function rpcUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   // An empty value would make viem fall back to another RPC without a word, so it is refused instead.
   let rpcUrl = env.MORTISE_RPC_URL === undefined ? PUBLIC_RPC : env.MORTISE_RPC_URL.trim();
   if (env.MORTISE_RPC_URL_FILE) rpcUrl = readPrivateFile(env.MORTISE_RPC_URL_FILE, "MORTISE_RPC_URL_FILE");
   if (!/^https?:\/\/\S+$/.test(rpcUrl)) throw new Error("the RPC URL must be an http(s) URL");
-  return { vault, keyFile, rpcUrl, quantum };
+  return rpcUrl;
 }
 
 /** Reads a secret file, refusing one that other users can read or write. */
@@ -152,6 +160,7 @@ async function quantumStart(k: Awaited<ReturnType<typeof quantumKey>>, client: P
   const { config: q, phrase, signer, agent } = k;
   const pub = signer.publicKey();
   const store = fileIndexStore(q.stateDir, pub.quantumId);
+  const counterAccount = privateKeyToAccount(restoreCounterKey(phrase));
   const code = await client.getCode({ address: agent });
   let created = false;
   if (!code || code === "0x") {
@@ -171,19 +180,22 @@ async function quantumStart(k: Awaited<ReturnType<typeof quantumKey>>, client: P
   if (q.restore) {
     // A restore numbered on chain: also the way past HSS_LEAD signed operations that will never land, as it starts
     // past everything this machine handed out (restoreIndex refuses otherwise).
-    const counter = createWalletClient({ account: privateKeyToAccount(restoreCounterKey(phrase)), chain: robinhood, transport });
-    const need = ((await client.getGasPrice()) * 60_000n * 3n) / 2n;
+    await checkRestore(store, agent);
+    const counter = createWalletClient({ account: counterAccount, chain: robinhood, transport });
+    const need = await restoreFunding(client, counter.account.address);
     const have = await client.getBalance({ address: counter.account.address });
     if (have < need) {
       const fund = await relayer.sendTransaction({ to: counter.account.address, value: need - have });
       await client.waitForTransactionReceipt({ hash: fund });
     }
-    await restoreIndex(store, agent, st.nextIndex, await numberRestore(client, counter));
+    const { number, block } = await numberRestoreAt(client, counter);
+    // The agent's index in the block that numbered the restore, so nothing signed before it is skipped over.
+    await restoreIndex(store, agent, (await quantumAgentStatus(client, agent, block)).nextIndex, number);
   } else if (!hasRecord) {
-    if (created && st.nextIndex === 0) await initIndex(store, { contract: agent });
+    if (created && st.nextIndex === 0) await initIndex(store, { contract: agent, generation: await restoreGeneration(client, counterAccount.address) });
     else throw new Error(`no record of this key's used indices in ${q.stateDir}; if the phrase is being restored on this machine, start once with MORTISE_QUANTUM_RESTORE=1`);
   }
-  return { agent, key: { signer, store } satisfies QuantumAgentKey, keysLeft: st.left };
+  return { agent, key: { signer, store, counter: counterAccount.address } satisfies QuantumAgentKey, keysLeft: st.left };
 }
 
 export type Connection = Awaited<ReturnType<typeof connect>>;
