@@ -1,18 +1,21 @@
 <p align="center">
-  <img src="assets/mortise.svg" width="72" height="72" alt="Mortise">
+  <a href="https://mortiseagentvault.xyz"><img src="assets/banner.png" alt="Mortise: the post-quantum modular vault for AI agents on Robinhood Chain" width="100%"></a>
 </p>
 
-<h1 align="center">Mortise</h1>
-
 <p align="center">
-  A vault built for AI agents on Robinhood Chain.<br>
-  Plug in what it should do, unplug what it shouldn't, and the funds never move.
+  <a href="https://mortiseagentvault.xyz"><img src="https://img.shields.io/badge/website-mortiseagentvault.xyz-10142E" alt="Website"></a>
+  <a href="https://app.mortiseagentvault.xyz"><img src="https://img.shields.io/badge/app-live-5E5CE6" alt="App"></a>
+  <a href="https://docs.mortiseagentvault.xyz"><img src="https://img.shields.io/badge/docs-docs.mortiseagentvault.xyz-10142E" alt="Documentation"></a>
+  <a href="https://x.com/mortisevault"><img src="https://img.shields.io/badge/X-@mortisevault-10142E?logo=x&logoColor=white" alt="Mortise on X"></a>
+  <a href="https://www.npmjs.com/package/@mortiseagentvault/sdk"><img src="https://img.shields.io/npm/v/@mortiseagentvault/sdk?label=sdk&color=5E5CE6" alt="SDK on npm"></a>
+  <a href="https://www.npmjs.com/package/@mortiseagentvault/mcp"><img src="https://img.shields.io/npm/v/@mortiseagentvault/mcp?label=mcp&color=5E5CE6" alt="MCP server on npm"></a>
 </p>
 
 <p align="center">
   <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
-  <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-5E5CE6" alt="ERC-7579"></a>
-  <a href="https://github.com/safe-global/safe-smart-account"><img src="https://img.shields.io/badge/Safe-1.4.1-10142E" alt="Safe 1.4.1"></a>
+  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-53%20contracts%20verified-5E5CE6" alt="53 contracts verified on Sourcify"></a>
+  <a href="https://csrc.nist.gov/pubs/sp/800/208/final"><img src="https://img.shields.io/badge/post--quantum-HSS%2C%20NIST%20SP%20800--208-5E5CE6" alt="Post-quantum: HSS, NIST SP 800-208"></a>
+  <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-10142E" alt="ERC-7579"></a>
   <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-54%20checks%20passing-5E5CE6" alt="Halmos: 54 checks passing"></a>
   <a href="certora"><img src="https://img.shields.io/badge/Certora-9%20rules%20verified-5E5CE6" alt="Certora: 9 rules verified"></a>
   <a href="foundry.toml"><img src="https://img.shields.io/badge/Solidity-0.8.28-3E4248" alt="Solidity 0.8.28"></a>
@@ -20,78 +23,210 @@
 </p>
 
 <p align="center">
-  <a href="#modular-flexible-seamless">Overview</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#repository-layout">Layout</a> ·
-  <a href="#build-and-test">Build and test</a> ·
-  <a href="#components-in-detail">Components</a> ·
-  <a href="#deployment">Deployment</a> ·
-  <a href="#sdk-and-mcp">SDK and MCP</a> ·
-  <a href="#security">Security</a>
+  <a href="#architecture">Architecture</a> ·
+  <a href="#the-post-quantum-lock">Post-quantum lock</a> ·
+  <a href="#modules">Modules</a> ·
+  <a href="#for-agents">For agents</a> ·
+  <a href="#for-developers">For developers</a> ·
+  <a href="#proven-on-mainnet">Proven on mainnet</a> ·
+  <a href="#deployed-contracts">Contracts</a> ·
+  <a href="#build-and-test">Build and test</a>
 </p>
 
-## Modular, flexible, seamless
+**Mortise gives an AI agent real spending power on Robinhood Chain and leaves every decision about that power
+with the owner.** The owner plugs in what the agent may do, piece by piece: which protocols, which markets, how
+much per token and per period, the lowest price it may accept. Any piece comes out again in one owner command,
+and the funds never move. A vault can also be born locked: every owner command then carries a wallet signature and a
+hash-based post-quantum signature, so breaking ECDSA is no longer enough to sign for it.
 
-Mortise gives an AI agent real spending power over a vault while the owner decides, piece by piece,
-what that power covers. Permissions, protocols, strategies and limits plug into the vault and come
-out again in a single signature. Plugging and unplugging never moves the assets.
-
-- **Modular.** Agents, adapters, markets, strategy modules and limits are separate pieces the owner
-  installs and removes one at a time. Removing a piece never touches the funds: there is nothing to
-  withdraw, migrate or redeploy.
-- **Flexible.** Any token with an allowed pool, curve, market or family transfer can be put to work:
-  ETH, USDG, Robinhood stock tokens, launchpad tokens and any other ERC-20, measured by its real
-  balance change. Agents trade on Uniswap v3 and v4 (hooked pools included), Pons V2 and Flap bonding
-  curves, provide Uniswap v3 and v4 liquidity, lend on Morpho Blue, deposit into ERC-4626 vaults such
-  as Morpho vaults, pay listed recipients and bridge out through Across. Strategy modules run scheduled
-  and recurring payments, price triggers, take-profit and stop-loss, auto-compounding, rebalancing and
-  dollar-cost averaging on their own. Pieces combine freely, and one vault splits into sub-vaults, one
-  per agent or per strategy, each with its own agents and limits, that the vault runs and sweeps back
-  in one call.
-- **Seamless.** An agent calls the vault's Gate from its own address and pays its own gas: no key
-  handover, no bundler, no transaction to co-sign. Every change the owner signs, and every
-  revocation, takes effect in the same block.
-
-Underneath, every agent action passes one policy engine, the Mortise Gate, before the vault runs
-it. The Mortise contracts (factory, setup, root validator, Gate, timelock, sub-vaults, signer and
-adapters) are immutable: no proxy, no admin key, no upgrade path.
+- **Modular.** 40 modules are live on mainnet: swaps on Uniswap, PancakeSwap, Aero, Sushi and 1inch, launch curves, lending, borrowing, fixed
+  yield, liquidity, yield vaults, bridges, x402 payments, perps margin, DCA, scheduled tasks, rebalancing,
+  auto-compounding, sub-vaults and the controls that keep the vault the owner's. Each one plugs into any vault
+  and comes out the same way.
+- **Post-quantum.** The lock adds HSS, the hash-based signature NIST approved in SP 800-208, to every root
+  operation. A public contract, `MortiseQuantumCheck`, answers on chain whether a vault is locked. Agents can
+  sign with their own post-quantum key too.
+- **Built for agents.** An agent acts through the MCP server or the TypeScript SDK with its own key and never
+  holds the owner's. One policy engine, the Mortise Gate, checks every action it takes against the owner's
+  settings and limits, and anything outside them fails as a whole.
+- **Deployed once.** 53 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
+  contract sits behind a proxy or has an upgrade path, and no admin key can reach a vault.
 
 ## How it works
 
-```mermaid
-flowchart TB
-    Agent(["AI agent or<br/>strategy module"])
-    Owner(["Owner<br/>root key"])
-    Gate["Mortise Gate<br/>policy engine"]
-    Adapters["Adapters"]
-    Vault["Vault<br/>Safe + Safe7579"]
-    Router["Deposit router"]
-    Uniswap["Uniswap v3 and v4<br/>swaps and liquidity"]
-    Curves["Pons V2 and Flap<br/>bonding curves"]
-    Morpho["Morpho Blue and<br/>ERC-4626 vaults"]
-    Across["Across bridge<br/>listed routes"]
-    Family["Sub-vaults"]
-    Router -->|deposits| Vault
-    Agent -->|actions| Gate
-    Adapters -->|exact calls| Gate
-    Gate -->|checked batch| Vault
-    Owner -->|plug in / unplug| Vault
-    Vault --> Uniswap
-    Vault --> Curves
-    Vault --> Morpho
-    Vault --> Across
-    Vault --> Family
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/how-it-works-dark.svg">
+    <img src="assets/how-it-works-light.svg" alt="How Mortise works: the owner plugs modules into a vault, here a locked one whose commands need a wallet key and a post-quantum key; a gas tank pays those commands; an AI agent acts through the Mortise Gate, which checks every action against the owner's limits; the vault reaches the protocols, and unplugging a module never moves the funds" width="100%">
+  </picture>
+</p>
 
-1. The owner creates a vault and plugs in what the agent may do: which adapters, which markets,
-   how much per token and period, and the lowest acceptable swap rate.
+1. The owner creates a vault, with a wallet key alone or born locked with a post-quantum key as well, and plugs
+   in what the agent may do: which adapters, which markets, how much per token and period, and the lowest
+   acceptable swap rate.
 2. The agent, or a strategy module the owner installed, submits actions to the Gate.
 3. For each action, an adapter turns it into the exact calls it needs and the tokens that may move.
-4. The Gate checks every call against the adapter's declared rules and the owner's settings, runs
-   the batch through the vault, then enforces spending limits, swap rates and zero leftover
-   approvals on the real balance changes. If anything fails, nothing happens.
-5. Unplugging is one signature. The funds stay in the vault, and the owner can always withdraw
-   directly, without the Gate.
+4. The Gate checks every call against the adapter's declared rules and the owner's settings, runs the batch
+   through the vault, then enforces spending limits, swap rates and zero leftover approvals on the real balance
+   changes. If anything fails, nothing happens.
+5. Unplugging is one owner command. The funds stay in the vault, and the owner can always withdraw directly,
+   without the Gate.
+
+**The agent runs the money. The owner sets every limit.**
+
+| An agent can | An agent cannot |
+|---|---|
+| Swap, lend, borrow, bridge and pay through the adapters the owner allowed | Send funds outside the vault family, or to recipients and routes the owner did not list |
+| Spend up to its limit, per token and per period | Use an adapter it was not allowed, or a market the owner did not list or open to it |
+| Run due DCA, task and rebalance steps | Sell below a swap rate the owner set |
+| Work until the expiry the owner chose | Change its own limits, or act after the owner revokes it |
+
+## Architecture
+
+A Mortise vault is a Safe 1.4.1 account with Safe7579, so each part of it is a standard ERC-7579 module and every
+owner command is an ERC-4337 user operation through EntryPoint v0.7. The layers, from the account outwards:
+
+| Layer | Contracts | Standard | Role |
+|---|---|---|---|
+| Account | Safe 1.4.1 (SafeL2) proxy with Safe7579 v2.0.0 | ERC-4337, ERC-7579 | Holds the funds. Its only Safe owner is a sealed address with no key, so only the root validator can sign for it |
+| Creation | `MortiseFactory`, `MortiseSetup`, and their quantum lock pair | Safe setup | Creates each vault at an address fixed by its root and a salt, with Safe7579, the root and the Gate installed |
+| Root | `MortiseRootValidator`, or `MortiseQuantumLock` on a locked vault | ERC-7579 validator | Validates owner commands: one to ten ECDSA keys or passkeys with a threshold, plus an HSS signature on a locked vault; guardians and recovery |
+| Messages | `MortiseSigner` | ERC-7579 validator and fallback, ERC-1271, ERC-7739 | Optional message signing by the root, each signature bound to one vault |
+| Policy | `MortiseGate` | ERC-7579 executor | The executor every agent and strategy module goes through: checks every call, limit, swap rate and approval |
+| Pieces | 30 adapters, 4 strategy modules | Mortise adapter and module interfaces (`IMortise`) | Adapters turn an action into exact calls; strategy modules propose actions on their own. Both plug into the Gate |
+| Sub-vaults | `MortiseSubVaults` | ERC-7579 executor | Optional. Creates sub-vaults and lets their parent run them |
+| Delay | `MortiseTimelock` | ERC-7579 hook | Optional. Holds every change that widens access for a delay of 1 to 30 days |
+| Gas | `MortiseGasTanks`, one `MortiseGasTank` per vault | ERC-4337 paymaster | Optional. Each vault's own tank pays its owner commands within caps |
+| Around the vault | `MortiseDepositRouter`, `MortisePauseGuard`, `MortiseX402Escrow`, `MortiseQuantumAgentFactory`, `MortiseQuantumCheck` | | Deposits with a fee, the circuit breaker, the x402 payer, agents that sign with HSS, and the on-chain lock check |
+
+## The post-quantum lock
+
+Ethereum wallets sign with ECDSA, and a large enough quantum computer breaks ECDSA. A Mortise vault does not have
+to wait for the chain to change: born locked, it needs two signatures on every owner command, the wallet's as
+usual and one from a hash-based key built to withstand quantum computers.
+
+| | |
+|---|---|
+| Signature | HSS (RFC 8554), the stateful hash-based scheme NIST approved in [SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final): two levels of `LMS_SHA256_M32_H10` with `LMOTS_SHA256_N32_W4` |
+| Capacity | 2^20 one-time keys per key, 5,076 bytes per signature, about 650,000 gas to verify on chain |
+| Where the key comes from | A new 24-word backup phrase made in the browser or by the SDK. One phrase holds many keys, one per contract and one per rotation |
+| One-time keys stay one-time | Every index is recorded before it signs, and the vault accepts an index only above every index it accepted before. A device restored from the phrase is numbered on chain, and older devices stop signing |
+| Key changes | The last 1,024 indices only sign a change of key, so a key can always be replaced before it runs out |
+| What it covers | Every root operation and every ERC-1271 message of the vault, and through `MortiseQuantumCheck`, its validators, modules and Safe layer |
+| Proof on chain | `MortiseQuantumCheck.isLocked(vault)` tells anyone whether a vault needs the hash-based key now and has needed it since it was created |
+| Getting there | A vault is born locked from the [app](https://app.mortiseagentvault.xyz) or the SDK, or an existing vault moves under the lock in one operation |
+| Guardians | Guardians can replace both keys after a delay of 7 to 90 days that the owner can cancel. A vault is reported locked only when every guardian is itself a locked vault |
+| Agents | A quantum agent signs its own calls with HSS, and a relayer it names sends them. The MCP server makes a quantum agent's keys with one command |
+
+The [post-quantum guide](https://docs.mortiseagentvault.xyz/start/post-quantum/) walks through the phrase, the
+browser's signing record, restores, key changes and recovery.
+
+## The gas tank
+
+Owner commands are ERC-4337 user operations, and a vault can pay their gas from its own gas tank instead of its
+own ETH. Each vault gets its own small paymaster: the owner fills it with ETH and caps what it pays per operation
+and per day. It needs no stake and no signing server, no other vault's gas money sits with it, and its ETH can
+only go back to the vault or to an address the owner registered. A pauser or a guardian can freeze it, or empty
+it into the vault, at any time. The timelock needs paymaster-only mode, and the tank is the vault's own paymaster
+for it. More in the
+[gas tank guide](https://docs.mortiseagentvault.xyz/start/gas-tank/).
+
+## Modules
+
+Each module plugs into any vault and comes out in one owner command. Adapters carry an agent's actions to a
+protocol; strategy modules propose actions on their own, through the same Gate.
+
+| Job | Module | Venues | What it does |
+|---|---|---|---|
+| Trade | Swaps | Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero, Sushi, 1inch | Never below the owner's swap rate |
+| | Launch curves | Pons, Flap | Bonding curve buys and sells |
+| | Wrap ETH | | Inside the vault only |
+| Earn | Lend | Morpho Blue, Kaskad (Aave v3), Lista, Priors | In markets the owner allows |
+| | Yield vaults | ERC-4626, Beefy | Deposit and redeem |
+| | Fixed yield | Pendle PT | Buy, sell or redeem at maturity |
+| | Liquidity | Uniswap v3 and v4, Aero | Inside the owner's price band |
+| | Borrow | Morpho Blue, Priors | Under the limits the owner sets |
+| Run on its own | DCA | | Buys on a schedule |
+| | Scheduled tasks | Chainlink prices | At a time, on an interval or at a price: recurring payments, take-profit and stop-loss |
+| | Rebalance | Chainlink prices | Back to target weights |
+| | Auto-compound | | Earned fees back into the position |
+| Move and pay | Bridges | Across, LayerZero, Chainlink CCIP | On routes the owner lists |
+| | x402 payments | Through the Mortise escrow | Pays sellers the owner lists, per call |
+| | Perps margin | Lighter | Withdrawals land in the vault |
+| | Transfers | | To recipients the owner lists |
+| Agents and family | Agent keys | | Expiry, adapters, limits |
+| | Sub-vaults | | One per agent or strategy, run by the parent |
+| | Family transfers | | Between the owner's vaults only |
+| | Agent identity | ERC-8004 | Owned by the vault |
+| Keep it yours | Post-quantum lock | HSS, NIST SP 800-208 | A second key on every owner command |
+| | Gas tank | | Pays owner commands within daily limits |
+| | Multisig root | | Up to ten keys and passkeys, M of N |
+| | Guardian recovery | | Waits 7 days or more |
+| | Timelock | | A delay on changes that widen access |
+| | Price breaker | Chainlink prices | Pauses when a price leaves the owner's band |
+| | Emergency pause | | Stops every agent and module at once |
+
+Every module, with its market and address, is in the
+[module reference](https://docs.mortiseagentvault.xyz/reference/modules/).
+
+## For agents
+
+The MCP server gives an AI agent the vault's tools and holds only the agent's own key. It refuses to start with
+a root or guardian key, reads the agent's limits and simulates every action before it sends it.
+
+```json
+{
+  "mcpServers": {
+    "mortise": {
+      "command": "npx",
+      "args": ["-y", "@mortiseagentvault/mcp"],
+      "env": { "MORTISE_VAULT": "0xYourVault", "MORTISE_AGENT_KEY_FILE": "/path/to/agent.key" }
+    }
+  }
+}
+```
+
+To run the agent with a post-quantum key, make its keys on the machine it runs on:
+
+```bash
+npx -y @mortiseagentvault/mcp quantum-new ~/.mortise
+```
+
+It writes a new 24-word phrase and a relayer key, both mode 600, and prints the agent's address for the owner to
+enable in the Gate. The [agent guide](https://docs.mortiseagentvault.xyz/agents/mcp/) and the
+[MCP README](mcp/README.md) cover every tool and setting.
+
+## For developers
+
+```bash
+npm install @mortiseagentvault/sdk viem
+```
+
+| Package | For |
+|---|---|
+| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; vaults born locked with HSS signing from a backup phrase, gas tanks and quantum agents; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, simulation and execution |
+| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent |
+
+Both packages are published as bundles with no runtime dependencies. Root user operations go through an
+ERC-4337 bundler for EntryPoint v0.7 (Alchemy's serves Robinhood Chain) or straight to the EntryPoint from an
+ordinary account. The [SDK quickstart](https://docs.mortiseagentvault.xyz/developers/sdk/) builds a vault and
+an agent in a few calls, and [writing a module](https://docs.mortiseagentvault.xyz/developers/modules/) shows
+how a new adapter plugs into the Gate.
+
+## Proven on mainnet
+
+Every part below ran on Robinhood Chain mainnet with real funds, through Alchemy's bundler where a user operation
+was involved.
+
+| Run | What happened |
+|---|---|
+| Core | A vault created by its first user operation, an agent set up, ETH wrapped and unwrapped through the Gate from the MCP server, a deposit through the router and a withdrawal; then from the app, vault [`0x33fB…479B`](https://robinhoodchain.blockscout.com/address/0x33fBFd5d7777a348223d4dcC989b0F732D94479B) created, funded and withdrawn |
+| Modules | Vault [`0xCC1C…e356`](https://robinhoodchain.blockscout.com/address/0xCC1C3149CfAc4A6b8A9DBd8B7317B6dD3628e356): ETH swapped to cbBTC, cbBTC bridged to Base through Chainlink CCIP, USDG sent to Ethereum through LayerZero and delivered, USDG deposited to Lighter and withdrawn straight back to the vault, and an x402 payment settled through the escrow by a facilitator running the official `@x402/evm` package |
+| Post-quantum lock | Vault [`0x63dE…4066`](https://robinhoodchain.blockscout.com/address/0x63dE6BE34BffaE67d1b7CabAE5817Da3F9E74066), born locked, ran a root operation with its wallet signature and its HSS signature ([tx](https://robinhoodchain.blockscout.com/tx/0x838f8286484b4d9239f0716629e09c5496d6d2700e9b98e103737fe19e786305)) |
+| Gas tank | The same vault's own tank paid a hybrid-signed root operation within its caps, the vault paying no gas ([tx](https://robinhoodchain.blockscout.com/tx/0x9676c7d5f0d6384f023998d184472bd233e2d9f7159d6ba7b1752fbe3b493df4)) |
+| SDK and MCP 0.3.0 | The vault ran a root operation signed by the SDK and paid by its tank ([tx](https://robinhoodchain.blockscout.com/tx/0x776c19a5292ee84cdfad61ac76bb1e9ff8417dc8dcf1f790b9794556dec0ed32)); the MCP server, as a new quantum agent whose calls a relayer sends, wrapped and unwrapped ETH through the Gate ([wrap](https://robinhoodchain.blockscout.com/tx/0x3182225037c0806e1597345befcae9cf57fd677dec0c97fe85de5f7ee3d12f46), [unwrap](https://robinhoodchain.blockscout.com/tx/0xba4e567b8233a05369b0cac3925678371e17acff3babbf0b1ab395835eb08967)) |
+| App with the post-quantum key | Vault [`0xf63F…0dBb`](https://robinhoodchain.blockscout.com/address/0xf63F1b66C411878494CA4Bf2BDBf50319d910dBb), created from the app with a wallet key and a post-quantum key, its setup in the same operation: withdrawals paid by its gas tank, the phrase restored on a second device and back in the browser with each restore retiring the other, a key change, and a guardian recovery cancelled from the app |
 
 ## What the owner controls
 
@@ -103,7 +238,7 @@ flowchart TB
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Adapters | Which protocol connectors each agent or module may use. |
 | Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Morpho Blue market to borrow on with its loan-to-value ceiling, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, the vault's Lighter account, the ERC-8004 identity registry, an ERC-4626 vault, a recipient for each token, an x402 payee, an Across route (destination chain, recipient, tokens and lowest rate), a LayerZero route (destination, recipient, lowest rate and highest fee), a CCIP route (destination chain, recipient, token and highest fee), and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
-| Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, where each limit is what the owner accepts to lose per period. |
+| Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, with each limit sized to its budget. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3, Uniswap v4 and Aero liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |
 | Strategy modules | Automations that propose actions on their own: tasks on a schedule or a Chainlink price, rebalancing between two tokens, dollar-cost averaging, compounding liquidity fees into their positions. A module learns who triggered it and accepts only the keeper the owner named; its actions pass the same checks as an agent's. |
@@ -128,6 +263,124 @@ flowchart TB
 | I8 | Open trading never lifts a limit or a swap rate the owner set: a token with no limit cannot be spent, and an open floor applies only to pairs with no rate in either direction, ETH and WETH counted as one. |
 | I9 | Only its parent runs a sub-vault, never the parent's agents, and the parent can never lose that control: a sub-vault never calls itself, Safe7579 or the module that holds it, so its modules never change. |
 | I10 | On a vault that `MortiseQuantumCheck.isLocked` reports locked, no root operation runs and no ERC-1271 message is valid without the hash-based key, and no module or Safe entry outside the lock's set can act for it: an operation needs a valid HSS signature over it as well as the root's keys, a message only answers if such an operation approved its digest, and each one-time key signs once, never again on the same vault. The one other way to replace the root is guardian recovery, by guardians that are locked vaults with a root of their own, never sub-vaults, after the delay; while any guardian approval stands, the vault is not reported locked. |
+
+## Deployed contracts
+
+Robinhood Chain mainnet, chain id 4663. Every Mortise contract is deployed once and never upgraded, and the source
+of each one, Safe7579 included, is verified on [Sourcify](https://sourcify.dev). The full record is
+[`deployments/4663.json`](deployments/4663.json).
+
+| Contract | Role | Address |
+|---|---|---|
+| MortiseFactory | Creates vaults at an address fixed by the root and a salt | [`0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8`](https://robinhoodchain.blockscout.com/address/0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8) |
+| MortiseSetup | Installs Safe7579, the root validator and the Gate as a vault is created | [`0x0085085ce5771B03Fb0E9f4DbA802189cb9F9Dc5`](https://robinhoodchain.blockscout.com/address/0x0085085ce5771B03Fb0E9f4DbA802189cb9F9Dc5) |
+| MortiseRootValidator | The root: one to ten keys or passkeys, guardians and recovery | [`0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC`](https://robinhoodchain.blockscout.com/address/0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC) |
+| MortiseGate | The policy engine every agent and module action passes | [`0x5713DF62cFa2dACe935fc207543817dd6348b567`](https://robinhoodchain.blockscout.com/address/0x5713DF62cFa2dACe935fc207543817dd6348b567) |
+| MortiseTimelock | A delay on every change that widens what the vault allows | [`0x45d02022232D78AA78716B837DDD63fb57Af40Be`](https://robinhoodchain.blockscout.com/address/0x45d02022232D78AA78716B837DDD63fb57Af40Be) |
+| MortiseSubVaults | Creates sub-vaults and lets their parent run them | [`0x7d42FD334B2e342234eb47c0Caf4b3012260F81b`](https://robinhoodchain.blockscout.com/address/0x7d42FD334B2e342234eb47c0Caf4b3012260F81b) |
+| MortiseSigner | ERC-1271 signing by the root, bound to one vault through ERC-7739 | [`0x4b26cb1c6f31d1749F741cC7dF5e25B4CbfF827a`](https://robinhoodchain.blockscout.com/address/0x4b26cb1c6f31d1749F741cC7dF5e25B4CbfF827a) |
+| MortiseDepositRouter | Deposits of ETH or any ERC-20, 0.1% fee, never above 0.5% | [`0x34f6Da2b9EE2e97d77b0320B05A1584804f4D89d`](https://robinhoodchain.blockscout.com/address/0x34f6Da2b9EE2e97d77b0320B05A1584804f4D89d) |
+| UniswapV3Adapter | Swaps on Uniswap v3 | [`0x61DCf90FeE816EbD025766663cDF0598AE916f79`](https://robinhoodchain.blockscout.com/address/0x61DCf90FeE816EbD025766663cDF0598AE916f79) |
+| UniswapV3LiquidityAdapter | Uniswap v3 liquidity inside the price band | [`0x6581543E5b0b42E3dD066e1eF6AF4C6a60309aF2`](https://robinhoodchain.blockscout.com/address/0x6581543E5b0b42E3dD066e1eF6AF4C6a60309aF2) |
+| UniswapV4Adapter | Swaps on Uniswap v4, hooked pools included | [`0x0A2C90C1CF8a827515971d9913E988f716DF73f6`](https://robinhoodchain.blockscout.com/address/0x0A2C90C1CF8a827515971d9913E988f716DF73f6) |
+| UniswapV4LiquidityAdapter | Uniswap v4 liquidity inside the price band | [`0x0Af90790a50295D396408a71F9cCC7b49bF4ec19`](https://robinhoodchain.blockscout.com/address/0x0Af90790a50295D396408a71F9cCC7b49bF4ec19) |
+| PonsV2Adapter | Buys and sells on Pons V2 bonding curves | [`0x16Cb81C4C61FA7064D7325B8fA344E45833A391D`](https://robinhoodchain.blockscout.com/address/0x16Cb81C4C61FA7064D7325B8fA344E45833A391D) |
+| PonsV2Trader | Routes each Pons V2 trade to its token's curve | [`0x86775d6Ce307aAc55a42eB86612FC2b3aB55677a`](https://robinhoodchain.blockscout.com/address/0x86775d6Ce307aAc55a42eB86612FC2b3aB55677a) |
+| FlapAdapter | Buys and sells through the Flap Portal | [`0x869bb75F26D03a4B23952f1A29960bE015eE2bDa`](https://robinhoodchain.blockscout.com/address/0x869bb75F26D03a4B23952f1A29960bE015eE2bDa) |
+| MorphoBlueAdapter | Supply and withdraw on Morpho Blue | [`0xA972dF5d1196f5a0247de2d81fDAf801796C1D16`](https://robinhoodchain.blockscout.com/address/0xA972dF5d1196f5a0247de2d81fDAf801796C1D16) |
+| Erc4626Adapter | Deposits into ERC-4626 vaults | [`0xD4d2827b2a8580bd6DbF2F0Bdcce239F795aAa61`](https://robinhoodchain.blockscout.com/address/0xD4d2827b2a8580bd6DbF2F0Bdcce239F795aAa61) |
+| TransferAdapter | Transfers to listed recipients | [`0x9171159781C91133009EEfEb528397b256aEf347`](https://robinhoodchain.blockscout.com/address/0x9171159781C91133009EEfEb528397b256aEf347) |
+| WethAdapter | Wraps and unwraps ETH | [`0xcb7EE95d267676Cc875a64A293A353604d497F30`](https://robinhoodchain.blockscout.com/address/0xcb7EE95d267676Cc875a64A293A353604d497F30) |
+| AcrossAdapter | Bridges through Across on listed routes | [`0x3716d6CD2D06CEC9a1e9067eaEdD2D2F7467bD21`](https://robinhoodchain.blockscout.com/address/0x3716d6CD2D06CEC9a1e9067eaEdD2D2F7467bD21) |
+| FamilyTransferAdapter | Transfers between linked vaults | [`0x398f4003F11197d70744D14423114D81280B5042`](https://robinhoodchain.blockscout.com/address/0x398f4003F11197d70744D14423114D81280B5042) |
+| DcaModule | The same swap on a schedule | [`0xC319309684725a0cF3F712F630A9e7c63ACE345a`](https://robinhoodchain.blockscout.com/address/0xC319309684725a0cF3F712F630A9e7c63ACE345a) |
+| AutomationModule | Scheduled, recurring and price-triggered tasks | [`0x2aFf436334EbcafA4233363fcAf95bFE63219d7d`](https://robinhoodchain.blockscout.com/address/0x2aFf436334EbcafA4233363fcAf95bFE63219d7d) |
+| RebalanceModule | Keeps two tokens at target weights | [`0xe6e501a2A6422587E8c81813B805D52B4b4fFc57`](https://robinhoodchain.blockscout.com/address/0xe6e501a2A6422587E8c81813B805D52B4b4fFc57) |
+| UniswapV2Adapter | Swaps on Uniswap v2 | [`0x41D0Be363De3b05F4A3C94820B690b1851A8a1Ed`](https://robinhoodchain.blockscout.com/address/0x41D0Be363De3b05F4A3C94820B690b1851A8a1Ed) |
+| PancakeV3Adapter | Swaps on PancakeSwap v3 | [`0xe35C76466C723C88E75B12469E813488065b6Eab`](https://robinhoodchain.blockscout.com/address/0xe35C76466C723C88E75B12469E813488065b6Eab) |
+| PancakeInfinityAdapter | Swaps on PancakeSwap Infinity | [`0x1e403cf84375845216EB8335C84724033FB4FE44`](https://robinhoodchain.blockscout.com/address/0x1e403cf84375845216EB8335C84724033FB4FE44) |
+| AeroSlipstreamAdapter | Swaps on Aero | [`0x8Ef073497C2782b31Bd691A8230FDcc6E9c1Aa0C`](https://robinhoodchain.blockscout.com/address/0x8Ef073497C2782b31Bd691A8230FDcc6E9c1Aa0C) |
+| OneInchAdapter | Swaps through 1inch | [`0xBBf54683bEa7964D4F54F68e61F50053e4a348FF`](https://robinhoodchain.blockscout.com/address/0xBBf54683bEa7964D4F54F68e61F50053e4a348FF) |
+| SushiAdapter | Swaps through Sushi | [`0xF03FDF71b37473865B7aee99ff1349458efE6bD1`](https://robinhoodchain.blockscout.com/address/0xF03FDF71b37473865B7aee99ff1349458efE6bD1) |
+| ListaLendingAdapter | Supply and withdraw on Lista Lending | [`0x91880854d8738564FcC681E2A14CD9186e7a0508`](https://robinhoodchain.blockscout.com/address/0x91880854d8738564FcC681E2A14CD9186e7a0508) |
+| AaveV3Adapter | Supply and withdraw on Kaskad (Aave v3) | [`0x3b1e415443ccBB11c5B0e64a71A33c6F3Ab70989`](https://robinhoodchain.blockscout.com/address/0x3b1e415443ccBB11c5B0e64a71A33c6F3Ab70989) |
+| PriorsAdapter | Lending to and borrowing from Priors | [`0xc7FB4a6B54b3ba55E31A7F58bA5d45169B2A6Fe9`](https://robinhoodchain.blockscout.com/address/0xc7FB4a6B54b3ba55E31A7F58bA5d45169B2A6Fe9) |
+| BeefyAdapter | Beefy CLMs and vaults | [`0x61dB2eFA7561A9b99E3226d118b5Db9b7F63b92a`](https://robinhoodchain.blockscout.com/address/0x61dB2eFA7561A9b99E3226d118b5Db9b7F63b92a) |
+| PendleAdapter | Fixed yield with Pendle PT | [`0xe7B2BbFc3b2d5eE81991043A1FE35B52D86Fa249`](https://robinhoodchain.blockscout.com/address/0xe7B2BbFc3b2d5eE81991043A1FE35B52D86Fa249) |
+| AeroLiquidityAdapter | Aero liquidity inside the price band | [`0x61DF34fE62a3276D819EA9D599479615b63a1DB0`](https://robinhoodchain.blockscout.com/address/0x61DF34fE62a3276D819EA9D599479615b63a1DB0) |
+| LighterAdapter | USDG margin in the vault's own Lighter account | [`0xEE4CBD35bA70cd69d71D3b130f142b1886f7F67a`](https://robinhoodchain.blockscout.com/address/0xEE4CBD35bA70cd69d71D3b130f142b1886f7F67a) |
+| LayerZeroOftAdapter | USDG through LayerZero on listed routes | [`0x61FE2335508cB2Cf818b173d6900bAE8cC720eAf`](https://robinhoodchain.blockscout.com/address/0x61FE2335508cB2Cf818b173d6900bAE8cC720eAf) |
+| CcipAdapter | Tokens through Chainlink CCIP on listed routes | [`0xfA875b19C28d32eeebfc5cE2d33dF1Df634f06e9`](https://robinhoodchain.blockscout.com/address/0xfA875b19C28d32eeebfc5cE2d33dF1Df634f06e9) |
+| MorphoBorrowAdapter | Borrowing on Morpho Blue under the owner's ceiling | [`0xA89b35F26466d28D4270B728DA6B6643888707f0`](https://robinhoodchain.blockscout.com/address/0xA89b35F26466d28D4270B728DA6B6643888707f0) |
+| Erc8004Adapter | An ERC-8004 agent identity owned by the vault | [`0x40714A05fF27C0fF24106299b1b584BCaedAa76b`](https://robinhoodchain.blockscout.com/address/0x40714A05fF27C0fF24106299b1b584BCaedAa76b) |
+| MortiseX402Escrow | Stands as the payer of x402 payments through ERC-1271 | [`0x0fCB7f2e7023e94eCD7c31D831b3f172931723e1`](https://robinhoodchain.blockscout.com/address/0x0fCB7f2e7023e94eCD7c31D831b3f172931723e1) |
+| X402Adapter | Funds x402 payments to listed payees | [`0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb`](https://robinhoodchain.blockscout.com/address/0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb) |
+| MortisePauseGuard | Watchers and Chainlink price bounds that pause the vault | [`0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0`](https://robinhoodchain.blockscout.com/address/0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0) |
+| CompoundModule | Puts liquidity fees back into their positions | [`0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0`](https://robinhoodchain.blockscout.com/address/0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0) |
+| MortiseQuantumLock | The root of a locked vault: its keys and an HSS signature on every root operation | [`0x5fB0b325d51849ddDA549f4FE893581a30ce1664`](https://robinhoodchain.blockscout.com/address/0x5fB0b325d51849ddDA549f4FE893581a30ce1664) |
+| MortiseSetup (quantum lock) | Sets up vaults born locked | [`0xfB0135aD755F8b718317a05A31Efc127D07e45F5`](https://robinhoodchain.blockscout.com/address/0xfB0135aD755F8b718317a05A31Efc127D07e45F5) |
+| MortiseFactory (quantum lock) | Creates vaults born locked | [`0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A`](https://robinhoodchain.blockscout.com/address/0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A) |
+| MortiseSigner (quantum lock) | ERC-1271 for locked vaults, for digests approved on chain | [`0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592`](https://robinhoodchain.blockscout.com/address/0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592) |
+| MortiseTimelock (quantum lock) | The timelock of locked vaults | [`0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993`](https://robinhoodchain.blockscout.com/address/0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993) |
+| MortiseQuantumCheck | Answers on chain whether a vault is locked | [`0x92d006B925556335FfF36A5169B254E8E8692941`](https://robinhoodchain.blockscout.com/address/0x92d006B925556335FfF36A5169B254E8E8692941) |
+| MortiseQuantumAgentFactory | Creates quantum agents that sign with HSS | [`0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131`](https://robinhoodchain.blockscout.com/address/0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131) |
+| MortiseGasTanks | One gas tank paymaster per vault | [`0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A`](https://robinhoodchain.blockscout.com/address/0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A) |
+
+`script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every Mortise contract, through the Safe
+singleton factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its
+constructor arguments and the salt, so it is the same whoever sends the transactions. The contracts went live
+from commit `5fbb21f` in blocks 127492191 to 127492427, the 21 added since from commit `344a51c` in blocks
+128638726 to 128638841, the quantum lock from commit `538df70` in blocks 129077011 to 129077031, and the gas
+tanks from commit `8136f96` in block 129417642, all by the same script. The deposit router's owner is
+`0x7441f34bE1d3aCD537c62f8F1a524FF258147E32` and its fees go to `0x3c631944b878276B21971bDc6533511138dC3070`.
+Run again with the same router owner and fee recipient, the script deploys nothing:
+
+```bash
+MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \
+  forge script script/MortiseDeploy.s.sol --rpc-url <rpc-url> --broadcast
+```
+
+### Contracts Mortise builds on
+
+All on Robinhood Chain mainnet. Safe7579 v2.0.0 is deployed by the Mortise deployment script from its official
+release artifact, at its canonical address.
+
+| Contract | Address |
+|---|---|
+| Safe 1.4.1 SafeL2 singleton | `0x29fcB43b46531BcA003ddC8FCB67FFE91900C762` |
+| SafeProxyFactory 1.4.1 | `0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67` |
+| Safe7579 v2.0.0 | `0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003` |
+| EntryPoint v0.7 | `0x0000000071727De22E5E9d8BAf0edAc6f37da032` |
+| Permit2 | `0x000000000022D473030F116dDEE9F6B43aC78BA3` |
+| Uniswap Universal Router 2.1.2 | `0x204FAca1764B154221e35c0d20aBb3c525710498` |
+| Morpho Blue | `0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010` |
+| Across SpokePool | `0xD29C85F15DF544bA632C9E25829fd29d767d7978` |
+| Uniswap v3 factory | `0x1f7d7550B1b028f7571E69A784071F0205FD2EfA` |
+| Uniswap v3 NonfungiblePositionManager | `0x73991a25c818bf1f1128DEAAb1492D45638De0D3` |
+| Uniswap v4 PoolManager | `0x8366a39CC670B4001A1121B8F6A443A643e40951` |
+| Uniswap v4 PositionManager | `0x58daec3116aae6D93017bAAea7749052E8a04fA7` |
+| WETH | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` |
+| Pons V2 launch factory | `0x7eD598BcEf8bd9Edd8C97A195C6d13f40801EC7e` |
+| Flap Portal | `0x26605f322f7fF986f381bB9A6e3f5DAb0bEaEb09` |
+| Uniswap v2 factory | `0x8bcEaA40B9AcdfAedF85AdF4FF01F5Ad6517937f` |
+| PancakeSwap Universal Router | `0x57fc55F719DF19B4b90A03F9D78E1177D002E504` |
+| PancakeSwap Permit2 | `0x31c2F6fcFf4F8759b3Bd5Bf0e1084A055615c768` |
+| PancakeSwap v3 factory | `0x0BFbCF9fa4f9C56B0F40a671Ad40E0805A091865` |
+| PancakeSwap Infinity CL pool manager | `0xeE04c68742e6Bf434bE8039580D2e89BBE55bc6f` |
+| Aero SwapRouter | `0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418` |
+| Aero CL factory | `0xc63d7338c178e805c544B8f897066bD3BBcBE136` |
+| 1inch AggregationRouterV6 | `0x5A705DE8982235a7fa45bB83dCaCf03a211389C7` |
+| Sushi RedSnwapper | `0x8E6fD69A77e88ee20Ba4B4fBd59DfCDA3EC0E98A` |
+| Lista Lending (Moolah) | `0xE4153Eb04417bE05b8d6B2222E4Cdd8AE674ee76` |
+| Kaskad (Aave v3) Pool | `0x91D1D9294a5e735746FA3e68BF88286cA6c485d5` |
+| Priors CreditPoolV2 | `0x281210097f0de7A8FB6F87310AF0f089c9C8DE21` |
+| Pendle Router v4 | `0x888888888889758F76e7103c6CbF23ABbF58F946` |
+| Pendle market factory | `0x544BF81c855AE84c1e8b65d5E38770898D01EeE2` |
+| Aero NonfungiblePositionManager | `0x4857DB576eE0e45F10525eC59527BfD10beeC60b` |
+| Lighter (ZkLighter) | `0x94bAB9693Ba2f6358507eFfcbd372b0660AFfF9d` |
+| USDG OFT (LayerZero) | `0x0d54755f5106BfdB43f7a35f5D49a23F940628d1` |
+| Chainlink CCIP Router | `0x06fC836cf9839B1cd891C440A0a45242DA6Ae1c9` |
+| ERC-8004 IdentityRegistry | `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` |
 
 ## Repository layout
 
@@ -269,8 +522,8 @@ npm run check:packages
   and period, checks the swap rate for swaps, and requires every ERC-20 approval and every approval on
   Uniswap's Permit2 in the batch to be back at zero. With open trading, an agent may also use markets
   the owner never listed and swap pairs the owner never priced; the limits and every rate the owner set
-  still hold. Open markets on Uniswap v4, PancakeSwap Infinity or Morpho Blue include pools and markets
-  the agent may have created, so they are bounded only by the limits. Agents act until a time the owner
+  still hold. Open markets on Uniswap v4, PancakeSwap Infinity or Morpho Blue reach every pool and market
+  there, and the limits bound them. Agents act until a time the owner
   sets, and a pause freezes every agent and module of the vault. Settings are stored per vault and per
   install, so a vault that removes and reinstalls the Gate starts from empty settings.
 - `MortiseTimelock`: an optional ERC-7579 hook that checks every root user operation. Tightening the
@@ -282,9 +535,7 @@ npm run check:packages
   scheduled first and runs once, after the delay and before the schedule expires. It installs only
   in paymaster-only mode, since gas is paid before any hook runs. A stolen root key therefore cannot
   move funds out before the delay ends, while the owner can move everything to a registered address
-  at once and clear the thief's schedules until the guardians replace the key. Approvals the vault
-  granted before the hook was installed stay usable, and so do message hashes approved before it through
-  Safe's own approved-hash path; installing the hook does not revoke them.
+  at once and clear the thief's schedules until the guardians replace the key.
 - `MortiseGasTanks`: one gas tank per vault, for paymaster-only mode. A tank is a small paymaster that pays only
   its own vault's user operations, from its own EntryPoint deposit, so no vault's gas money sits with another's. It
   needs no stake and no signing server: while an operation is validated it touches only storage keyed by the vault,
@@ -300,18 +551,12 @@ npm run check:packages
   quantum recovery is pending. Only the vault lifts a freeze, once the pause and any quantum recovery are over.
   A frozen tank still pays, within the caps, for the single calls that lead out of it: lifting the freeze or the
   pause, sending the tank's ETH to the vault or a registered address, scheduling or cancelling in the timelock,
-  cancelling a recovery and replacing the guardians. Those calls need only the root key, so a stolen root key can
-  keep spending up to the daily cap each day. `emptyTank` ends that: it freezes the tank and sends all of it back
+  cancelling a recovery and replacing the guardians. `emptyTank` freezes the tank and sends all of it back
   to the vault without needing gas from it. The pauser and the guardians can call it at any time, and anyone can
   while the vault is paused at the Gate or a quantum recovery is pending, so an owner without either pauses the
   vault, which runs at once (paid by the tank, or by another sponsor if the day's cap is used up), and then empties
-  the tank from any wallet. Under the timelock, ETH sent back to the vault cannot pay gas again until the tank is
-  refilled from outside, which anyone can do by sending it ETH. Whoever may empty the tank, the pauser, a guardian
-  or anyone while the vault is halted, can stall the vault's operations this way, but the ETH only ever goes to the
-  vault.
-  For the same reason the tank cannot be the owner's only sponsor against a
-  stolen root: the timelock's defence needs a sponsor that accepts operations the root key alone cannot authorize,
-  or guardians. The Gate's pause and the ECDSA root's recoveries are stored where a paymaster without stake may not
+  the tank from any wallet. Anyone can refill a tank by sending it ETH, and an emptied tank's ETH only ever goes to the
+  vault. The Gate's pause and the ECDSA root's recoveries are stored where a paymaster without stake may not
   read them, which is why they reach the tank through a freeze. A tank does not pay for an operation that creates
   its vault.
 - Families: a vault proposes a parent and the parent accepts it, one level deep. Either side can
@@ -359,14 +604,13 @@ npm run check:packages
   that reverts as a whole: Safe7579 refuses to install a module twice, so the pair only runs when the module was not
   installed, and it clears what an agent left by calling the module's onInstall as the vault. Removing the lock
   marks the vault as well, and a vault without the lock is never reported locked anyway. The lock only takes a root
-  from a vault that lists it as a validator, so a sub-vault's agent cannot give the sub-vault one. The set is fixed
-  for each lock deployment, so a later version of one of these modules is outside it. Guardians replace both keys at
+  from a vault that lists it as a validator, so a sub-vault's agent cannot give the sub-vault one. Guardians replace both keys at
   once: the new root they approve carries a new HSS key. ERC-1271 spends no one-time key: the lock's signer answers
   only for digests the vault approved on chain with `approveDigest` in a root operation, and every key change,
   uninstall or recovery voids them. Installed on a vault that already has a hook, the lock starts in paymaster-only
   mode. An existing vault moves to the lock in one root operation that installs it and uninstalls
-  `MortiseRootValidator` and the old signer; every operation after that needs both signatures, but the check below
-  cannot vouch for what its earlier ECDSA root did, so a vault created with the lock is the one reported locked.
+  `MortiseRootValidator` and the old signer; every operation after that needs both signatures, and the check below
+  reports locked the vaults created with the lock, whose whole history it can vouch for.
 - `MortiseQuantumAgent`: an agent that signs with HSS instead of ECDSA, for owners who want the same protection on
   an agent. The owner enables the agent contract in the Gate like any agent. Each Gate call it forwards needs an HSS
   signature over the chain id, the agent's address, a deadline, the gas the Gate call gets, the relayer allowed to
@@ -376,8 +620,7 @@ npm run check:packages
   reason is kept, so recording it always fits in a transaction. The Gate gets exactly the signed gas: a sender that
   gives less makes the whole call revert, and nothing is spent. Naming a relayer keeps the choice of when the call
   runs with that relayer, which must be an account no one else can make call the agent: an EOA, or a contract with
-  its own access control. A call signed for any sender can be sent by whoever holds it at a moment the Gate refuses
-  it, while its reentrancy lock is held or after a price moved, which spends its index. A key rotation has no
+  its own access control. A key rotation has no
   deadline or relayer, so it is signed only to be sent at once. `MortiseQuantumAgentFactory` creates one at an
   address fixed by its key. Agents that keep ECDSA keys stay bounded by their limits as before.
 - `MortiseQuantumCheck`: `isLocked(vault)` tells, on chain, whether the vault's own command surface, its validators,
@@ -390,31 +633,12 @@ npm run check:packages
   sub-vault module, its validators are the lock (initialized) and the lock's signer only, no guardian approval is
   pending, and every guardian is itself a locked vault with a root of its own (guardians may guard each other),
   never a sub-vault (a sub-vault's Gate does not refuse the lock as a target); or it is a sub-vault the sub-vault
-  module created and its parent is locked. Registered withdrawal addresses of the timelock are not checked: the
-  timelock cannot list them, and a withdrawal to them still needs both signatures.
+  module created and its parent is locked.
 
   What the lock covers: every root operation and every ERC-1271 message of the vault, and through the check, its
-  validators, modules and Safe layer. What it does not cover: Robinhood Chain itself, the tokens the vault holds and
-  their issuers, bridges, the bundler or paymaster that carries the operation, and grants a root operation made and
-  left in place: token approvals, Gate agents and modules (ECDSA agents stay bounded by their limits) and family
-  links. Changing the keys does not undo those grants, so a vault taken over from someone else, or one whose two
-  keys were both exposed, is best emptied into a new vault born locked: operations signed in advance can also
-  outlast a key change. A guardian approval is not such a grant: while one stands the check reports the vault not
-  locked; `setRootKey` cancels it and `setQuantumKey` keeps it. A guardian can approve again after each cancel and
-  so keep the vault reported not locked; the remedy is to set the guardians again without it. To install the
-  sub-vault module or the timelock on a locked vault, put the module's onUninstall right before its installModule in
-  one batch that reverts as a whole (default mode, not try): on a vault where nothing was left the call does
-  nothing, and an agent that called the module's onInstall first cannot make the install fail. To remove the
-  timelock from a locked vault, schedule its uninstall through the vault rather than calling its onUninstall
-  directly, which marks the vault. The Safe layer's sealed owner has no key at all; finding one for its address
-  would take a search of about 2^80 steps even for a quantum computer. Use one HSS key for each vault and each agent
-  on each chain, derived for it, and never the same key for a vault and an agent: each contract remembers its own
-  indices, so a key shared between two of them could sign the same index twice. The signer keeps its own count of
-  used indices and never takes it from the chain, since a signature sent but never included still shows its leaf.
-  With the timelock on, cancelling a guardian recovery waits for the timelock's delay like any root change, so keep
-  that delay shorter than the guardians' delay. Verifying uses the SHA-256 precompile at `0x02`, since no chain
-  offers a post-quantum signature precompile yet; on Robinhood Chain the 5,076-byte signature also adds its share of
-  the parent chain's data fee.
+  validators, modules and Safe layer. The Safe layer's sealed owner has no key at all; finding one for its address
+  would take a search of about 2^80 steps even for a quantum computer. Verifying uses the SHA-256 precompile at
+  `0x02`.
 - `UniswapV4Adapter`: exact-input single-pool swaps through Universal Router 2.1.2 (`V4_SWAP` with
   `SWAP_EXACT_IN_SINGLE`, `SETTLE_ALL`, `TAKE_ALL`), so the output is paid to the vault. ERC-20
   input is approved to Permit2 and through Permit2 to the router for exactly the amount, both spent
@@ -435,7 +659,7 @@ npm run check:packages
   looks up each token's curve, pays it and passes the output and any refund straight to the vault; it
   holds nothing between calls. The market is the curve.
 - `FlapAdapter`: buys and sells through the Flap Portal, which routes to the bonding curve or the DEX
-  after graduation and pays the vault. The Portal is an upgradeable contract run by the Flap team. The
+  after graduation and pays the vault. The
   market is the token pair.
 - `UniswapV3LiquidityAdapter`: opens, increases, decreases, collects and burns Uniswap v3 positions through the
   official NonfungiblePositionManager. The vault owns every position and receives what it pays out. Opening,
@@ -447,8 +671,8 @@ npm run check:packages
   payroll, payments or a cold wallet. `WethAdapter` wraps and unwraps ETH.
 - `AcrossAdapter`: bridges an ERC-20 through the Across SpokePool on a listed route. The output must be at
   least the route's rate, and the vault is the depositor, so under Across's rules only it can change a
-  deposit and a deposit that expires is refunded to it. The SpokePool is an upgradeable proxy run by the
-  Across team, and a deposit's quote time must be recent, so a bridge is prepared shortly before it runs.
+  deposit and a deposit that expires is refunded to it. A deposit's quote time must be recent, so a bridge is prepared
+  shortly before it runs.
 - `UniswapV2Adapter`: exact-input swaps on one pair of the official Uniswap v2 factory through Universal
   Router 2.1.2 (`V2_SWAP_EXACT_IN`), paid to the vault. ETH is wrapped in the router and ETH output is
   unwrapped to the vault; an ERC-20 input is approved to Permit2 and through Permit2 to the router for exactly
@@ -473,13 +697,13 @@ npm run check:packages
 - `OneInchAdapter`: swaps through the 1inch AggregationRouterV6 with calldata from the 1inch Swap API, `swap`
   and the `unoswap` family. It reads the calldata before anything runs: the output must go to the vault, the
   router must take exactly the declared amount, Permit2, partial fills and Uniswap v3 hops are refused, and
-  the pair must have a swap rate in the Gate, even with an open floor. The route is chosen off-chain, so the
-  swap rate, not the route, bounds the price: an agent can trade at any price down to that rate. The market is
+  the pair must have a swap rate in the Gate, even with an open floor. The route is chosen off-chain, and the
+  swap rate, not the route, bounds the price. The market is
   the token pair in its direction.
 - `SushiAdapter`: swaps through Sushi's RedSnwapper, the contract the Sushi Swap API routes through on
   Robinhood Chain, with calldata from that API. Only `snwap` is accepted, the output must go to the vault, the
-  amount must be explicit, and the pair must have a swap rate in the Gate. The executor and the route are
-  chosen off-chain, so, as with `OneInchAdapter`, the swap rate bounds the price. The market is the token pair
+  amount must be explicit, and the pair must have a swap rate in the Gate. As with `OneInchAdapter`, the swap rate
+  bounds the price. The market is the token pair
   in its direction.
 - `ListaLendingAdapter`: supply and withdraw of a Lista Lending (Moolah, a Morpho Blue fork) market's loan
   token, with the vault as position owner and receiver and no callback data. Markets with a supplier whitelist
@@ -492,9 +716,7 @@ npm run check:packages
   pool and takes it back, or borrows USDG on an agent identity it owns and repays it. Withdrawals and loans
   pay the vault, it repays only loans it took itself, and borrowing and repaying are refused while the
   identity has an active pool delegate other than the vault. Lending is one market and each identity is its
-  own. Borrowing needs the identity listed even with open markets, since anyone can hand the vault an
-  identity, and the owner should list only identities the vault registered itself: a sponsor premium set
-  before an identity was handed to the vault goes to that sponsor on every loan.
+  own. Borrowing needs each identity listed, even with open markets.
 - `BeefyAdapter`: deposits into and withdraws from a Beefy Cowcentrated Liquidity Manager (two tokens in, CLM
   shares out) and the Beefy vault that compounds CLM shares or any other want token. Shares and withdrawn
   tokens go to the vault, approvals are reset to zero after a deposit, and share tokens are declared, so
@@ -508,47 +730,38 @@ npm run check:packages
 - `AeroLiquidityAdapter`: opens, adds to, takes from, collects and closes Aero concentrated liquidity
   positions through the Aero NonfungiblePositionManager, with the price band of the Uniswap liquidity adapters
   and every approval reset to zero in the same batch. The vault owns every position and receives what it pays
-  out. Positions stay unstaked, so gauge rewards are not part of it. The market is the pool from the Aero CL
+  out. The market is the pool from the Aero CL
   factory.
 - `LighterAdapter`: USDG margin for Lighter perps, held in the vault's own Lighter account. Deposits credit
   the account of the vault's address, withdrawals land in the vault's pending balance on Robinhood Chain and
-  claims pay the vault; the agent can also cancel every open order. Trading happens on Lighter with the
-  account's API keys, outside the Gate, and changing those keys needs the root. A deposit counts against the
-  agent's USDG limit, which bounds what goes in per period, but trading can lose the whole balance built up on
-  Lighter, so the root should withdraw profits regularly.
+  claims pay the vault; the agent can also cancel every open order. Trading happens on Lighter with the account's API keys, which only the root can change. A deposit counts
+  against the agent's USDG limit, which bounds what goes in per period.
 - `LayerZeroOftAdapter`: sends one OFT, fixed at deployment (one adapter per OFT), through LayerZero on a
   route the owner listed: destination, recipient, the lowest amount received per amount sent and the highest
   messaging fee. The fee is paid in ETH from the vault and any excess is refunded to it; no compose message
-  and no extra options. The token and ETH both count against the agent's limits. The OFT's owner controls its
-  peers, the same issuer trust the token already carries.
+  and no extra options. The token and ETH both count against the agent's limits.
 - `CcipAdapter`: sends a token through Chainlink CCIP to an EVM recipient on a route the owner listed:
   destination chain, recipient, token and highest fee. Token only, no message; the fee is paid in ETH from the
-  vault and the vault is the sender of record. The owner should list only tokens whose pools burn and mint on
-  both sides, since lock and release pools depend on liquidity at the destination. Chainlink runs the network
-  and each token's pool owner configures its pool, the same trust the token already carries on CCIP.
+  vault and the vault is the sender of record.
 - `MorphoBorrowAdapter`: borrows on Morpho Blue against collateral the vault supplies, under a loan-to-value
   ceiling the owner sets per market, below the market's own LLTV. The vault is always the borrower and the
   receiver, and no callback data is passed. A borrow or a collateral withdrawal ends with a check of the
   position after it ran, interest included, so it is refused above the ceiling. The market is the Morpho
   market together with its ceiling and must be listed even with open markets. A listed ceiling serves every
   agent and module allowed the adapter. Borrowing is not charged to limits, since the ceiling and the
-  collateral bound the debt; repaying is charged to the loan token's limit. Unlisting a ceiling also stops
-  agents and modules from repaying or withdrawing collateral under it, which the root can still do. A price
-  move or interest can still take the position to the LLTV and liquidation, which the owner accepts by listing
-  the market. Markets whose collateral and loan token are the same are not supported.
+  collateral bound the debt; repaying is charged to the loan token's limit. The root can always repay and withdraw collateral directly.
 - `Erc8004Adapter`: gives the vault an ERC-8004 agent identity on the IdentityRegistry. It registers one,
   owned by the vault and with the vault as its agent wallet, and updates its URI and metadata. It never
   transfers or approves the identity or points its agent wallet elsewhere, and the registry refuses the
   reserved agentWallet metadata key. An allowed agent can register more identities and update any identity the
-  vault owns. No token moves. The registry is an upgradeable contract run by its owner.
+  vault owns. No token moves.
 - `X402Adapter` and `MortiseX402Escrow`: x402 payments from the vault. An x402 payment is an EIP-3009
   `transferWithAuthorization` signed by the payer, and an agent cannot sign for the vault, so the agent funds
   the escrow with exactly the payment and the escrow stands as the payer: through ERC-1271 it approves only
   the transfer it recorded, to that payee, for that amount, before its deadline. The server sees the escrow as
   the payer. After its deadline, at most a day away, anyone can send a payment no server collected back to the
   vault that funded it. Each payee must be listed even with open markets, and the payment counts against the
-  USDG limit when it is funded; a payment sent back does not restore the limit. Nonces are shared by everyone
-  who uses the escrow, so an agent picks a random one.
+  USDG limit when it is funded.
 - `AutomationModule`: up to eight tasks, each with up to four actions, run by the keeper the owner named for
   the task: once at a set time, on an interval a set number of times, or when a Chainlink price crosses a
   level. Amounts can be taken from the balance above a reserve, so one engine covers scheduled and recurring
@@ -573,9 +786,7 @@ npm run check:packages
   within an hour, deposits what each balance rose by, cut to the module's limits. Both amounts must reach the
   owner's least amounts, which cannot be zero and should be large enough to add liquidity, or the round ends
   without a deposit and the fees stay in the vault. A deposit that still fails holds up the keeper's other
-  positions until the hour passes, so a position that must not wait gets its own keeper. The rise counts
-  whatever reached the vault between the two triggers, so the module's limits should be sized to one round of
-  fees.
+  positions until the hour passes, so a position that must not wait gets its own keeper.
 - `DcaModule`: the same swap at a fixed interval, a set number of times, through any swap adapter.
   Every plan names a keeper, and only the keeper triggers it, so no one else can move the pool price and
   run the swap in the same transaction. A late trigger never lets missed runs pile up.
@@ -587,163 +798,16 @@ npm run check:packages
   pool they made. Feeds are fixed at deployment; the owner can only remove one that stops working. The
   router holds no funds.
 
-Contracts Mortise builds on, all on Robinhood Chain mainnet. Safe7579 v2.0.0 is deployed by the Mortise
-deployment script from its official release artifact, at its canonical address. WETH, the Flap Portal, the
-Across SpokePool, Lista Lending, the Kaskad pool, Pendle's router and market factory, Lighter, the USDG OFT
-and the ERC-8004 IdentityRegistry are upgradeable contracts run by their own teams.
-
-| Contract | Address |
-|---|---|
-| Safe 1.4.1 SafeL2 singleton | `0x29fcB43b46531BcA003ddC8FCB67FFE91900C762` |
-| SafeProxyFactory 1.4.1 | `0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67` |
-| Safe7579 v2.0.0 | `0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003` |
-| EntryPoint v0.7 | `0x0000000071727De22E5E9d8BAf0edAc6f37da032` |
-| Permit2 | `0x000000000022D473030F116dDEE9F6B43aC78BA3` |
-| Uniswap Universal Router 2.1.2 | `0x204FAca1764B154221e35c0d20aBb3c525710498` |
-| Morpho Blue | `0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010` |
-| Across SpokePool | `0xD29C85F15DF544bA632C9E25829fd29d767d7978` |
-| Uniswap v3 factory | `0x1f7d7550B1b028f7571E69A784071F0205FD2EfA` |
-| Uniswap v3 NonfungiblePositionManager | `0x73991a25c818bf1f1128DEAAb1492D45638De0D3` |
-| Uniswap v4 PoolManager | `0x8366a39CC670B4001A1121B8F6A443A643e40951` |
-| Uniswap v4 PositionManager | `0x58daec3116aae6D93017bAAea7749052E8a04fA7` |
-| WETH | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` |
-| Pons V2 launch factory | `0x7eD598BcEf8bd9Edd8C97A195C6d13f40801EC7e` |
-| Flap Portal | `0x26605f322f7fF986f381bB9A6e3f5DAb0bEaEb09` |
-| Uniswap v2 factory | `0x8bcEaA40B9AcdfAedF85AdF4FF01F5Ad6517937f` |
-| PancakeSwap Universal Router | `0x57fc55F719DF19B4b90A03F9D78E1177D002E504` |
-| PancakeSwap Permit2 | `0x31c2F6fcFf4F8759b3Bd5Bf0e1084A055615c768` |
-| PancakeSwap v3 factory | `0x0BFbCF9fa4f9C56B0F40a671Ad40E0805A091865` |
-| PancakeSwap Infinity CL pool manager | `0xeE04c68742e6Bf434bE8039580D2e89BBE55bc6f` |
-| Aero SwapRouter | `0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418` |
-| Aero CL factory | `0xc63d7338c178e805c544B8f897066bD3BBcBE136` |
-| 1inch AggregationRouterV6 | `0x5A705DE8982235a7fa45bB83dCaCf03a211389C7` |
-| Sushi RedSnwapper | `0x8E6fD69A77e88ee20Ba4B4fBd59DfCDA3EC0E98A` |
-| Lista Lending (Moolah) | `0xE4153Eb04417bE05b8d6B2222E4Cdd8AE674ee76` |
-| Kaskad (Aave v3) Pool | `0x91D1D9294a5e735746FA3e68BF88286cA6c485d5` |
-| Priors CreditPoolV2 | `0x281210097f0de7A8FB6F87310AF0f089c9C8DE21` |
-| Pendle Router v4 | `0x888888888889758F76e7103c6CbF23ABbF58F946` |
-| Pendle market factory | `0x544BF81c855AE84c1e8b65d5E38770898D01EeE2` |
-| Aero NonfungiblePositionManager | `0x4857DB576eE0e45F10525eC59527BfD10beeC60b` |
-| Lighter (ZkLighter) | `0x94bAB9693Ba2f6358507eFfcbd372b0660AFfF9d` |
-| USDG OFT (LayerZero) | `0x0d54755f5106BfdB43f7a35f5D49a23F940628d1` |
-| Chainlink CCIP Router | `0x06fC836cf9839B1cd891C440A0a45242DA6Ae1c9` |
-| ERC-8004 IdentityRegistry | `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` |
-
-## Deployment
-
-`script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every Mortise contract, through the Safe
-singleton factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its
-constructor arguments and the salt, so it is the same whoever sends the transactions, and a run that stops
-halfway can simply be repeated. The deposit router starts at a 10 bps fee with a $10,000 limit per vault.
-
-Mortise is deployed on Robinhood Chain mainnet from commit `5fbb21f`, in blocks 127492191 to 127492427, the 21
-contracts added since from commit `344a51c`, in blocks 128638726 to 128638841, the quantum lock contracts from
-commit `538df70`, in blocks 129077011 to 129077031, and the gas tanks from commit `8136f96`, in block 129417642,
-all by the same script. The source of every contract below,
-Safe7579 included, is verified on [Sourcify](https://sourcify.dev), and the addresses are also in
-[`deployments/4663.json`](deployments/4663.json). The deposit router's owner is
-`0x7441f34bE1d3aCD537c62f8F1a524FF258147E32` and its fees go to `0x3c631944b878276B21971bDc6533511138dC3070`.
-
-| Contract | Address |
-|---|---|
-| MortiseFactory | [`0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8`](https://robinhoodchain.blockscout.com/address/0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8) |
-| MortiseSetup | [`0x0085085ce5771B03Fb0E9f4DbA802189cb9F9Dc5`](https://robinhoodchain.blockscout.com/address/0x0085085ce5771B03Fb0E9f4DbA802189cb9F9Dc5) |
-| MortiseRootValidator | [`0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC`](https://robinhoodchain.blockscout.com/address/0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC) |
-| MortiseGate | [`0x5713DF62cFa2dACe935fc207543817dd6348b567`](https://robinhoodchain.blockscout.com/address/0x5713DF62cFa2dACe935fc207543817dd6348b567) |
-| MortiseTimelock | [`0x45d02022232D78AA78716B837DDD63fb57Af40Be`](https://robinhoodchain.blockscout.com/address/0x45d02022232D78AA78716B837DDD63fb57Af40Be) |
-| MortiseSubVaults | [`0x7d42FD334B2e342234eb47c0Caf4b3012260F81b`](https://robinhoodchain.blockscout.com/address/0x7d42FD334B2e342234eb47c0Caf4b3012260F81b) |
-| MortiseSigner | [`0x4b26cb1c6f31d1749F741cC7dF5e25B4CbfF827a`](https://robinhoodchain.blockscout.com/address/0x4b26cb1c6f31d1749F741cC7dF5e25B4CbfF827a) |
-| MortiseDepositRouter | [`0x34f6Da2b9EE2e97d77b0320B05A1584804f4D89d`](https://robinhoodchain.blockscout.com/address/0x34f6Da2b9EE2e97d77b0320B05A1584804f4D89d) |
-| UniswapV3Adapter | [`0x61DCf90FeE816EbD025766663cDF0598AE916f79`](https://robinhoodchain.blockscout.com/address/0x61DCf90FeE816EbD025766663cDF0598AE916f79) |
-| UniswapV3LiquidityAdapter | [`0x6581543E5b0b42E3dD066e1eF6AF4C6a60309aF2`](https://robinhoodchain.blockscout.com/address/0x6581543E5b0b42E3dD066e1eF6AF4C6a60309aF2) |
-| UniswapV4Adapter | [`0x0A2C90C1CF8a827515971d9913E988f716DF73f6`](https://robinhoodchain.blockscout.com/address/0x0A2C90C1CF8a827515971d9913E988f716DF73f6) |
-| UniswapV4LiquidityAdapter | [`0x0Af90790a50295D396408a71F9cCC7b49bF4ec19`](https://robinhoodchain.blockscout.com/address/0x0Af90790a50295D396408a71F9cCC7b49bF4ec19) |
-| PonsV2Adapter | [`0x16Cb81C4C61FA7064D7325B8fA344E45833A391D`](https://robinhoodchain.blockscout.com/address/0x16Cb81C4C61FA7064D7325B8fA344E45833A391D) |
-| PonsV2Trader | [`0x86775d6Ce307aAc55a42eB86612FC2b3aB55677a`](https://robinhoodchain.blockscout.com/address/0x86775d6Ce307aAc55a42eB86612FC2b3aB55677a) |
-| FlapAdapter | [`0x869bb75F26D03a4B23952f1A29960bE015eE2bDa`](https://robinhoodchain.blockscout.com/address/0x869bb75F26D03a4B23952f1A29960bE015eE2bDa) |
-| MorphoBlueAdapter | [`0xA972dF5d1196f5a0247de2d81fDAf801796C1D16`](https://robinhoodchain.blockscout.com/address/0xA972dF5d1196f5a0247de2d81fDAf801796C1D16) |
-| Erc4626Adapter | [`0xD4d2827b2a8580bd6DbF2F0Bdcce239F795aAa61`](https://robinhoodchain.blockscout.com/address/0xD4d2827b2a8580bd6DbF2F0Bdcce239F795aAa61) |
-| TransferAdapter | [`0x9171159781C91133009EEfEb528397b256aEf347`](https://robinhoodchain.blockscout.com/address/0x9171159781C91133009EEfEb528397b256aEf347) |
-| WethAdapter | [`0xcb7EE95d267676Cc875a64A293A353604d497F30`](https://robinhoodchain.blockscout.com/address/0xcb7EE95d267676Cc875a64A293A353604d497F30) |
-| AcrossAdapter | [`0x3716d6CD2D06CEC9a1e9067eaEdD2D2F7467bD21`](https://robinhoodchain.blockscout.com/address/0x3716d6CD2D06CEC9a1e9067eaEdD2D2F7467bD21) |
-| FamilyTransferAdapter | [`0x398f4003F11197d70744D14423114D81280B5042`](https://robinhoodchain.blockscout.com/address/0x398f4003F11197d70744D14423114D81280B5042) |
-| DcaModule | [`0xC319309684725a0cF3F712F630A9e7c63ACE345a`](https://robinhoodchain.blockscout.com/address/0xC319309684725a0cF3F712F630A9e7c63ACE345a) |
-| AutomationModule | [`0x2aFf436334EbcafA4233363fcAf95bFE63219d7d`](https://robinhoodchain.blockscout.com/address/0x2aFf436334EbcafA4233363fcAf95bFE63219d7d) |
-| RebalanceModule | [`0xe6e501a2A6422587E8c81813B805D52B4b4fFc57`](https://robinhoodchain.blockscout.com/address/0xe6e501a2A6422587E8c81813B805D52B4b4fFc57) |
-| UniswapV2Adapter | [`0x41D0Be363De3b05F4A3C94820B690b1851A8a1Ed`](https://robinhoodchain.blockscout.com/address/0x41D0Be363De3b05F4A3C94820B690b1851A8a1Ed) |
-| PancakeV3Adapter | [`0xe35C76466C723C88E75B12469E813488065b6Eab`](https://robinhoodchain.blockscout.com/address/0xe35C76466C723C88E75B12469E813488065b6Eab) |
-| PancakeInfinityAdapter | [`0x1e403cf84375845216EB8335C84724033FB4FE44`](https://robinhoodchain.blockscout.com/address/0x1e403cf84375845216EB8335C84724033FB4FE44) |
-| AeroSlipstreamAdapter | [`0x8Ef073497C2782b31Bd691A8230FDcc6E9c1Aa0C`](https://robinhoodchain.blockscout.com/address/0x8Ef073497C2782b31Bd691A8230FDcc6E9c1Aa0C) |
-| OneInchAdapter | [`0xBBf54683bEa7964D4F54F68e61F50053e4a348FF`](https://robinhoodchain.blockscout.com/address/0xBBf54683bEa7964D4F54F68e61F50053e4a348FF) |
-| SushiAdapter | [`0xF03FDF71b37473865B7aee99ff1349458efE6bD1`](https://robinhoodchain.blockscout.com/address/0xF03FDF71b37473865B7aee99ff1349458efE6bD1) |
-| ListaLendingAdapter | [`0x91880854d8738564FcC681E2A14CD9186e7a0508`](https://robinhoodchain.blockscout.com/address/0x91880854d8738564FcC681E2A14CD9186e7a0508) |
-| AaveV3Adapter | [`0x3b1e415443ccBB11c5B0e64a71A33c6F3Ab70989`](https://robinhoodchain.blockscout.com/address/0x3b1e415443ccBB11c5B0e64a71A33c6F3Ab70989) |
-| PriorsAdapter | [`0xc7FB4a6B54b3ba55E31A7F58bA5d45169B2A6Fe9`](https://robinhoodchain.blockscout.com/address/0xc7FB4a6B54b3ba55E31A7F58bA5d45169B2A6Fe9) |
-| BeefyAdapter | [`0x61dB2eFA7561A9b99E3226d118b5Db9b7F63b92a`](https://robinhoodchain.blockscout.com/address/0x61dB2eFA7561A9b99E3226d118b5Db9b7F63b92a) |
-| PendleAdapter | [`0xe7B2BbFc3b2d5eE81991043A1FE35B52D86Fa249`](https://robinhoodchain.blockscout.com/address/0xe7B2BbFc3b2d5eE81991043A1FE35B52D86Fa249) |
-| AeroLiquidityAdapter | [`0x61DF34fE62a3276D819EA9D599479615b63a1DB0`](https://robinhoodchain.blockscout.com/address/0x61DF34fE62a3276D819EA9D599479615b63a1DB0) |
-| LighterAdapter | [`0xEE4CBD35bA70cd69d71D3b130f142b1886f7F67a`](https://robinhoodchain.blockscout.com/address/0xEE4CBD35bA70cd69d71D3b130f142b1886f7F67a) |
-| LayerZeroOftAdapter | [`0x61FE2335508cB2Cf818b173d6900bAE8cC720eAf`](https://robinhoodchain.blockscout.com/address/0x61FE2335508cB2Cf818b173d6900bAE8cC720eAf) |
-| CcipAdapter | [`0xfA875b19C28d32eeebfc5cE2d33dF1Df634f06e9`](https://robinhoodchain.blockscout.com/address/0xfA875b19C28d32eeebfc5cE2d33dF1Df634f06e9) |
-| MorphoBorrowAdapter | [`0xA89b35F26466d28D4270B728DA6B6643888707f0`](https://robinhoodchain.blockscout.com/address/0xA89b35F26466d28D4270B728DA6B6643888707f0) |
-| Erc8004Adapter | [`0x40714A05fF27C0fF24106299b1b584BCaedAa76b`](https://robinhoodchain.blockscout.com/address/0x40714A05fF27C0fF24106299b1b584BCaedAa76b) |
-| MortiseX402Escrow | [`0x0fCB7f2e7023e94eCD7c31D831b3f172931723e1`](https://robinhoodchain.blockscout.com/address/0x0fCB7f2e7023e94eCD7c31D831b3f172931723e1) |
-| X402Adapter | [`0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb`](https://robinhoodchain.blockscout.com/address/0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb) |
-| MortisePauseGuard | [`0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0`](https://robinhoodchain.blockscout.com/address/0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0) |
-| CompoundModule | [`0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0`](https://robinhoodchain.blockscout.com/address/0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0) |
-| MortiseQuantumLock | [`0x5fB0b325d51849ddDA549f4FE893581a30ce1664`](https://robinhoodchain.blockscout.com/address/0x5fB0b325d51849ddDA549f4FE893581a30ce1664) |
-| MortiseSetup (quantum lock) | [`0xfB0135aD755F8b718317a05A31Efc127D07e45F5`](https://robinhoodchain.blockscout.com/address/0xfB0135aD755F8b718317a05A31Efc127D07e45F5) |
-| MortiseFactory (quantum lock) | [`0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A`](https://robinhoodchain.blockscout.com/address/0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A) |
-| MortiseSigner (quantum lock) | [`0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592`](https://robinhoodchain.blockscout.com/address/0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592) |
-| MortiseTimelock (quantum lock) | [`0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993`](https://robinhoodchain.blockscout.com/address/0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993) |
-| MortiseQuantumCheck | [`0x92d006B925556335FfF36A5169B254E8E8692941`](https://robinhoodchain.blockscout.com/address/0x92d006B925556335FfF36A5169B254E8E8692941) |
-| MortiseQuantumAgentFactory | [`0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131`](https://robinhoodchain.blockscout.com/address/0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131) |
-| MortiseGasTanks | [`0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A`](https://robinhoodchain.blockscout.com/address/0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A) |
-
-
-Run again with the same router owner and fee recipient, the script deploys nothing; it skips every contract that
-already exists:
-
-```bash
-MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \
-  forge script script/MortiseDeploy.s.sol --rpc-url <rpc-url> --broadcast
-```
-
-## SDK and MCP
-
-| Package | For |
-|---|---|
-| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; quantum-locked vaults with HSS signing from a backup phrase, gas tanks and quantum agents; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, simulation and execution |
-| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent |
-
-```bash
-npm install @mortiseagentvault/sdk viem
-```
-
-Both packages are published as bundles with no runtime dependencies. viem's own `ws` pin and how to
-clear it in your project are covered in the [SDK README](sdk/README.md#install).
-
-```json
-{
-  "mcpServers": {
-    "mortise": {
-      "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp"],
-      "env": { "MORTISE_VAULT": "0xYourVault", "MORTISE_AGENT_KEY_FILE": "/path/to/agent.key" }
-    }
-  }
-}
-```
-
-Root user operations go through an ERC-4337 bundler for EntryPoint v0.7 (Alchemy's serves Robinhood Chain)
-or straight to the EntryPoint from an ordinary account. The packages were run on mainnet through Alchemy's
-bundler before release: a vault created by its first user operation, an agent set up, wrapping and
-unwrapping through the Gate from the MCP server, a deposit through the router and a withdrawal.
-
 ## Security
 
-- No external audit yet. Treat the contracts as new code.
-- To report a vulnerability, open a [private security advisory](https://github.com/mortiseagentvault/mortise/security/advisories/new) on this repository rather than a public issue.
+- 9 Certora rules on the Gate and 54 Halmos symbolic properties across the contracts pass on this code. The
+  contracts are also tested on a fork of Robinhood Chain mainnet against the real protocols they reach, a red
+  team suite of attacks and fuzz tests included, and the deployment test checks every contract at its live
+  address with its code unchanged.
+- Every Mortise contract is immutable and verified on Sourcify, so the code anyone reads here is the code that
+  runs.
+- To report a vulnerability, open a [private security advisory](https://github.com/mortiseagentvault/mortise/security/advisories/new)
+  on this repository rather than a public issue.
 
 ## License
 
