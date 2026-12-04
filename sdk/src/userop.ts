@@ -6,7 +6,10 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   numberToHex,
+  hexToBigInt,
   pad,
+  size,
+  slice,
   toHex,
   type Account,
   type Address,
@@ -29,9 +32,14 @@ export interface Call {
   data?: Hex;
 }
 
-/** What a root userOp asks the vault to do. The root validator accepts only these three account functions. */
+/**
+ * What a root userOp asks the vault to do. The root validator accepts only these three account functions. "single"
+ * is execute with one call in ERC-7579's single mode, which a quantum lock's key rotation and a frozen gas tank's way
+ * back require.
+ */
 export type RootCall =
   | { kind: "execute"; calls: Call[] }
+  | { kind: "single"; call: Call }
   | { kind: "installModule"; moduleType: bigint; module: Address; initData: Hex }
   | { kind: "uninstallModule"; moduleType: bigint; module: Address; deInitData: Hex };
 
@@ -39,6 +47,8 @@ export const MODULE_TYPE = { validator: 1n, executor: 2n, fallback: 3n, hook: 4n
 
 /** ERC-7579 batch mode: call type 0x01, default exec type, no selector or payload. */
 const BATCH_MODE: Hex = pad("0x01", { dir: "right", size: 32 });
+/** ERC-7579 single mode: call type 0x00, default exec type. */
+const SINGLE_MODE: Hex = pad("0x00", { size: 32 });
 
 /** The callData of a root userOp. */
 const executionComponents = [
@@ -56,12 +66,17 @@ export function encodeRootCall(c: RootCall): Hex {
     );
     return encodeFunctionData({ abi: accountAbi, functionName: "execute", args: [BATCH_MODE, executions] });
   }
+  if (c.kind === "single") {
+    // ExecutionLib.encodeSingle: target, value and callData packed.
+    const execution = concat([c.call.to, pad(toHex(c.call.value ?? 0n), { size: 32 }), c.call.data ?? "0x"]);
+    return encodeFunctionData({ abi: accountAbi, functionName: "execute", args: [SINGLE_MODE, execution] });
+  }
   if (c.kind === "installModule") {
     return encodeFunctionData({ abi: accountAbi, functionName: "installModule", args: [c.moduleType, c.module, c.initData] });
   }
-  // Removing the root validator would lock the vault for good: the Safe's own owner is sealed.
-  if (c.moduleType === MODULE_TYPE.validator && c.module.toLowerCase() === mortise.rootValidator.toLowerCase()) {
-    throw new Error("refusing to remove the root validator: the vault would have no way in");
+  // Removing the root validator or the quantum lock would lock the vault for good: the Safe's own owner is sealed.
+  if (c.moduleType === MODULE_TYPE.validator && (c.module.toLowerCase() === mortise.rootValidator.toLowerCase() || c.module.toLowerCase() === mortise.quantumLock.toLowerCase())) {
+    throw new Error("refusing to remove the vault's root (the root validator or the quantum lock): the vault would have no way in");
   }
   return encodeFunctionData({ abi: accountAbi, functionName: "uninstallModule", args: [c.moduleType, c.module, c.deInitData] });
 }
@@ -209,7 +224,11 @@ async function explainRootFailure(client: PublicClient, vault: Address, callData
     }
   }
   if (decoded.functionName === "execute") {
-    const [executions] = decodeAbiParameters([{ type: "tuple[]", components: executionComponents }], decoded.args[1]);
+    const [mode, packed] = decoded.args;
+    const executions =
+      mode === SINGLE_MODE
+        ? [{ target: slice(packed, 0, 20), value: hexToBigInt(slice(packed, 20, 52)), callData: size(packed) > 52 ? slice(packed, 52) : ("0x" as Hex) }]
+        : decodeAbiParameters([{ type: "tuple[]", components: executionComponents }], packed)[0];
     try {
       const [block] = await client.simulateBlocks({
         blocks: [{ calls: executions.map((e) => ({ account: vault, to: e.target, value: e.value, data: e.callData })) }],
@@ -320,7 +339,10 @@ export async function buildRootOp(client: PublicClient, vault: Address, call: Ro
   // The sponsor's fields go in before the bundler estimates, as their bytes and checks cost gas too; then the
   // sponsor is asked again for fields over the final gas values (as ERC-7677's stub and final data).
   if (o.paymaster && o.bundlerUrl) Object.assign(op, await o.paymaster(op, { stub: true }));
-  if (o.bundlerUrl) await applyBundlerGas(o.bundlerUrl, op, o.root, o.gas, o.signers.map((sg) => sg.index));
+  if (o.bundlerUrl) {
+    const indices = o.signers.map((sg) => sg.index);
+    await applyBundlerGas(o.bundlerUrl, op, dummyRootSignature(o.root, indices), keysAllowance(o.root, indices) + (op.paymaster ? 0n : 25_000n), o.gas);
+  }
   // The final fields are kept as returned: a verifying paymaster signs its own gas limits, so changing them
   // here would break its signature. The bundler's estimates are already in the op it receives.
   if (o.paymaster) Object.assign(op, await o.paymaster(op, { stub: false }));
@@ -347,12 +369,24 @@ export function dummyRootSignature(root: Root, signerIndices?: number[]): Hex {
   return encodeRootSignature(root, sigs);
 }
 
+/** Verification gas the real keys' signatures cost above the dummy's (see applyBundlerGas). */
+export function keysAllowance(root: Root, signerIndices?: number[]): bigint {
+  return signingIndices(root, signerIndices)
+    .map((i) => root.members[i]!)
+    .reduce((g, m, i) => g + (m.type === "ecdsa" ? (i === 0 ? 5_000n : 15_000n) : i === 0 ? 20_000n : 40_000n), 0n);
+}
+
 function signingIndices(root: Root, signerIndices?: number[]): number[] {
   const all = signerIndices?.length ? [...new Set(signerIndices)].sort((a, b) => a - b) : root.members.map((_, i) => i);
   return all.slice(0, root.threshold).filter((i) => i >= 0 && i < root.members.length);
 }
 
-async function applyBundlerGas(url: string, op: UserOperation, root: Root, fixed: RootOpOptions["gas"], signerIndices: number[]): Promise<void> {
+/**
+ * Takes gas limits and the priority fee from a bundler's estimate, run with `dummySignature` (a signature of the real
+ * shape). `verificationAllowance` is added to the estimated verification limit for what the dummy does not cost;
+ * limits the caller fixed are sent as they are and kept.
+ */
+export async function applyBundlerGas(url: string, op: UserOperation, dummySignature: Hex, verificationAllowance: bigint, fixed: RootOpOptions["gas"]): Promise<void> {
   const est = await bundlerRpc<{
     preVerificationGas: Hex;
     verificationGasLimit: Hex;
@@ -364,7 +398,7 @@ async function applyBundlerGas(url: string, op: UserOperation, root: Root, fixed
     // go out as 0 unless the caller fixed them.
     rpcUserOp({
       ...op,
-      signature: dummyRootSignature(root, signerIndices),
+      signature: dummySignature,
       verificationGasLimit: fixed?.verificationGasLimit ?? 0n,
       callGasLimit: fixed?.callGasLimit ?? 0n,
       preVerificationGas: fixed?.preVerificationGas ?? 0n,
@@ -381,10 +415,7 @@ async function applyBundlerGas(url: string, op: UserOperation, root: Root, fixed
   // member, so each further one adds about 8k (ECDSA) or 25k (passkey). The allowance covers that with room.
   // The estimate also runs with fees at zero, so a vault that pays its own gas spends more than estimated on
   // the prefund (about 46k more, seen between a vault's first and later userOps): 25k on top of Rundler's 30k.
-  const signing = signingIndices(root, signerIndices).map((i) => root.members[i]!);
-  const allowance =
-    signing.reduce((g, m, i) => g + (m.type === "ecdsa" ? (i === 0 ? 5_000n : 15_000n) : i === 0 ? 20_000n : 40_000n), 0n) + (op.paymaster ? 0n : 25_000n);
-  if (fixed?.verificationGasLimit === undefined) op.verificationGasLimit = (BigInt(est.verificationGasLimit) * 11n) / 10n + allowance;
+  if (fixed?.verificationGasLimit === undefined) op.verificationGasLimit = (BigInt(est.verificationGasLimit) * 11n) / 10n + verificationAllowance;
   if (fixed?.callGasLimit === undefined) op.callGasLimit = (BigInt(est.callGasLimit) * 11n) / 10n;
   // ERC-7677's final paymaster data carries no gas limits, so the bundler's estimates are kept here.
   if (op.paymaster) {

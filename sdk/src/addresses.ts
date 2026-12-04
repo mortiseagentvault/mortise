@@ -56,10 +56,21 @@ export const mortise = {
   x402: "0xa3e7A52413be4c050f9d613c00b614f5dc59cCEb",
   pauseGuard: "0x0a880ce9c5D521AC35Dd7215238a84EB715e8eb0",
   compound: "0xfd774AdE825d243B08b4e028B59216E39A0Cd4a0",
+  quantumLock: "0x5fB0b325d51849ddDA549f4FE893581a30ce1664",
+  quantumSetup: "0xfB0135aD755F8b718317a05A31Efc127D07e45F5",
+  quantumFactory: "0xCca31967ae0cDe16543B7C7312EeD2BB5F56415A",
+  quantumSigner: "0x1ED337bf95b8DFCb6a9aFcC96a576e48A04cb592",
+  quantumTimelock: "0x033cb237C9884E61f8629Ec1CB20a53A4Bf51993",
+  quantumCheck: "0x92d006B925556335FfF36A5169B254E8E8692941",
+  quantumAgents: "0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131",
+  gasTanks: "0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A",
 } as const satisfies Record<string, Address>;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
 export const deployBlock = 127492191n;
+
+/** The block of the quantum lock's deployment, where queries for HSS keys can start. */
+export const quantumDeployBlock = 129077011n;
 
 /** Contracts Mortise builds on. */
 export const external = {

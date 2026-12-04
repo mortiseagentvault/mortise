@@ -25,6 +25,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js",
+      "default": "./dist/node.js"
     }
   },
   "files": [
@@ -47,6 +52,8 @@
     "directory": "sdk"
   },
   "devDependencies": {
+    "@noble/hashes": "1.8.0",
+    "@scure/bip39": "1.6.0",
     "@types/node": "22.20.7",
     "@x402/core": "2.33.0",
     "@x402/evm": "2.33.0",

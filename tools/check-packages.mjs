@@ -33,6 +33,10 @@ try {
   const [exports, chain] = out.trim().split(" ").map(Number);
   if (chain !== 4663 || !(exports > 50)) throw new Error(`SDK import printed: ${out}`);
   console.log(`SDK import: ${exports} exports, chain ${chain}`);
+  const node = execFileSync(process.execPath, ["--input-type=module", "-e",
+    'const m = await import("@mortiseagentvault/sdk/node"); console.log(typeof m.fileIndexStore);'], { cwd: dir, encoding: "utf8" });
+  if (node.trim() !== "function") throw new Error(`SDK node entry printed: ${node}`);
+  console.log("SDK node entry: fileIndexStore");
 
   const mcp = spawnSync(join(dir, "node_modules", ".bin", "mortise-mcp"), [], { env: { PATH: process.env.PATH }, encoding: "utf8", input: "" });
   if (mcp.status === 0 || !/MORTISE_VAULT/.test(mcp.stderr)) throw new Error(`mortise-mcp without settings: ${mcp.status} ${mcp.stderr}`);

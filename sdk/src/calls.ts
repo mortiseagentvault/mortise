@@ -56,23 +56,30 @@ export const root = {
     call(mortise.rootValidator, encodeFunctionData({ abi: rootValidatorAbi, functionName: "setPaymasterOnly", args: [required] })),
 };
 
-/** The timelock hook: install, schedule and settings. */
-export const timelock = {
-  /** Installs the hook. The root validator must already be in paymaster-only mode. */
-  install: (delay: number, destinations: Address[]): RootCall => ({
-    kind: "installModule",
-    moduleType: MODULE_TYPE.hook,
-    module: mortise.timelock,
-    initData: encodeAbiParameters([{ type: "uint32" }, { type: "address[]" }], [delay, destinations]),
-  }),
-  /** Schedules a root call that the timelock would refuse now; it can run once, after the delay. */
-  schedule: (later: RootCall) => call(mortise.timelock, encodeFunctionData({ abi: timelockAbi, functionName: "schedule", args: [encodeRootCall(later)] })),
-  cancel: (later: RootCall) => call(mortise.timelock, encodeFunctionData({ abi: timelockAbi, functionName: "cancel", args: [opId(later)] })),
-  cancelAll: () => call(mortise.timelock, encodeFunctionData({ abi: timelockAbi, functionName: "cancelAll" })),
-  setDelay: (delay: number) => call(mortise.timelock, encodeFunctionData({ abi: timelockAbi, functionName: "setDelay", args: [delay] })),
-  setDestination: (destination: Address, allowed: boolean) =>
-    call(mortise.timelock, encodeFunctionData({ abi: timelockAbi, functionName: "setDestination", args: [destination, allowed] })),
-};
+function timelockAt(at: Address) {
+  return {
+    /** Installs the hook. The root must already be in paymaster-only mode. */
+    install: (delay: number, destinations: Address[]): RootCall => ({
+      kind: "installModule",
+      moduleType: MODULE_TYPE.hook,
+      module: at,
+      initData: encodeAbiParameters([{ type: "uint32" }, { type: "address[]" }], [delay, destinations]),
+    }),
+    /** Schedules a root call that the timelock would refuse now; it can run once, after the delay. */
+    schedule: (later: RootCall) => call(at, encodeFunctionData({ abi: timelockAbi, functionName: "schedule", args: [encodeRootCall(later)] })),
+    cancel: (later: RootCall) => call(at, encodeFunctionData({ abi: timelockAbi, functionName: "cancel", args: [opId(later)] })),
+    cancelAll: () => call(at, encodeFunctionData({ abi: timelockAbi, functionName: "cancelAll" })),
+    setDelay: (delay: number) => call(at, encodeFunctionData({ abi: timelockAbi, functionName: "setDelay", args: [delay] })),
+    setDestination: (destination: Address, allowed: boolean) =>
+      call(at, encodeFunctionData({ abi: timelockAbi, functionName: "setDestination", args: [destination, allowed] })),
+  };
+}
+
+/** The timelock hook of a vault with the ECDSA root validator: install, schedule and settings. */
+export const timelock = timelockAt(mortise.timelock);
+
+/** The timelock hook of a quantum-locked vault: the same calls, on the timelock the quantum lock deployed. */
+export const quantumTimelock = timelockAt(mortise.quantumTimelock);
 
 /** The timelock's id of a root call: the hash of its exact callData. */
 export function opId(c: RootCall): Hex {

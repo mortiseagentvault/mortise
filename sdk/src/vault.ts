@@ -1,5 +1,6 @@
 import { erc20Abi as viemErc20Abi, type Account, type Address, type Chain, type Hex, type PublicClient, type Transport, type WalletClient } from "viem";
-import { factoryAbi, gateAbi, rootValidatorAbi, routerAbi, subVaultsAbi, timelockAbi } from "./abis.ts";
+import { factoryAbi, gateAbi, quantumLockAbi, rootValidatorAbi, routerAbi, subVaultsAbi, timelockAbi } from "./abis.ts";
+import { lockStatus } from "./quantum.ts";
 import { ETH, external, mortise } from "./addresses.ts";
 import { encodeRoot, type Root, type RootMember } from "./root.ts";
 import { MODULE_TYPE } from "./userop.ts";
@@ -78,19 +79,34 @@ async function send(client: PublicClient, wallet: Wallet, functionName: "approve
   return hash;
 }
 
-/** One look at a vault: its root, recovery, modules and pause state. */
+/**
+ * One look at a vault: its root, recovery, modules and pause state. For a vault under the quantum lock (`kind`
+ * "quantum"), root, recovery and paymaster-only mode are the lock's, and `quantum` adds its HSS key and status.
+ */
 export async function vaultStatus(client: PublicClient, vault: Address) {
   const code = await client.getCode({ address: vault });
   if (!code || code === "0x") return { exists: false as const, vault };
-  const [rootOf, guardians, paymasterOnly, gateInstalled, paused, pauser, hook, timelockDelay, liveParent, childCount, subVaultParent] = await Promise.all([
-    client.readContract({ address: mortise.rootValidator, abi: rootValidatorAbi, functionName: "rootOf", args: [vault] }),
-    client.readContract({ address: mortise.rootValidator, abi: rootValidatorAbi, functionName: "guardiansOf", args: [vault] }),
-    client.readContract({ address: mortise.rootValidator, abi: rootValidatorAbi, functionName: "isPaymasterOnly", args: [vault] }),
+  const quantum = await lockStatus(client, vault);
+  const timelockAt = quantum.installed ? mortise.quantumTimelock : mortise.timelock;
+  const L = { address: mortise.quantumLock, abi: quantumLockAbi } as const;
+  const V = { address: mortise.rootValidator, abi: rootValidatorAbi } as const;
+  const [rootOf, guardians, paymasterOnly] = quantum.installed
+    ? await Promise.all([
+        client.readContract({ ...L, functionName: "rootOf", args: [vault] }),
+        client.readContract({ ...L, functionName: "guardiansOf", args: [vault] }),
+        client.readContract({ ...L, functionName: "isPaymasterOnly", args: [vault] }),
+      ])
+    : await Promise.all([
+        client.readContract({ ...V, functionName: "rootOf", args: [vault] }),
+        client.readContract({ ...V, functionName: "guardiansOf", args: [vault] }),
+        client.readContract({ ...V, functionName: "isPaymasterOnly", args: [vault] }),
+      ]);
+  const [gateInstalled, paused, pauser, hook, timelockDelay, liveParent, childCount, subVaultParent] = await Promise.all([
     client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "installed", args: [vault] }),
     client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "isPaused", args: [vault] }),
     client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "pauser", args: [vault] }),
     client.readContract({ address: vault, abi: [{ type: "function", name: "getActiveHook", inputs: [], outputs: [{ type: "address" }], stateMutability: "view" }], functionName: "getActiveHook" }),
-    client.readContract({ address: mortise.timelock, abi: timelockAbi, functionName: "delayOf", args: [vault] }),
+    client.readContract({ address: timelockAt, abi: timelockAbi, functionName: "delayOf", args: [vault] }),
     client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "liveParent", args: [vault] }),
     client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "childCount", args: [vault] }),
     client.readContract({ address: mortise.subVaults, abi: subVaultsAbi, functionName: "parentOf", args: [vault] }),
@@ -99,19 +115,24 @@ export async function vaultStatus(client: PublicClient, vault: Address) {
   const [guardianList, guardianThreshold, recoveryDelay] = guardians;
   const isInstalled = (type: bigint, module: Address) =>
     client.readContract({ address: vault, abi: accountAbi, functionName: "isModuleInstalled", args: [type, module, "0x"] });
-  const [subVaults, signer] = await Promise.all([isInstalled(MODULE_TYPE.executor, mortise.subVaults), isInstalled(MODULE_TYPE.validator, mortise.signer)]);
+  const [subVaults, signer] = await Promise.all([
+    isInstalled(MODULE_TYPE.executor, mortise.subVaults),
+    isInstalled(MODULE_TYPE.validator, quantum.installed ? mortise.quantumSigner : mortise.signer),
+  ]);
   const rootMembers: RootMember[] = members.map((m) =>
     m.keyType === 1 ? { type: "ecdsa", signer: m.signer } : { type: "passkey", x: m.x, y: m.y },
   );
   return {
     exists: true as const,
     vault,
+    kind: quantum.installed ? ("quantum" as const) : ("ecdsa" as const),
+    quantum: quantum.installed ? quantum : undefined,
     root: { members: rootMembers, threshold: Number(threshold) } satisfies Root,
     recovery: { guardians: guardianList, threshold: guardianThreshold, delay: recoveryDelay },
     paymasterOnly,
     gate: { installed: gateInstalled, paused, pauser },
     hook,
-    timelock: { installed: hook.toLowerCase() === mortise.timelock.toLowerCase(), delay: timelockDelay },
+    timelock: { installed: hook.toLowerCase() === timelockAt.toLowerCase(), address: timelockAt, delay: timelockDelay },
     // `parent` is the Gate's family link (family transfers); `controller` is the sub-vault parent whose root
     // runs this vault through MortiseSubVaults, set when the vault was created and kept after an unlink.
     family: { parent: liveParent === ETH ? undefined : liveParent, controller: subVaultParent === ETH ? undefined : subVaultParent, children: childCount },

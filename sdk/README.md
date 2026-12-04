@@ -7,6 +7,9 @@ TypeScript client for [Mortise](../README.md) vaults on Robinhood Chain (chain i
   sub-vaults, recovery and gas-sponsor mode, signed by one key, several keys or a passkey.
 - **Agent side.** Actions for every adapter, simulation, execution through the Gate, module triggers and a
   read of what an agent may still do.
+- **Post-quantum.** Vaults under the quantum lock, whose root operations need the owner's keys and a
+  hash-based HSS signature (RFC 8554, NIST SP 800-208). The SDK signs HSS itself and keeps every one-time
+  key used once.
 
 The addresses of the deployed contracts are built in; see [`deployments/4663.json`](../deployments/4663.json).
 
@@ -135,6 +138,55 @@ leaves them. Unpausing stays with the root.
 `moduleState.compound` builds the state of `CompoundModule`, which puts a position's fees back into it in two
 triggers: collect, then deposit what the balances rose by. The deposit is an `increase` action with zero
 amounts; `compoundWords.increase` names the words the module fills.
+
+## Quantum-locked vaults
+
+A locked vault's root operations carry two signatures: its keys (ECDSA signers or passkeys) and an HSS
+signature (two levels of LMS_SHA256_M32_H10 with LMOTS_SHA256_N32_W4, 2^20 one-time keys). A quantum computer
+that breaks the first still cannot forge the second.
+
+The HSS key comes from a new 24-word backup phrase, never a wallet's own. One phrase holds many keys, by
+number: one per contract and one per rotation.
+
+```ts
+import {
+  generateQuantumPhrase, hssKeyFromPhrase, HssSigner, singleKeyRoot, ecdsaRootSigner,
+  createLockedVault, buildLockedRootOp, initIndex, funds, sendUserOpToBundler,
+} from "@mortiseagentvault/sdk";
+import { fileIndexStore } from "@mortiseagentvault/sdk/node";
+
+const phrase = generateQuantumPhrase(); // write it down; it is the only backup of the HSS key
+const hss = new HssSigner(hssKeyFromPhrase(phrase, 0));
+const lockRoot = { root: singleKeyRoot(owner.address), ...hss.publicKey() };
+const vault = await createLockedVault(client, wallet, lockRoot, 0n);
+const store = fileIndexStore(STATE_DIR, hss.publicKey().quantumId);
+await initIndex(store, { contract: vault });
+
+const op = await buildLockedRootOp(client, vault, { kind: "execute", calls: [funds.sendEth(TO, AMOUNT)] }, {
+  root: lockRoot.root, signers: [ecdsaRootSigner(0, owner)], hss: { signer: hss, store }, bundlerUrl: BUNDLER_URL,
+});
+await sendUserOpToBundler(client, BUNDLER_URL, op);
+```
+
+An HSS one-time key that signs two different messages can be forged, so the SDK never lets that happen:
+
+- every index is written to the store, flushed to disk, before the signature exists;
+- the index is never below the one the contract will accept next, and a signer never runs more than 64
+  indices ahead of it;
+- everything that can refuse the operation (the lock's own rules, the simulation, a paymaster's checks or
+  the vault's own funds) runs before an index is taken, so a refused operation costs none;
+- one key signs for one contract: a key any other contract ever held is refused.
+
+The store must stay on the machine that signs: never back it up, sync it or copy it. On a new machine the
+phrase is restored with `numberRestore`, which sends one small transaction from the phrase's own restore
+counter (`restoreCounterKey`), and `restoreIndex`, which starts the new store past anything signed elsewhere.
+Two restores never share an index. This follows RFC 10033 on the state and backup of hash-based signatures.
+
+The SDK also refuses to sign a root call the lock would refuse or that would mark the vault tainted for
+good (`reviewLockCall`). `lock.*` holds the lock's settings, `quantumTimelock.*` its timelock, `lock.setQuantumKey`
+rotates the HSS key (it may use the key's last indices, which only a rotation may), and `migrateToLock` moves
+an ECDSA vault under the lock in one root operation of its old root. `vaultStatus` reports a vault's kind,
+its HSS key and how many signatures it has left; QuantumCheck calls locked only the vaults born locked.
 
 ## Errors
 

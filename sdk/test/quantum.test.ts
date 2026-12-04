@@ -1,0 +1,250 @@
+// Quantum-locked vaults, gas tanks and quantum agents against the live contracts on a mainnet fork. The HSS
+// signatures are real and are checked by the deployed MortiseQuantumLock and MortiseQuantumAgent.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createWalletClient, encodeAbiParameters, http, parseEther, sha256, toBytes, type Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import {
+  HSS,
+  HSS_LEAD,
+  HssSigner,
+  buildLockedRootOp,
+  buildRootOp,
+  createLockedVault,
+  createVault,
+  ecdsaRootSigner,
+  funds,
+  generateQuantumPhrase,
+  hssKeyFromPhrase,
+  hssKeyHolders,
+  hssVerify,
+  initIndex,
+  encodeRootCall,
+  releaseIndex,
+  lock,
+  lockStatus,
+  migrateToLock,
+  mortise,
+  numberRestore,
+  reserveIndex,
+  restoreCounterKey,
+  restoreIndex,
+  reviewLockCall,
+  robinhood,
+  sendUserOpDirect,
+  singleKeyRoot,
+  vaultStatus,
+  type HssIndexStore,
+  type LockRoot,
+  type RootCall,
+} from "@mortiseagentvault/sdk";
+import { fileIndexStore } from "@mortiseagentvault/sdk/node";
+import { startFork } from "./fork.ts";
+
+const DAY = 86_400n;
+// A fixed phrase for the vectors below; the fork tests use a fresh random key per run on top of it.
+const VECTOR_PHRASE = `${"abandon ".repeat(23)}art`;
+
+let f: Awaited<ReturnType<typeof startFork>>;
+let dir: string;
+before(async () => {
+  f = await startFork();
+  dir = mkdtempSync(join(tmpdir(), "mortise-hss-"));
+  // The tank pays only within the UTC day it names; keep clear of midnight.
+  const b = await f.client.getBlock();
+  if (DAY - (b.timestamp % DAY) < 1_800n) await f.test.increaseTime({ seconds: 3_600 });
+});
+after(() => {
+  f?.stop();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+// --- signer ---------------------------------------------------------------------------------------------------
+
+test("phrase keys and signatures match the K43 proof's format (vectors from tools/lms/lms.py and Python's HKDF)", () => {
+  const key = hssKeyFromPhrase(VECTOR_PHRASE, 0);
+  const signer = new HssSigner(key);
+  assert.deepEqual(signer.publicKey(), {
+    quantumId: "0xeb35d50f181387fdaee7c82b5ec92f89",
+    quantumRoot: "0x77d495222cb094d2df0e5db60c002f273f829613b519ac688217d640dc9a0aac",
+  });
+  const msg = toBytes(sha256(toBytes("mortise")));
+  const sig = signer.sign(1030, msg);
+  assert.equal(sig.length, HSS.signatureBytes);
+  assert.equal(sha256(sig), "0x354bb748117753cd1ee4c5b8767433d9c66082c03c3fea0ea54c284cb937158a");
+  assert.equal(hssVerify(signer.publicKey().quantumId, signer.publicKey().quantumRoot, msg, sig), 1030);
+  const other = toBytes(sha256(toBytes("other")));
+  assert.equal(hssVerify(signer.publicKey().quantumId, signer.publicKey().quantumRoot, other, sig), undefined);
+  assert.equal(restoreCounterKey(VECTOR_PHRASE), "0xc8afd8dd1f8b4c4660af026959dcd76b592ee857035792837653d8b306bc7e24");
+  assert.throws(() => hssKeyFromPhrase(`${"abandon ".repeat(23)}abandon`, 0), /24 valid/);
+  assert.throws(() => signer.sign(HSS.capacity, msg), /no HSS index/);
+});
+
+// --- index store ----------------------------------------------------------------------------------------------
+
+const someContract: Address = "0x00000000000000000000000000000000000000aa";
+
+test("the index store never hands out an index twice, keeps its lead and binds one contract", async () => {
+  const store = fileIndexStore(join(dir, "unit"), "0x000000000000000000000000000000aa");
+  await assert.rejects(reserveIndex(store, someContract, async () => 0), /no index record/);
+  await initIndex(store);
+  await assert.rejects(initIndex(store), /already/);
+  const got = await Promise.all(Array.from({ length: HSS_LEAD }, () => reserveIndex(store, someContract, async () => 0)));
+  assert.deepEqual([...got].sort((a, b) => a - b), Array.from({ length: HSS_LEAD }, (_, i) => i));
+  await assert.rejects(reserveIndex(store, someContract, async () => 0), /not on chain yet/);
+  // The contract caught up: the store follows it, never goes below it.
+  assert.equal(await reserveIndex(store, someContract, async () => 100), 100);
+  await assert.rejects(reserveIndex(store, "0x00000000000000000000000000000000000000bb", async () => 101), /never signs for two contracts/);
+  // A lock left by a crashed process is refused, not taken over.
+  const lockFile = join(dir, "unit", "0x000000000000000000000000000000aa.json.lock");
+  writeFileSync(lockFile, "host pid 1\n");
+  await assert.rejects(reserveIndex(store, someContract, async () => 101), /locked by host pid 1/);
+  rmSync(lockFile);
+  assert.equal(await reserveIndex(store, someContract, async () => 101), 101);
+  assert.match(readFileSync(join(dir, "unit", "0x000000000000000000000000000000aa.json"), "utf8"), /"next":102/);
+});
+
+test("a restore on this device replaces its record only past everything it handed out; others' writes refused", async () => {
+  const store = fileIndexStore(join(dir, "unit"), "0x000000000000000000000000000000dd");
+  await initIndex(store, { contract: someContract });
+  // Handed out up to 100 while the contract stood at 100: a restore starting at 64 would sign over them.
+  assert.equal(await reserveIndex(store, someContract, async () => 100), 100);
+  await assert.rejects(restoreIndex(store, someContract, 0, 0), /past the restore's start/);
+  assert.equal(await restoreIndex(store, someContract, 101, 0), 101 + HSS_LEAD);
+  assert.equal(await reserveIndex(store, someContract, async () => 101), 101 + HSS_LEAD);
+  // Released only when it is the latest index handed out.
+  await releaseIndex(store, someContract, 101 + HSS_LEAD);
+  assert.equal(await reserveIndex(store, someContract, async () => 101), 101 + HSS_LEAD);
+  chmodSync(join(dir, "unit"), 0o777);
+  assert.throws(() => fileIndexStore(join(dir, "unit"), "0x000000000000000000000000000000dd"), /writable by other users/);
+  chmodSync(join(dir, "unit"), 0o700);
+});
+
+test("only a rotation may use a key's last indices", async () => {
+  const store = fileIndexStore(join(dir, "unit"), "0x000000000000000000000000000000cc");
+  const last = HSS.capacity - HSS.reserved;
+  await initIndex(store, { next: last });
+  await assert.rejects(reserveIndex(store, someContract, async () => last), /rotation indices/);
+  assert.equal(await reserveIndex(store, someContract, async () => last, { rotation: true }), last);
+});
+
+// --- locked vault ---------------------------------------------------------------------------------------------
+
+let vault: Address;
+let lockRoot: LockRoot;
+let vaultKey: HssSigner;
+let vaultStore: HssIndexStore;
+const owner = () => f.accounts[1]!;
+const ownerSigner = () => ecdsaRootSigner(0, owner());
+
+// A fresh phrase per run, so its keys never meet an earlier run's on the fork.
+let runPhrase: string;
+
+async function lockedOp(call: RootCall, extra: Partial<Parameters<typeof buildLockedRootOp>[3]> = {}, key = vaultKey, store = vaultStore) {
+  const op = await buildLockedRootOp(f.client, vault, call, { root: lockRoot.root, signers: [ownerSigner()], hss: { signer: key, store }, ...extra });
+  const res = await sendUserOpDirect(f.client, f.wallets[0]!, op);
+  return { op, res };
+}
+
+test("a vault born locked runs root operations signed by its keys and its HSS key", async () => {
+  runPhrase = generateQuantumPhrase();
+  vaultKey = new HssSigner(hssKeyFromPhrase(runPhrase, 0));
+  lockRoot = { root: singleKeyRoot(owner().address), ...vaultKey.publicKey() };
+  vault = await createLockedVault(f.client, f.wallets[0]!, lockRoot, 1n);
+  await f.wallets[0]!.sendTransaction({ to: vault, value: parseEther("1") });
+  vaultStore = fileIndexStore(join(dir, "keys"), vaultKey.publicKey().quantumId);
+  await initIndex(vaultStore, { contract: vault });
+
+  const s = await vaultStatus(f.client, vault);
+  assert.equal(s.exists && s.kind, "quantum");
+  if (!s.exists || !s.quantum) return;
+  assert.equal(s.quantum.locked, true);
+  assert.equal(s.quantum.key.nextIndex, 0);
+
+  const to = f.accounts[6]!.address;
+  const before = await f.client.getBalance({ address: to });
+  const { op, res } = await lockedOp({ kind: "execute", calls: [funds.sendEth(to, 12345n)] });
+  assert.equal(res.success, true, `userOp failed: ${res.revertReason}`);
+  assert.equal(op.hssIndex, 0);
+  assert.equal(await f.client.getBalance({ address: to }), before + 12345n);
+  assert.equal((await lockStatus(f.client, vault)).installed && (await lockStatus(f.client, vault)).key?.nextIndex, 1);
+});
+
+test("calls the lock would refuse or that would taint the vault are never signed", async () => {
+  // Removing the lock would leave the vault without a root for good.
+  const removeLock: RootCall = { kind: "uninstallModule", moduleType: 1n, module: mortise.quantumLock, deInitData: "0x" };
+  assert.equal(reviewLockCall(vault, removeLock).taints, true);
+  assert.throws(() => encodeRootCall(removeLock), /no way in/);
+  // Without a paymaster the vault must cover the op's maximum cost.
+  await assert.rejects(lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { gas: { maxFeePerGas: parseEther("0.001") } }), /fund it/);
+  const taint: RootCall = { kind: "installModule", moduleType: 2n, module: mortise.subVaults, initData: encodeAbiParameters([{ type: "address" }], [owner().address]) };
+  assert.deepEqual(reviewLockCall(vault, taint), { allowed: true, taints: true });
+  const before = (await lockStatus(f.client, vault)).key?.nextIndex;
+  await assert.rejects(lockedOp(taint), /tainted/);
+  await assert.rejects(lockedOp({ kind: "execute", calls: [{ to: vault, data: "0xe9ae5c53" }] }), /refuses/);
+  assert.equal((await lockStatus(f.client, vault)).key?.nextIndex, before);
+  // The store handed out nothing for them either.
+  assert.equal(await reserveIndex(vaultStore, vault, async () => 1), 1);
+});
+
+test("the HSS key rotates to the phrase's next key, which then signs", async () => {
+  const next = new HssSigner(hssKeyFromPhrase(runPhrase, 1));
+  const r = await lockedOp(lock.setQuantumKey(next.publicKey().quantumId, next.publicKey().quantumRoot));
+  assert.equal(r.res.success, true, `rotation failed: ${r.res.revertReason}`);
+  const nextStore = fileIndexStore(join(dir, "keys"), next.publicKey().quantumId);
+  await initIndex(nextStore, { contract: vault });
+  const after_ = await lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, {}, next, nextStore);
+  assert.equal(after_.res.success, true);
+  assert.equal(after_.op.hssIndex, 0);
+  vaultKey = next;
+  vaultStore = nextStore;
+  lockRoot = { ...lockRoot, ...next.publicKey() };
+  // The old key is refused now, before anything is signed.
+  await assert.rejects(lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, {}, new HssSigner(hssKeyFromPhrase(runPhrase, 0))), /not the vault's current key/);
+});
+
+test("a restore from the phrase is numbered on chain and starts past anything signed elsewhere", async () => {
+  const counter = createWalletClient({ account: privateKeyToAccount(restoreCounterKey(runPhrase)), chain: robinhood, transport: http(f.url) });
+  await f.wallets[0]!.sendTransaction({ to: counter.account.address, value: parseEther("0.001") });
+  const chainNext = (await lockStatus(f.client, vault)).key!.nextIndex;
+  const n0 = await numberRestore(f.client, counter);
+  assert.equal(n0, 0);
+  const restored = fileIndexStore(join(dir, "restore-a"), vaultKey.publicKey().quantumId);
+  const base = await restoreIndex(restored, vault, chainNext, n0);
+  assert.equal(base, chainNext + HSS_LEAD);
+  const r = await lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, {}, vaultKey, restored);
+  assert.equal(r.res.success, true);
+  assert.equal(r.op.hssIndex, base);
+  // A second restore gets the next number, so a range of its own.
+  assert.equal(await numberRestore(f.client, counter), 1);
+  const second = fileIndexStore(join(dir, "restore-b"), vaultKey.publicKey().quantumId);
+  assert.equal(await restoreIndex(second, vault, base + 1, 1), base + 1 + 2 * HSS_LEAD);
+  vaultStore = restored;
+});
+
+// --- migration ------------------------------------------------------------------------------------------------
+
+test("an ECDSA vault moves under the lock in one root operation of its old root", async () => {
+  const root = singleKeyRoot(owner().address);
+  const old = await createVault(f.client, f.wallets[0]!, root, 777n);
+  await f.wallets[0]!.sendTransaction({ to: old, value: parseEther("0.2") });
+  const key = new HssSigner(hssKeyFromPhrase(runPhrase, 3));
+  const next: LockRoot = { root, ...key.publicKey() };
+  const call = await migrateToLock(f.client, old, next);
+  const res = await sendUserOpDirect(f.client, f.wallets[0]!, await buildRootOp(f.client, old, call, { root, signers: [ownerSigner()] }));
+  assert.equal(res.success, true, `migration failed: ${res.revertReason}`);
+  const st = await lockStatus(f.client, old);
+  assert.equal(st.installed, true);
+  // Protected by the lock, but only vaults born locked are reported locked.
+  assert.equal(st.installed && st.locked, false);
+  assert.equal(st.installed && st.tainted, false);
+  const store = fileIndexStore(join(dir, "keys"), key.publicKey().quantumId);
+  await initIndex(store, { contract: old });
+  const op = await buildLockedRootOp(f.client, old, { kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { root, signers: [ownerSigner()], hss: { signer: key, store } });
+  assert.equal((await sendUserOpDirect(f.client, f.wallets[0]!, op)).success, true);
+  // The old root alone no longer signs anything.
+  await assert.rejects(buildRootOp(f.client, old, { kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { root, signers: [ownerSigner()] }).then((o) => sendUserOpDirect(f.client, f.wallets[0]!, o)));
+});
