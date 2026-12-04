@@ -19,6 +19,7 @@ import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
 import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
 import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
+import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
 import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
 import {Roots} from "./Roots.sol";
 
@@ -147,6 +148,14 @@ contract MortiseDeployForkTest is Test {
         assertEq(MortiseQuantumAgentFactory(d.quantumAgents).GATE(), d.gate, "agent factory gate");
         assertEq(MortiseQuantumLock(d.quantumLock).HSS_SIGNATURE_BYTES(), 5076, "lock parameters");
         assertFalse(check.isLocked(vault), "an ECDSA vault is not locked");
+
+        // The gas tanks, wired to both root validators and both timelocks.
+        MortiseGasTanks tanks = MortiseGasTanks(d.gasTanks);
+        assertEq(tanks.GATE(), d.gate, "tanks gate");
+        assertEq(tanks.ROOT_VALIDATOR(), d.rootValidator, "tanks validator");
+        assertEq(tanks.QUANTUM_LOCK(), d.quantumLock, "tanks lock");
+        assertEq(tanks.TIMELOCK(), d.timelock, "tanks timelock");
+        assertEq(tanks.QUANTUM_TIMELOCK(), d.quantumTimelock, "tanks quantum timelock");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault

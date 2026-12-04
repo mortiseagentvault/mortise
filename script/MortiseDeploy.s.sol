@@ -50,6 +50,7 @@ import {X402Adapter} from "../src/adapters/X402Adapter.sol";
 import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
 import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
+import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
 import {Feeds} from "./Feeds.sol";
 
 /// @title MortiseDeploy
@@ -124,6 +125,7 @@ contract MortiseDeploy is Script {
         address quantumTimelock;
         address quantumCheck;
         address quantumAgents;
+        address gasTanks;
     }
 
     error DeployFailed(address expected);
@@ -163,6 +165,12 @@ contract MortiseDeploy is Script {
         _deployVenues(d);
         _deployServices(d);
         _deployQuantum(d);
+        d.gasTanks = _create2(
+            abi.encodePacked(
+                type(MortiseGasTanks).creationCode,
+                abi.encode(d.gate, d.rootValidator, d.quantumLock, d.timelock, d.quantumTimelock)
+            )
+        );
     }
 
     /// @dev The quantum lock, which deploys the signer and timelock that work with it, and the existing Setup and

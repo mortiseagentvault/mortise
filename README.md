@@ -111,7 +111,7 @@ flowchart TB
 | Family | Linked vaults that can send funds to each other, and nowhere else through the family adapter. |
 | Message signing | Optional ERC-1271 signing by the root, each signature bound to one vault through ERC-7739, so it cannot be used on another vault held by the same keys. Agents never sign. Off while a hook such as the timelock is installed. |
 | Pause | One switch that freezes every agent and module. The vault or a pauser it names can press it; only the root lifts it. With `MortisePauseGuard` as its pauser, the vault can name several watchers and let anyone pause it once a Chainlink price leaves bounds the owner set. |
-| Gas | Optional paymaster-only mode: every root operation must name a paymaster, not the zero address, so the vault's own ETH never pays gas. |
+| Gas | Optional paymaster-only mode: every root operation must name a paymaster, not the zero address, so the vault's own ETH never pays gas. The vault's own gas tank can be that paymaster: the owner fills it with ETH and caps what it pays per operation and per day. |
 | Timelock | Optional, and needs paymaster-only mode. Changes that widen what the vault allows, opening trading and anything done to a sub-vault included, wait a delay the owner picks (1 to 30 days); tightening, withdrawals of ETH, tokens and positions (ERC-721) to the owner's registered addresses, and funds and positions brought back from sub-vaults run at once. |
 
 ## Guarantees
@@ -133,7 +133,7 @@ flowchart TB
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, and the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent` and `MortiseQuantumCheck` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, `MortiseGasTanks`, and the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent` and `MortiseQuantumCheck` |
 | `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter`, `X402Adapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, `CompoundModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
@@ -166,8 +166,8 @@ recent block.
 `MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy`, `MortisePendle`,
 `MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow`,
 `MortiseErc8004`, `MortisePauseGuard`, `MortiseX402` and `MortiseCompound` fork `FORK_BLOCK` when it is set,
-otherwise the block pinned in each suite. `MortiseQuantumLock`, `MortiseQuantumAgent` and `MortiseQuantumCheck`
-fork `FORK_BLOCK`; `MortiseLms` needs no fork. The URL may carry an API key; nothing in the tests prints it.
+otherwise the block pinned in each suite. `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseQuantumCheck` and
+`MortiseGasTanks` fork `FORK_BLOCK`; `MortiseLms` needs no fork. The URL may carry an API key; nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest|MortiseHalmosQuantumTest|MortiseHalmosQuantumAgentTest'
@@ -213,6 +213,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseQuantumLock.t.sol` | The quantum lock: the Solidity test signer equal to the Python reference, a vault born locked running hybrid operations, either signature wrong, indices only going up and spent by a failed call, the reserved indices only rotating, a rotation scheduled through the timelock inside the reserve, DELEGATECALL refused directly, through the vault's `execute` and through Safe7579, Safe self-calls, a temporary executor, the sub-vault module as a child and a module's onInstall or onUninstall called directly, alone or together, marking the vault for good while the lock's own modules do not, a direct onUninstall right before reinstalling the sub-vault module or the timelock clearing what an agent left without marking it, and only there, the lock refusing a root from a vault that does not list it, the lock's removal marking it, key changes voiding approvals, paymaster-only kept under a hook, an ECDSA vault moved to the lock in one operation, the signer answering only approved digests, recovery replacing both keys, voiding approvals and refusing a used key, and the timelock on the lock |
 | `MortiseQuantumAgent.t.sol` | The quantum agent: acting through the Gate, spending the index of a refused call, refusing an expired call, the Gate getting exactly the signed gas from the least accepted gas limit to 64 above it (call sizes up to 60 KB, the Gate cold), a refusal with 1 MB of reason recorded with its first 1 KB, only the named relayer submitting, and rotating in its reserve |
 | `MortiseQuantumCheck.t.sol` | The on-chain lock check: a vault born locked reported locked and a migrated one not, the lock's own modules and its timelock keeping it locked, a parent named while the sub-vault module is not installed ignored, and refusals for a tainted vault, a pending recovery (one approved through a guardian's unlocked window included), a parent named through a direct module call, a sub-vault guardian, an old validator, another executor, a Safe owner, another fallback handler, a parent, and a contract that only answers like a vault; guardians (mutual ones included) and sub-vaults followed |
+| `MortiseGasTanks.t.sol` | Gas tanks: a root operation paid from the vault's own tank, also with paymaster-only mode and the timelock installed, and a hybrid-signed operation of a vault born locked; another vault's operation, a cost over the per-operation cap, a day over the daily cap and a new day starting from zero, yesterday's or tomorrow's day refused by the EntryPoint, a stale day, malformed paymaster data and a deploy refused; who may freeze, anyone while paused, a frozen tank paying only the way back and only within the caps, a lift refused while paused, a quantum recovery stopping the tank by itself until it is cancelled; withdrawals to the vault, to a registered address at once under the timelock, and to the vault or a change of caps only once scheduled; the pauser or a guardian emptying the tank into the vault, after which a key holder can spend nothing from it, and replacing the guardians paid while a quantum recovery is pending |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -282,6 +283,35 @@ npm run check:packages
   at once and clear the thief's schedules until the guardians replace the key. Approvals the vault
   granted before the hook was installed stay usable, and so do message hashes approved before it through
   Safe's own approved-hash path; installing the hook does not revoke them.
+- `MortiseGasTanks`: one gas tank per vault, for paymaster-only mode. A tank is a small paymaster that pays only
+  its own vault's user operations, from its own EntryPoint deposit, so no vault's gas money sits with another's. It
+  needs no stake and no signing server: while an operation is validated it touches only storage keyed by the vault,
+  which ERC-7562 allows an unstaked paymaster, and the operation carries the current day, which the EntryPoint
+  enforces as the operation's valid window. An operation costs at most a cap per operation, and the operations of
+  one day at most a daily cap, both counted at each operation's maximum cost; the vault sets them, through the
+  timelock when it has one. The tank's ETH leaves only to the vault or to an address registered in the vault's
+  timelock. The withdrawal is named `transfer(address,uint256)` so that the timelock lets it through at once to a
+  registered address, as it does a token transfer; a withdrawal to the vault itself waits for the timelock.
+  A tank stops paying while it is frozen and while a recovery of the vault's quantum lock is pending. The vault's
+  Gate pauser and any guardian of its root can freeze it at any time, and so can the vault, through the timelock
+  when it has one; anyone can while the vault is paused at the Gate, which the vault can do at once, or while a
+  quantum recovery is pending. Only the vault lifts a freeze, once the pause and any quantum recovery are over.
+  A frozen tank still pays, within the caps, for the single calls that lead out of it: lifting the freeze or the
+  pause, sending the tank's ETH to the vault or a registered address, scheduling or cancelling in the timelock,
+  cancelling a recovery and replacing the guardians. Those calls need only the root key, so a stolen root key can
+  keep spending up to the daily cap each day. `emptyTank` ends that: it freezes the tank and sends all of it back
+  to the vault without needing gas from it. The pauser and the guardians can call it at any time, and anyone can
+  while the vault is paused at the Gate or a quantum recovery is pending, so an owner without either pauses the
+  vault, which runs at once (paid by the tank, or by another sponsor if the day's cap is used up), and then empties
+  the tank from any wallet. Under the timelock, ETH sent back to the vault cannot pay gas again until the tank is
+  refilled from outside, which anyone can do by sending it ETH. Whoever may empty the tank, the pauser, a guardian
+  or anyone while the vault is halted, can stall the vault's operations this way, but the ETH only ever goes to the
+  vault.
+  For the same reason the tank cannot be the owner's only sponsor against a
+  stolen root: the timelock's defence needs a sponsor that accepts operations the root key alone cannot authorize,
+  or guardians. The Gate's pause and the ECDSA root's recoveries are stored where a paymaster without stake may not
+  read them, which is why they reach the tank through a freeze. A tank does not pay for an operation that creates
+  its vault.
 - Families: a vault proposes a parent and the parent accepts it, one level deep. Either side can
   unlink, and a link ends when the parent removes the Gate, even if it installs it again later.
   `FamilyTransferAdapter` and the Gate's `ANY_FAMILY_VAULT` rule let tokens and ETH move only
