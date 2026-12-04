@@ -14,14 +14,19 @@ import {
   buildLockedRootOp,
   buildRootOp,
   createLockedVault,
+  createTank,
   createVault,
   ecdsaRootSigner,
+  emptyTank,
+  fillTank,
+  freezeTank,
   funds,
   generateQuantumPhrase,
   hssKeyFromPhrase,
   hssKeyHolders,
   hssVerify,
   initIndex,
+  isWayBack,
   encodeRootCall,
   releaseIndex,
   lock,
@@ -36,7 +41,11 @@ import {
   robinhood,
   sendUserOpDirect,
   singleKeyRoot,
+  tank,
+  tankPaymaster,
+  tankStatus,
   vaultStatus,
+  wayBack,
   type HssIndexStore,
   type LockRoot,
   type RootCall,
@@ -188,6 +197,51 @@ test("calls the lock would refuse or that would taint the vault are never signed
   assert.equal((await lockStatus(f.client, vault)).key?.nextIndex, before);
   // The store handed out nothing for them either.
   assert.equal(await reserveIndex(vaultStore, vault, async () => 1), 1);
+});
+
+test("the gas tank pays a locked vault's operation, within its caps, and stops when frozen", async () => {
+  const t = await createTank(f.client, f.wallets[0]!, vault);
+  const lim = await lockedOp({ kind: "execute", calls: [tank.setLimits(parseEther("0.01"), parseEther("0.05"))] });
+  assert.equal(lim.res.success, true);
+  await fillTank(f.client, f.wallets[0]!, vault, parseEther("0.02"));
+  const st0 = await tankStatus(f.client, vault);
+  assert.ok(st0.exists && st0.deposit === parseEther("0.02"));
+
+  const vaultBefore = await f.client.getBalance({ address: vault });
+  const paid = await lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { paymaster: tankPaymaster(f.client, vault) });
+  assert.equal(paid.res.success, true, `userOp failed: ${paid.res.revertReason}`);
+  assert.equal(paid.op.paymaster, t);
+  assert.equal(await f.client.getBalance({ address: vault }), vaultBefore - 1n, "the vault paid no gas");
+  const st1 = await tankStatus(f.client, vault);
+  assert.ok(st1.exists && st1.deposit === parseEther("0.02") - paid.res.actualGasCost);
+  assert.ok(st1.exists && st1.spentToday > 0n);
+
+  // Over the per-operation cap: refused before any signature.
+  const next = (await lockStatus(f.client, vault)).key?.nextIndex;
+  await assert.rejects(
+    lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { paymaster: tankPaymaster(f.client, vault), gas: { maxFeePerGas: parseEther("0.000001") } }),
+    /per-operation cap/,
+  );
+  // A guardian freezes it: it pays only the way back.
+  const guardian = f.wallets[4]!;
+  const g = await lockedOp({ kind: "execute", calls: [lock.setGuardians([guardian.account.address], 1n, 7n * DAY)] }, { paymaster: tankPaymaster(f.client, vault) });
+  assert.equal(g.res.success, true);
+  await freezeTank(f.client, guardian, vault);
+  await assert.rejects(lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { paymaster: tankPaymaster(f.client, vault) }), /frozen/);
+  assert.equal((await lockStatus(f.client, vault)).key?.nextIndex, (next ?? 0) + 1);
+  const back = wayBack(tank.unfreeze());
+  assert.equal(isWayBack(back, t), true);
+  const u = await lockedOp(back, { paymaster: tankPaymaster(f.client, vault) });
+  assert.equal(u.res.success, true, `unfreeze failed: ${u.res.revertReason}`);
+  const st2 = await tankStatus(f.client, vault);
+  assert.equal(st2.exists && st2.frozen, false);
+
+  // Emptied by the guardian, then refilled by a plain transfer: the vault is never left without a payer.
+  await emptyTank(f.client, guardian, vault);
+  assert.equal((await tankStatus(f.client, vault)).exists && (await tankStatus(f.client, vault)).deposit, 0n);
+  await fillTank(f.client, f.wallets[0]!, vault, parseEther("0.01"));
+  const u2 = await lockedOp(wayBack(tank.unfreeze()), { paymaster: tankPaymaster(f.client, vault) });
+  assert.equal(u2.res.success, true);
 });
 
 test("the HSS key rotates to the phrase's next key, which then signs", async () => {

@@ -10,6 +10,8 @@ TypeScript client for [Mortise](../README.md) vaults on Robinhood Chain (chain i
 - **Post-quantum.** Vaults under the quantum lock, whose root operations need the owner's keys and a
   hash-based HSS signature (RFC 8554, NIST SP 800-208). The SDK signs HSS itself and keeps every one-time
   key used once.
+- **Gas tanks.** A vault's own paymaster: the vault's root operations paid from ETH set aside for gas, within
+  caps per operation and per day.
 
 The addresses of the deployed contracts are built in; see [`deployments/4663.json`](../deployments/4663.json).
 
@@ -187,6 +189,28 @@ good (`reviewLockCall`). `lock.*` holds the lock's settings, `quantumTimelock.*`
 rotates the HSS key (it may use the key's last indices, which only a rotation may), and `migrateToLock` moves
 an ECDSA vault under the lock in one root operation of its old root. `vaultStatus` reports a vault's kind,
 its HSS key and how many signatures it has left; QuantumCheck calls locked only the vaults born locked.
+
+## Gas tanks
+
+A gas tank is the vault's own paymaster, holding ETH for its gas apart from its funds. It pays only that
+vault's root operations, within a cap per operation and a cap per UTC day that the vault sets, and it is how a
+timelocked vault, which must name a paymaster, pays its gas.
+
+```ts
+import { createTank, fillTank, tank, tankPaymaster, tankStatus, wayBack } from "@mortiseagentvault/sdk";
+
+await createTank(client, wallet, vault); // anyone may
+// root call: tank.setLimits(parseEther("0.0005"), parseEther("0.002"))
+await fillTank(client, wallet, vault, parseEther("0.001"));
+const op = await buildLockedRootOp(client, vault, call, { ...options, paymaster: tankPaymaster(client, vault) });
+```
+
+`tankPaymaster` refuses before signing what the tank would refuse: a frozen tank, a pending quantum recovery,
+a maximum cost over either cap or over the tank's ETH, or an operation signed in the last five minutes of the
+UTC day. A guardian or the Gate pauser can `freezeTank` or `emptyTank` (which sends all of it back to the
+vault) at any time. A frozen tank still pays the way back, single calls built with `wayBack`: unfreeze,
+unpause, the tank's own transfer, timelock schedules, cancelRecovery and setGuardians. An emptied tank is
+refilled with a plain transfer (`fillTank`).
 
 ## Errors
 
