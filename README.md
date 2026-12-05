@@ -334,10 +334,12 @@ constructor arguments and the salt, so it is the same whoever sends the transact
 from commit `5fbb21f` in blocks 127492191 to 127492427, the 21 added since from commit `344a51c` in blocks
 128638726 to 128638841, the quantum lock from commit `538df70` in blocks 129077011 to 129077031, the gas
 tanks from commit `8136f96` in block 129417642, and the fee splitter and buyback burner from commit `434fff4` in
-blocks 130100218 to 130100227, all by the same script. The deposit router's owner is
-`0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and its fees go to the fee splitter
-`0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`, whose owner, like the buyback burner's, is
-`0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`. The router was deployed with the fee recipient
+blocks 130100218 to 130100227, all by the same script. The deposit router's fees go to the fee splitter
+`0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`. The router was deployed to
+`0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and the fee splitter and buyback burner to
+`0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three have since been handed over, in two steps, to the admin vault
+`0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4`, born locked, so every owner command needs its wallet key and its
+post-quantum key. The router was deployed with the fee recipient
 `0x3c631944b878276B21971bDc6533511138dC3070`, which is part of its address, so the script still takes that value.
 Run again with the router owner and fee recipient the router was deployed with, the script deploys nothing; with
 any other values it stops before sending anything:
@@ -421,8 +423,10 @@ The fork tests read the chain through `ALCHEMY_RPC` (`rpc_endpoints.robinhood` i
 `MortiseAdapters`, `MortisePasskey`, `MortiseFamily`, `MortiseRedTeam` and `MortiseFuzz` fork block
 125574635, so the endpoint must serve archive state. `MortiseVault`, `MortiseSecurity`, `MortiseVenues`,
 `MortiseDeposit`, `MortiseSubVaults`, `MortiseSigner`, `MortiseAutomation` and `MortiseDeploy` fork `FORK_BLOCK`, any
-recent block.
-`MortiseUniswapV2`, `MortisePancakeV3`, `MortisePancakeInfinity`, `MortiseAeroSlipstream`, `MortiseOneInch`,
+recent block, except the `MortiseVenues` test of fees earned by a v4 position, which forks block 128318583, where the
+live ETH/USDG pool still had the depth its 1 ETH sale needs. `MortisePancakeInfinity` always forks its pinned block:
+the live WETH/USDG pool has since lost its WETH side.
+`MortiseUniswapV2`, `MortisePancakeV3`, `MortiseAeroSlipstream`, `MortiseOneInch`,
 `MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy`, `MortisePendle`,
 `MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow`,
 `MortiseErc8004`, `MortisePauseGuard`, `MortiseX402` and `MortiseCompound` fork `FORK_BLOCK` when it is set,
@@ -474,7 +478,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseQuantumAgent.t.sol` | The quantum agent: acting through the Gate, spending the index of a refused call, refusing an expired call, the Gate getting exactly the signed gas from the least accepted gas limit to 64 above it (call sizes up to 60 KB, the Gate cold), a refusal with 1 MB of reason recorded with its first 1 KB, only the named relayer submitting, and rotating in its reserve |
 | `MortiseQuantumCheck.t.sol` | The on-chain lock check: a vault born locked reported locked and a migrated one not, the lock's own modules and its timelock keeping it locked, a parent named while the sub-vault module is not installed ignored, and refusals for a tainted vault, a pending recovery (one approved through a guardian's unlocked window included), a parent named through a direct module call, a sub-vault guardian, an old validator, another executor, a Safe owner, another fallback handler, a parent, and a contract that only answers like a vault; guardians (mutual ones included) and sub-vaults followed |
 | `MortiseGasTanks.t.sol` | Gas tanks: a root operation paid from the vault's own tank, also with paymaster-only mode and the timelock installed, and a hybrid-signed operation of a vault born locked; another vault's operation, a cost over the per-operation cap, a day over the daily cap and a new day starting from zero, yesterday's or tomorrow's day refused by the EntryPoint, a stale day, malformed paymaster data and a deploy refused; who may freeze, anyone while paused, a frozen tank paying only the way back and only within the caps, a lift refused while paused, a quantum recovery stopping the tank by itself until it is cancelled; withdrawals to the vault, to a registered address at once under the timelock, and to the vault or a change of caps only once scheduled; the pauser or a guardian emptying the tank into the vault, after which a key holder can spend nothing from it, and replacing the guardians paid while a quantum recovery is pending |
-| `MortiseFeeBurn.t.sol` | The fee splitter and buyback burner against the live router, PoolManager and MORTISE pool: a deposit fee split 70/30 to the wei, MORTISE bought in its Pons pool and burned with the supply falling by exactly that amount, MORTISE fees burned and never sold, WETH unwrapped, USDG converted at no less than 97% of its Chainlink value, a token without a feed converted only in its Pons pool at or above the owner's minimum, and the deployed contracts paying the live research vault; a buy below its minimum, a swap losing value, a pool for another token, strangers and a direct call to the swap callback refused |
+| `MortiseFeeBurn.t.sol` | The fee splitter and buyback burner against the live router, PoolManager and MORTISE pool: a deposit fee split 70/30 to the wei, MORTISE bought in its Pons pool and burned with the supply falling by exactly that amount, MORTISE fees burned and never sold, WETH unwrapped, USDG converted at no less than 97% of its Chainlink value, a token without a feed converted only in its Pons pool at or above the owner's minimum, and the deployed contracts paying the live research vault, with the buyback run by their owner, the admin vault; a buy below its minimum, a swap losing value, a pool for another token, strangers and a direct call to the swap callback refused |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |

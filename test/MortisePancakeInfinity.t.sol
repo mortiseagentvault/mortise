@@ -7,7 +7,8 @@ import {PancakeInfinityAdapter, InfinityPoolKey} from "../src/adapters/PancakeIn
 
 /// @notice PancakeInfinityAdapter against the live Gate and the real PancakeSwap Infinity CL WETH/USDG pool (fee
 /// 90, tick spacing 1, no hooks) on Robinhood Chain. The Infinity ETH/USDG pools quote far off the market at
-/// FORK_BLOCK, so the test trades WETH.
+/// FORK_BLOCK, so the test trades WETH. The test always runs at FORK_BLOCK: the pool has since lost its WETH side
+/// (at block 130564748, 100 USDG bought no WETH at all), so a later block tests the pool, not the adapter.
 contract MortisePancakeInfinityForkTest is SwapVault {
     uint256 internal constant FORK_BLOCK = 128318583;
     address internal constant PCS_CL_POOL_MANAGER = 0xeE04c68742e6Bf434bE8039580D2e89BBE55bc6f;
@@ -15,7 +16,7 @@ contract MortisePancakeInfinityForkTest is SwapVault {
     PancakeInfinityAdapter internal pcsInfi;
 
     function setUp() public {
-        _forkLive(vm.envOr("FORK_BLOCK", FORK_BLOCK));
+        _forkLive(FORK_BLOCK);
         pcsInfi = new PancakeInfinityAdapter(address(GATE));
         _setUpSwapAgent();
         _allow(address(pcsInfi), keccak256(abi.encode(_infiKey())));

@@ -77,6 +77,8 @@ contract MortiseVenuesForkTest is Test {
     address internal constant FLAP_TOKEN = 0x3e821c11306a35B56D5A83BB144e71A1a2FA7777;
     address internal constant FLAP_PORTAL = 0x26605f322f7fF986f381bB9A6e3f5DAb0bEaEb09;
     address internal constant POSITION_MANAGER = 0x58daec3116aae6D93017bAAea7749052E8a04fA7;
+    // A block where the live ETH/USDG pool still had the depth this suite's fee test needs.
+    uint256 internal constant LIQUID_BLOCK = 128318583;
     address internal constant POOL_MANAGER = 0x8366a39CC670B4001A1121B8F6A443A643e40951;
 
     MortiseRootValidator internal validator;
@@ -95,7 +97,11 @@ contract MortiseVenuesForkTest is Test {
     address internal bundler;
 
     function setUp() public {
-        vm.createSelectFork(vm.rpcUrl("robinhood"), vm.envUint("FORK_BLOCK"));
+        _setUpAt(vm.envUint("FORK_BLOCK"));
+    }
+
+    function _setUpAt(uint256 blockNumber) internal {
+        vm.createSelectFork(vm.rpcUrl("robinhood"), blockNumber);
         if (SAFE7579.code.length == 0) {
             string memory artifact = vm.readFile("lib/safe7579/artifacts/Safe7579/Safe7579.json");
             bytes memory initCode = vm.parseJsonBytes(artifact, ".bytecode.object");
@@ -557,8 +563,11 @@ contract MortiseVenuesForkTest is Test {
         IPositionManagerView(POSITION_MANAGER).ownerOf(tokenId);
     }
 
-    /// @dev Fees the position earned exceed the dust a tiny increase owes, so the vault's delta is positive.
+    /// @dev Fees the position earned exceed the dust a tiny increase owes, so the vault's delta is positive. Runs at
+    /// LIQUID_BLOCK: the live ETH/USDG pool has since thinned out so far that the 1 ETH sale that earns the fees
+    /// drops its price from 1,388 to 8.87 USDG per ETH (block 130564748), outside any band.
     function test_LiquidityIncreaseTakesEarnedFeesToTheVault() public {
+        _setUpAt(LIQUID_BLOCK);
         PoolKey memory key = _ethUsdg();
         _allowBand(key, 1000e24, 3e44);
         uint256 tokenId = IPositionManagerView(POSITION_MANAGER).nextTokenId();

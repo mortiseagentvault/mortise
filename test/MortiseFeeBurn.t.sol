@@ -52,6 +52,8 @@ contract MortiseFeeBurnForkTest is Test {
     address internal constant LIVE_VAULT = 0x63dE6BE34BffaE67d1b7CabAE5817Da3F9E74066;
     // The deployment's owner and research vault, as approved: the operator wallet and a born-locked vault.
     address internal constant FEE_OWNER = 0x3479aD05eA7f405859F0835ACba7016DeEEbBb64;
+    // The owner now: the operator wallet handed both contracts over, in two steps, to this vault, born locked.
+    address internal constant ADMIN_VAULT = 0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4;
     address internal constant RESEARCH_VAULT = 0x3f24f8f94e051f329fCaaA8435C28232003a73bB;
     address internal constant QUANTUM_CHECK = 0x92d006B925556335FfF36A5169B254E8E8692941;
 
@@ -366,7 +368,8 @@ contract MortiseFeeBurnForkTest is Test {
     }
 
     /// @notice The two contracts exactly as the deployment script builds them, against the live router and the
-    /// live research vault: a deposit fee ends as MORTISE burned by the operator wallet and as ETH in the vault.
+    /// live research vault: a deposit fee ends as MORTISE burned by their owner, the admin vault, and as ETH in the
+    /// research vault.
     function test_DeployedContractsPayTheLiveResearchVault() public {
         string memory json = vm.readFile("deployments/4663.json");
         MortiseDeploy script = new MortiseDeploy();
@@ -403,11 +406,16 @@ contract MortiseFeeBurnForkTest is Test {
         uint256 supplyBefore = IToken(MORTISE).totalSupply();
         uint256 ethHeld = address(liveBurner).balance;
         vm.recordLogs();
+        assertEq(liveBurner.owner(), ADMIN_VAULT, "the burner belongs to the admin vault");
+        assertTrue(IQuantumCheck(QUANTUM_CHECK).isLocked(ADMIN_VAULT), "the admin vault is locked");
         vm.prank(FEE_OWNER);
+        vm.expectRevert(MortiseBuybackBurner.NotOwner.selector);
+        liveBurner.buyAndBurn(ethHeld, 1);
+        vm.prank(ADMIN_VAULT);
         liveBurner.buyAndBurn(ethHeld, 1);
         (,, uint256 burned) = _burnedEventOf(address(liveBurner));
         assertGt(burned, 0, "bought MORTISE");
-        assertEq(supplyBefore - IToken(MORTISE).totalSupply(), burned, "the operator wallet burned what it held");
+        assertEq(supplyBefore - IToken(MORTISE).totalSupply(), burned, "the admin vault burned what it held");
         assertEq(address(liveBurner).balance, 0, "nothing left in the burner");
         assertTrue(IQuantumCheck(QUANTUM_CHECK).isLocked(RESEARCH_VAULT), "still locked after receiving ETH");
     }

@@ -33,6 +33,10 @@ interface IGateOf {
 /// the others, Safe7579 at its canonical address, a vault created through the deployed factory, and a second run
 /// that changes nothing.
 contract MortiseDeployForkTest is Test {
+    // The live burner and splitter were deployed to the operator wallet, which handed them over, in two steps, to
+    // this vault, born locked. Here the burner is the live one; the splitter is a new one tied to this test's router.
+    address internal constant ADMIN_VAULT = 0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4;
+
     MortiseDeploy internal script;
     address internal owner;
     address internal treasury;
@@ -166,7 +170,8 @@ contract MortiseDeployForkTest is Test {
         assertEq(burner.HOOKS(), script.PONS_HOOK(), "burner hook");
         assertEq(burner.FEE(), 0, "burner pool fee");
         assertEq(burner.TICK_SPACING(), 200, "burner tick spacing");
-        assertEq(burner.owner(), script.FEE_OWNER(), "burner owner");
+        assertEq(burner.owner(), ADMIN_VAULT, "burner owner");
+        assertEq(burner.pendingOwner(), address(0), "burner handover done");
         MortiseFeeSplitter splitter = MortiseFeeSplitter(payable(d.feeSplitter));
         assertEq(address(splitter.POOL_MANAGER()), script.POOL_MANAGER(), "splitter pool manager");
         assertEq(address(splitter.ROUTER()), d.router, "splitter router");
@@ -175,6 +180,12 @@ contract MortiseDeployForkTest is Test {
         assertEq(splitter.MORTISE(), script.MORTISE(), "splitter token");
         assertEq(splitter.PONS_HOOK(), script.PONS_HOOK(), "splitter hook");
         assertEq(splitter.owner(), script.FEE_OWNER(), "splitter owner");
+        MortiseFeeSplitter liveSplitter = MortiseFeeSplitter(
+            payable(vm.parseJsonAddress(vm.readFile("deployments/4663.json"), ".contracts.feeSplitter"))
+        );
+        assertEq(liveSplitter.owner(), ADMIN_VAULT, "live splitter owner");
+        assertEq(liveSplitter.pendingOwner(), address(0), "live splitter handover done");
+        assertTrue(check.isLocked(ADMIN_VAULT), "the owner is a locked vault");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault
