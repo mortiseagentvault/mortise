@@ -136,13 +136,14 @@ contract MortiseDepositForkTest is Test {
         router.depositETH{value: 1 ether}(vault);
     }
 
-    /// @dev A 24/5 stock feed stops over weekends; its last answer stays usable for 4 days, and no longer.
+    /// @dev A 24/5 stock feed stops over weekends; its last answer stays usable for 4 days, and no longer. Times
+    /// count from that answer, not from the fork block, which may fall on a weekend.
     function test_StockFeedPricesOverAWeekendButNotPastFourDays() public {
-        uint256 start = vm.getBlockTimestamp();
-        vm.warp(start + 3 days);
+        (,,, uint256 updatedAt,) = IUsdFeed(0x6B22A786bAa607d76728168703a39Ea9C99f2cD0).latestRoundData();
+        vm.warp(updatedAt + 3 days);
         _depositToken(AAPL, 1e18);
         assertGt(router.depositedUsd(vault), 100e18, "counted three days after the last answer");
-        vm.warp(start + 5 days);
+        vm.warp(updatedAt + 4 days + 1);
         deal(AAPL, alice, 1e18);
         vm.startPrank(alice);
         IToken(AAPL).approve(address(router), 1e18);
