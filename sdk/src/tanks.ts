@@ -177,7 +177,7 @@ export function tankPaymaster(client: PublicClient, vault: Address, o: TankPayma
       paymasterData: pad(toHex(st.today), { size: 4 }),
     };
     if (phase.stub) return fields;
-    if (BigInt(st.secondsLeftToday) <= (o.dayMargin ?? TANK_DAY_MARGIN)) throw new Error("the UTC day ends in under five minutes and the tank pays only within the day; sign after midnight UTC");
+    if (BigInt(st.secondsLeftToday) <= (o.dayMargin ?? TANK_DAY_MARGIN)) throw new Error(`the UTC day ends in under ${o.dayMargin ?? TANK_DAY_MARGIN} seconds and the tank pays only within the day; sign after midnight UTC`);
     const back = isWayBackCallData(op.callData, st.tank);
     if (!back && st.frozen) throw new Error("the tank is frozen: it pays only the way back (unfreeze, unpause, its transfer, timelock schedules, cancelRecovery, setGuardians)");
     if (!back && (await client.readContract({ address: mortise.quantumLock, abi: quantumLockAbi, functionName: "hasPendingRecovery", args: [vault] }))) {

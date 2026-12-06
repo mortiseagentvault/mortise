@@ -42,7 +42,7 @@ The first root userOp deploys the vault and configures it in one step.
 import { createPublicClient, createWalletClient, http, parseEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
-  ETH, robinhood, mortise, markets, gate, singleKeyRoot, ecdsaRootSigner,
+  ETH, robinhood, mortise, markets, gate, agentCalls, singleKeyRoot, ecdsaRootSigner,
   predictVault, buildRootOp, sendUserOpToBundler,
 } from "@mortiseagentvault/sdk";
 
@@ -53,23 +53,20 @@ const vault = await predictVault(client, root, 0n);
 // Fund `vault` with ETH for gas (or use a paymaster), then:
 
 const day = 86_400n;
-const until = (await client.getBlock()).timestamp + 30n * day;
+// The agent named for 30 days (DEFAULT_AGENT_DAYS) unless `until` says otherwise, with its adapters and caps.
+const agent = await agentCalls(client, AGENT, { adapters: [mortise.weth], caps: [{ token: ETH, limit: parseEther("0.1"), period: day }] });
 const op = await buildRootOp(
   client,
   vault,
-  {
-    kind: "execute",
-    calls: [
-      gate.setAgent(AGENT, until),
-      gate.setAdapterAccess(AGENT, mortise.weth, true),
-      gate.setMarket(mortise.weth, markets.weth(), true),
-      gate.setCap(AGENT, ETH, parseEther("0.1"), day),
-    ],
-  },
+  { kind: "execute", calls: [...agent, gate.setMarket(mortise.weth, markets.weth(), true)] },
   { root, signers: [ecdsaRootSigner(0, owner)], create: { salt: 0n }, bundlerUrl: BUNDLER_URL },
 );
 const result = await sendUserOpToBundler(client, BUNDLER_URL, op);
 ```
+
+`agentCalls` keeps an ECDSA agent (an ordinary key, or an agent lease) to the markets and price floors the owner
+lists and leaves the ERC-8004 identity adapter to quantum agents and the root. `gate.*` sets anything else, and
+`NEVER` as `until` names an agent with no end.
 
 A root of several keys is `{ members: [...], threshold }`. Each signer passes its index in the root, and
 `encodeRootSignature` orders the signatures as the root validator expects. Passkey members sign WebAuthn
@@ -112,6 +109,43 @@ gives the market id the owner allows for it:
 1inch and Sushi take the router calldata from their own swap APIs: the adapters check it (output to the
 vault, the exact amount, a floor on the pair) before the vault signs anything.
 
+## Agent leases
+
+An agent lease (`MortiseAgentLease`) is an agent for one ordinary key, its operator, that acts only while the
+owner keeps the lease alive. The vault names the lease in its Gate, so every limit set there applies. The owner
+renews it by revealing the next values of a hash chain only the owner's secret produces: each value adds one
+step (1 hour to 7 days), never further than `maxAhead` (up to 30 days) from now. When renewals stop, the lease
+stops the operator by itself; nothing needs to be sent to revoke it.
+
+```ts
+import {
+  generateLeaseSecret, leaseChainFor, nextLeaseNumber, leaseSetup, leaseLinks, renewLease, leaseStatus,
+  executeActions, actions, gate, mortise, ETH,
+} from "@mortiseagentvault/sdk";
+
+const secret = generateLeaseSecret(); // or leaseSecretFromPhrase(phrase); keep it like a private key
+const number = await nextLeaseNumber(client, vault, operator.address);
+const chain = await leaseChainFor(client, secret, { vault, operator: operator.address, number, step: 3600n, maxAhead: 86_400n, kill: true });
+const { lease, calls } = await leaseSetup(client, chain, GATE_UNTIL);
+// The vault's root operation: create and name the lease, then its adapters and caps, as for any agent.
+const ownerCalls = [...calls, gate.setAdapterAccess(lease, mortise.weth, true), gate.setCap(lease, ETH, CAP, 86_400n)];
+
+// Renewing: the values are all a renewal needs, so anyone may send them, such as a scheduled job given a few.
+await renewLease(client, anyWallet, lease, await leaseLinks(client, lease, chain, 24));
+
+// The operator acts through the lease; its errors (LeaseExpired, NotOperator) come with the Gate's.
+await executeActions(client, operatorWallet, vault, [actions.weth({ wrap: true, amount })], { lease });
+const s = await leaseStatus(client, lease, chain); // leaseUntil, live, named, canAct, renewalsLeft
+```
+
+Each lease's chain and kill value come from the secret and every one of its terms, so a value revealed for one
+lease never renews another. `killLease` ends a lease at once with its kill value, from any account;
+`leaseEnd(lease)` is the vault's own call, and `gate.setAgent(lease, 0n)` stops it at once as for any agent. A
+chain lasts two years of steps; then the owner makes a lease with the next number. `nextLeaseNumber` gives the
+lowest number no lease of the vault and operator uses, and `leaseSetup` refuses a number another lease holds while
+the Gate names it, and a lease that has ended. Keep the chain object as `leaseChain` returns it: its kill value is
+not copied by spreading or cloning it.
+
 ## x402 payments
 
 The vault pays x402 resources through `MortiseX402Escrow`, which stands as the EIP-3009 payer and approves
@@ -148,15 +182,17 @@ signature (two levels of LMS_SHA256_M32_H10 with LMOTS_SHA256_N32_W4, 2^20 one-t
 that breaks the first still cannot forge the second.
 
 The HSS key comes from a new 24-word backup phrase, never a wallet's own. One phrase holds many keys, by
-number: one per contract and one per rotation.
+number: one per contract and one per rotation. `quantumHexFromPhrase` writes the same secret as a 64-character
+hex key for a password manager, and `quantumPhraseFromHex` (or `quantumPhraseOf`, which takes either form) turns
+it back into the phrase. The hex form has no checksum, so a wrong character gives another key; the SDK refuses to
+sign with a key that is not the contract's current one.
 
 ```ts
 import {
   generateQuantumPhrase, hssKeyFromPhrase, HssSigner, singleKeyRoot, ecdsaRootSigner,
-  createLockedVault, buildLockedRootOp, initIndex, funds, sendUserOpToBundler, restoreCounterKey,
-  restoreGeneration,
+  createLockedVault, buildLockedRootOp, initIndex, funds, sendUserOpToBundler, restoreChainFor,
+  restoreCounterOf, restoreStart,
 } from "@mortiseagentvault/sdk";
-import { privateKeyToAccount } from "viem/accounts";
 import { fileIndexStore } from "@mortiseagentvault/sdk/node";
 
 const phrase = generateQuantumPhrase(); // write it down; it is the only backup of the HSS key
@@ -164,8 +200,8 @@ const hss = new HssSigner(hssKeyFromPhrase(phrase, 0));
 const lockRoot = { root: singleKeyRoot(owner.address), ...hss.publicKey() };
 const vault = await createLockedVault(client, wallet, lockRoot, 0n);
 const store = fileIndexStore(STATE_DIR, hss.publicKey().quantumId);
-const counter = privateKeyToAccount(restoreCounterKey(phrase)).address;
-await initIndex(store, { contract: vault, generation: await restoreGeneration(client, counter) });
+const counter = restoreCounterOf(await restoreChainFor(client, phrase)); // public: no secret in it
+await initIndex(store, { contract: vault, ...(await restoreStart(client, counter)) });
 
 const op = await buildLockedRootOp(client, vault, { kind: "execute", calls: [funds.sendEth(TO, AMOUNT)] }, {
   root: lockRoot.root, signers: [ecdsaRootSigner(0, owner)], hss: { signer: hss, store, counter }, bundlerUrl: BUNDLER_URL,
@@ -184,16 +220,37 @@ An HSS one-time key that signs two different messages can be forged, so the SDK 
 - the user operation hash both keys sign is computed locally, never taken from the RPC.
 
 The store must stay on the machine that signs: never back it up, sync it or copy it. On a new machine the phrase
-is restored with `numberRestore`, which sends one small transaction from the phrase's own restore counter
-(`restoreCounterKey`; `restoreFunding` gives the ETH it needs and `checkRestore` what would refuse the restore
-before it is numbered), then `restoreIndex`, with the contract's next index read in the block that numbered the
-restore (`numberRestoreAt` gives that block), which starts the new store past anything signed elsewhere. Each
-record keeps the counter's nonce from when it started; pass the counter's address (`hss.counter`, or `counter`
-in a quantum agent's key) and a record stops signing once the phrase was restored anywhere after it, so only the
-latest restore signs and two devices never reach the same index. The SDK reads the counter and the contract's
-next index at one block, so a node behind the others cannot mix old and new state. Start a new key's record with
-`initIndex(store, { contract, generation })`, the generation being `restoreGeneration(client, counter)`. This
-follows RFC 10033 on the state and backup of hash-based signatures.
+is restored with `numberPhraseRestore(client, sender, phrase)` (`checkRestore` first tells what would refuse the
+restore), then `restoreIndex(store, contract, next, number, count)`, with `next` the contract's next index read in
+the block the restore was numbered in, which starts the new store past anything signed elsewhere. Any account with
+a little ETH sends and pays for the restore's transactions:
+
+- one to MortiseRestoreCounter (`mortise.restoreCounter`), which reveals the next value of a hash chain only the
+  phrase can build and so numbers the restore. Two restores at once always get different numbers;
+- before and after it, one from the phrase's legacy counter account (`restoreCounterKey`), which retires every
+  record SDK 0.3 keeps of the phrase.
+
+Each record keeps the phrase's restore count from when it started. Pass the phrase's `RestoreCounter`
+(`restoreCounterOf(chain)`, as `hss.counter`, or `counter` in a quantum agent's key) and a record stops signing
+once the phrase was restored anywhere after it, so only the latest restore signs and two devices never reach the
+same index. Once the phrase has a restore through the contract, the legacy key no longer retires anything. The
+check reads only the latest block (the count and the contract's next index at one block, so a node behind the
+others cannot mix old and new state), so any RPC serves it. Start a new key's record with
+`initIndex(store, { contract, ...(await restoreStart(client, counter)) })`. This follows RFC 10033 on the state and
+backup of hash-based signatures.
+
+The count belongs to the phrase, not to one key: a restore of any key of the phrase retires the records of all its
+keys, on every device, the restoring one included. A device that holds several keys of one phrase (a lock vault
+and an agent, say) numbers one restore and starts every key's record from it: `restoreIndex` for each, with the
+same `number` and `count` and each contract's own next index at `block`. Each record starts past anything its own
+contract signed, so this is safe.
+
+A restore's number starts from the legacy account's count at the phrase's first restore through the contract, so
+numbering the second and later restores of a phrase reads that block's state: it needs an RPC that keeps old state
+(an archive node, such as Alchemy's). On one that does not, `numberPhraseRestore` refuses before sending anything.
+It also refuses, before sending, a sender without the ETH for all three of its transactions. The number is final
+once its block is: on a chain that reorders transactions after the fact, wait until the restore's block is safe
+before signing with the restored record.
 
 The SDK also refuses to sign a root call the lock would refuse or that would mark the vault tainted for
 good (`reviewLockCall`). `lock.*` holds the lock's settings, `quantumTimelock.*` its timelock, `lock.setQuantumKey`
@@ -223,25 +280,77 @@ vault) at any time. A frozen tank still pays the way back, single calls built wi
 unpause, the tank's own transfer, timelock schedules, cancelRecovery and setGuardians. An emptied tank is
 refilled with a plain transfer (`fillTank`).
 
-## Quantum agents
+## Exit tanks
 
-A quantum agent is a `MortiseQuantumAgent` contract whose only key is an HSS key. The vault names its address
-in the Gate like any agent; the Gate applies every limit. A relayer account sends its calls and pays their gas,
-and is named in each signature, so no one else can send them.
+An exit tank is a second paymaster per vault that only the vault controls: nobody can freeze or empty it, and its
+ETH goes back only to the vault. It pays only the root's way out: withdrawals to the destinations registered in the
+vault's timelock, calls that pause the vault or take access away (switching an agent or module off, closing an
+adapter, market or open trading, unlinking, sweeping a sub-vault), cancelling schedules, and calls that end a pause
+or a recovery (or schedule them). Lowering a cap or raising a price floor tightens the vault too, but the exit tank
+does not pay for it. So once the exit tank holds ETH and has its limits, and the timelock's destinations are synced
+to it, a pause, or a gas tank emptied by someone else, never stops the owner from taking the funds out.
 
 ```ts
-import { createQuantumAgent, predictQuantumAgent, sendAsQuantumAgent, quantumActReceipt, actions } from "@mortiseagentvault/sdk";
+import {
+  createExitTank, fillExitTank, exitTank, exitTankPaymaster, syncExitDestination, exitTankStatus,
+} from "@mortiseagentvault/sdk";
 
-const key = new HssSigner(hssKeyFromPhrase(agentPhrase, 0));
-const agent = await predictQuantumAgent(client, key.publicKey()); // owner: gate.setAgent(agent, until), adapters, caps
-await createQuantumAgent(client, relayer, key.publicKey()); // { agent, created }
-const hash = await sendAsQuantumAgent(client, relayer, agent, { signer: key, store }, {
+await createExitTank(client, wallet, vault); // anyone may
+// root call: exitTank.setLimits() (small defaults: 0.0005 ETH per operation, 0.002 ETH a day)
+await fillExitTank(client, wallet, vault, parseEther("0.0003")); // anyone may, also while paused
+await syncExitDestination(client, wallet, vault, destination); // after each timelock install, for each destination
+const op = await buildLockedRootOp(client, vault, withdrawal, { ...options, paymaster: exitTankPaymaster(client, vault) });
+```
+
+The tank reads the timelock's destinations from its own copy: `exitTank.setDestination` puts a destination change
+and the copy in one operation, and after a timelock is installed again `syncExitDestination` brings the copy up to
+date. Under a timelock, `exitTank.setLimits` and `exitTank.setDestination` are scheduled like any other change.
+`exitTankPaymaster` asks the tank itself whether an operation is a way out, sizes the tank's gas limit to the
+operation, and checks its caps and ETH, before anything is signed. Through a bundler, an exit of many calls may be
+refused at the bundler's gas estimate, also before anything is signed: split it into smaller operations.
+`exitTank.scheduleResume` schedules an end to a pause or a recovery (unpause, unfreeze, cancelRecovery,
+`exitTank.removeGuardians`), which the tank pays for both when scheduled and when run.
+
+## Quantum agents
+
+A quantum agent is an agent contract signed by an HSS key. New agents are co-signed (`MortiseCosignedAgent`,
+v1.1): everything the agent does needs its HSS key and its co-signer, the account that sends its calls and pays
+their gas. Neither key alone acts, rotates the HSS key or replaces the co-signer. The vault names the agent's
+address in the Gate like any agent; the Gate applies every limit.
+
+```ts
+import {
+  createCosignedAgent, predictCosignedAgent, sendAsQuantumAgent, quantumActReceipt, setAgentCosigner, actions,
+} from "@mortiseagentvault/sdk";
+
+const key = new HssSigner(hssKeyFromPhrase(agentPhrase, 0)); // a key no other agent or vault ever held
+const agent = await predictCosignedAgent(client, cosigner.account.address, key.publicKey()); // owner: gate.setAgent(agent, until), adapters, caps
+await createCosignedAgent(client, cosigner, cosigner.account.address, key.publicKey()); // { agent, created }
+const hash = await sendAsQuantumAgent(client, cosigner, agent, { signer: key, store }, {
   kind: "execute", vault, actions: [actions.weth({ wrap: true, amount: parseEther("0.01") })],
 });
 const receipt = await quantumActReceipt(client, agent, hash);
+await setAgentCosigner(client, cosigner, agent, { signer: key, store }, nextCosigner); // both keys
 ```
 
 The Gate call is simulated as the agent before it is signed, so a call the Gate would refuse spends no index.
+`sendAsQuantumAgent`, `quantumAgentStatus` and `rotateQuantumAgent` serve agents made before 0.4.0
+(`MortiseQuantumAgent`, v1) as well; `quantumAgentVersion` tells them apart. To move a vault from a v1 agent to a
+co-signed one, `moveAgentCalls(client, vault, oldAgent, newAgent, { until, adapters, tokens })` gives the calls
+for one root operation: the new agent named with the old one's adapters, open markets, caps and open floor, and
+the old one removed. The new agent's caps start a fresh window.
+
+## Upgrading from 0.3
+
+- Restores are numbered by `numberPhraseRestore` (it replaces `numberRestore`, `numberRestoreAt` and
+  `restoreFunding`), and `restoreIndex` takes the restore's `count` as a fifth argument.
+- `hss.counter` and a quantum agent key's `counter` take a `RestoreCounter` (`restoreCounterOf`), not an address;
+  `restoreState` and `restoreStart` replace `restoreGeneration`.
+- Update every device that holds a phrase before restoring the phrase with 0.4. An SDK 0.3 device numbers restores
+  with the legacy account alone: one that restores while a 0.4 restore runs, or after it, keeps signing next to the
+  restored device.
+- New quantum agents are co-signed (`predictCosignedAgent`, `createCosignedAgent`); agents made with 0.3 keep
+  working.
 
 ## Errors
 

@@ -6,16 +6,23 @@ import { privateKeyToAccount } from "viem/accounts";
 import {
   HSS_LEAD,
   HssSigner,
+  agentLeaseAbi,
   checkRestore,
-  createQuantumAgent,
-  hssKeyFromPhrase,
-  initIndex,
-  numberRestoreAt,
+  createCosignedAgent,
   predictQuantumAgent,
+  hssKeyFromPhrase,
+  hssKeyHolders,
+  initIndex,
+  isMortiseLease,
+  isQuantumAgent,
+  mortise,
+  numberPhraseRestore,
+  predictCosignedAgent,
   quantumAgentStatus,
-  restoreCounterKey,
-  restoreFunding,
-  restoreGeneration,
+  quantumPhraseOf,
+  restoreChainFor,
+  restoreCounterOf,
+  restoreStart,
   restoreIndex,
   robinhood,
   vaultStatus,
@@ -40,6 +47,8 @@ export interface Config {
   keyFile: string;
   rpcUrl: string;
   quantum: QuantumConfig | undefined;
+  /** An agent lease (MortiseAgentLease) the key acts through as its operator; the lease is the vault's agent. */
+  lease: Address | undefined;
 }
 
 /**
@@ -49,6 +58,8 @@ export interface Config {
  *                           ECDSA agent)
  *   MORTISE_RPC_URL_FILE    a file holding the RPC URL, for URLs that carry an API key (optional)
  *   MORTISE_RPC_URL         the RPC URL (optional; defaults to the public Robinhood Chain RPC)
+ *   MORTISE_LEASE           an agent lease (MortiseAgentLease) whose operator the key is (optional): the agent acts
+ *                           through the lease, which the vault names in its Gate, and stops when the owner stops renewing
  * A quantum agent (MortiseQuantumAgent, signed by a hash-based key) instead takes:
  *   MORTISE_QUANTUM_PHRASE_FILE  a file holding the agent's 24-word backup phrase, readable by its owner only
  *   MORTISE_QUANTUM_KEY_NUMBER   which key of the phrase the agent holds now (optional; default 0)
@@ -75,7 +86,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const keyFile = quantum ? env.MORTISE_RELAYER_KEY_FILE! : env.MORTISE_AGENT_KEY_FILE;
   if (!keyFile) throw new Error("MORTISE_AGENT_KEY_FILE must point to a file holding the agent's private key");
-  return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum };
+  const lease = env.MORTISE_LEASE;
+  if (lease !== undefined && !isAddress(lease)) throw new Error("MORTISE_LEASE must be the lease's address");
+  if (lease && quantum) throw new Error("MORTISE_LEASE is for an ECDSA operator key, not a quantum agent");
+  return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum, lease };
 }
 
 /** The RPC URL from MORTISE_RPC_URL_FILE or MORTISE_RPC_URL, else the public Robinhood Chain RPC. */
@@ -116,7 +130,7 @@ export async function connect(cfg: Config) {
   if (!status.exists) throw new Error(`no vault is deployed at ${cfg.vault}`);
   // A quantum agent's key is the phrase's; the relayer's key only sends. Both stay out of the vault's root.
   // Checked before anything is sent: the quantum agent's key and address, not yet its record or contract.
-  const q = cfg.quantum ? await quantumKey(cfg.quantum, client) : undefined;
+  const q = cfg.quantum ? await quantumKey(cfg.quantum, client, account.address) : undefined;
   // The vault's own root and guardians, then those of every vault above it: the sub-vault parent whose root
   // runs it through MortiseSubVaults, and the Gate's family parent.
   const me = account.address.toLowerCase();
@@ -139,15 +153,42 @@ export async function connect(cfg: Config) {
       if (up && !seen.has(up.toLowerCase())) queue.push({ status: await vaultStatus(client, up), depth: depth + 1 });
     }
   }
-  const quantum = q ? await quantumStart(q, client, wallet, transport) : undefined;
-  return { client, wallet, agent: quantum ? quantum.agent : account.address, vault: cfg.vault, quantum };
+  if (cfg.lease) await checkLeaseOf(client, cfg.lease, cfg.vault, account.address);
+  const quantum = q ? await quantumStart(q, client, wallet) : undefined;
+  return { client, wallet, agent: quantum ? quantum.agent : (cfg.lease ?? account.address), vault: cfg.vault, quantum, lease: cfg.lease };
 }
 
+/** The lease must be one of Mortise's, for this vault and this key; whether it is live is the lease's own business. */
+async function checkLeaseOf(client: PublicClient, lease: Address, vault: Address, operator: Address) {
+  const code = await client.getCode({ address: lease });
+  if (!code || code === "0x") throw new Error(`no agent lease is deployed at ${lease}`);
+  if (!(await isMortiseLease(client, lease))) throw new Error(`${lease} was not created by the Mortise lease factory`);
+  const read = (functionName: "VAULT" | "OPERATOR" | "GATE") => client.readContract({ address: lease, abi: agentLeaseAbi, functionName });
+  const [v, o, g] = await Promise.all([read("VAULT"), read("OPERATOR"), read("GATE")]).catch(() => {
+    throw new Error(`${lease} is not an agent lease`);
+  });
+  if (g.toLowerCase() !== mortise.gate.toLowerCase()) throw new Error(`the lease at ${lease} is for another Gate`);
+  if (v.toLowerCase() !== vault.toLowerCase()) throw new Error(`the lease at ${lease} is for the vault ${v}, not ${vault}`);
+  if (o.toLowerCase() !== operator.toLowerCase()) throw new Error(`this key is not the lease's operator (${o})`);
+}
+
+const hasCode = async (client: PublicClient, address: Address) => {
+  const code = await client.getCode({ address });
+  return !!code && code !== "0x";
+};
+
 /** The quantum agent's key from its phrase, and its address. Reads only. */
-async function quantumKey(q: QuantumConfig, client: PublicClient) {
-  const phrase = readPrivateFile(q.phraseFile, "MORTISE_QUANTUM_PHRASE_FILE");
+async function quantumKey(q: QuantumConfig, client: PublicClient, relayer: Address) {
+  // 24 words, or the same secret as a 64-character hex key; either way the key is checked against the agent's before it signs.
+  const phrase = quantumPhraseOf(readPrivateFile(q.phraseFile, "MORTISE_QUANTUM_PHRASE_FILE"));
   const signer = new HssSigner(hssKeyFromPhrase(phrase, q.keyNumber));
-  const agent = q.agent ?? (await predictQuantumAgent(client, signer.publicKey()));
+  // A new agent is co-signed (v1.1), the relayer being its co-signer. An agent made before 0.4.0 (v1) for this key
+  // runs as before; MORTISE_QUANTUM_AGENT may also name either.
+  let agent = q.agent ?? (await predictCosignedAgent(client, relayer, signer.publicKey()));
+  if (!q.agent && !(await hasCode(client, agent))) {
+    const v1 = await predictQuantumAgent(client, signer.publicKey());
+    if (await hasCode(client, v1)) agent = v1;
+  }
   return { config: q, phrase, signer, agent };
 }
 
@@ -156,19 +197,31 @@ async function quantumKey(q: QuantumConfig, client: PublicClient) {
  * when this start creates the agent (no signature for it can exist before); otherwise a missing record means this
  * machine never signed for it, and only an explicit restore (MORTISE_QUANTUM_RESTORE=1) may start one.
  */
-async function quantumStart(k: Awaited<ReturnType<typeof quantumKey>>, client: PublicClient, relayer: Wallet, transport: Transport) {
+async function quantumStart(k: Awaited<ReturnType<typeof quantumKey>>, client: PublicClient, relayer: Wallet) {
   const { config: q, phrase, signer, agent } = k;
   const pub = signer.publicKey();
   const store = fileIndexStore(q.stateDir, pub.quantumId);
-  const counterAccount = privateKeyToAccount(restoreCounterKey(phrase));
+  const counter = restoreCounterOf(await restoreChainFor(client, phrase));
   const code = await client.getCode({ address: agent });
   let created = false;
   if (!code || code === "0x") {
     if (q.agent) throw new Error(`no quantum agent is deployed at ${q.agent}`);
+    // The key may already be an agent's current key at another address: its co-signer was changed, or the key was
+    // rotated into it. That agent is the one the vault names, so it is named here rather than a new one made.
+    for (const holder of await hssKeyHolders(client, pub.quantumId)) {
+      if (!(await isQuantumAgent(client, holder))) continue;
+      const h = await quantumAgentStatus(client, holder);
+      if (h.quantumId.toLowerCase() === pub.quantumId.toLowerCase() && h.quantumRoot.toLowerCase() === pub.quantumRoot.toLowerCase()) {
+        throw new Error(`key ${q.keyNumber} of this phrase is the current key of the quantum agent ${holder}; set MORTISE_QUANTUM_AGENT=${holder}`);
+      }
+    }
     // Only a deployment by this start's own transaction proves no signature for the agent exists anywhere.
-    created = (await createQuantumAgent(client, relayer, pub)).created;
+    created = (await createCosignedAgent(client, relayer, relayer.account.address, pub)).created;
   }
   const st = await quantumAgentStatus(client, agent);
+  if (st.version === "v1.1" && st.cosigner!.toLowerCase() !== relayer.account.address.toLowerCase()) {
+    throw new Error(`the relayer key is not the agent's co-signer (${st.cosigner}): only the co-signer can send its calls`);
+  }
   if (st.quantumId.toLowerCase() !== pub.quantumId.toLowerCase() || st.quantumRoot.toLowerCase() !== pub.quantumRoot.toLowerCase()) {
     throw new Error(`the agent's current key is not key ${q.keyNumber} of this phrase; set MORTISE_QUANTUM_KEY_NUMBER to the key it holds`);
   }
@@ -181,21 +234,16 @@ async function quantumStart(k: Awaited<ReturnType<typeof quantumKey>>, client: P
     // A restore numbered on chain: also the way past HSS_LEAD signed operations that will never land, as it starts
     // past everything this machine handed out (restoreIndex refuses otherwise).
     await checkRestore(store, agent);
-    const counter = createWalletClient({ account: counterAccount, chain: robinhood, transport });
-    const need = await restoreFunding(client, counter.account.address);
-    const have = await client.getBalance({ address: counter.account.address });
-    if (have < need) {
-      const fund = await relayer.sendTransaction({ to: counter.account.address, value: need - have });
-      await client.waitForTransactionReceipt({ hash: fund });
-    }
-    const { number, block } = await numberRestoreAt(client, counter);
+    // The relayer pays: the restore counter's transaction, and before and after it one that retires SDK 0.3's records.
+    const { number, count, block, retiredAfter } = await numberPhraseRestore(client, relayer, phrase);
     // The agent's index in the block that numbered the restore, so nothing signed before it is skipped over.
-    await restoreIndex(store, agent, (await quantumAgentStatus(client, agent, block)).nextIndex, number);
+    await restoreIndex(store, agent, (await quantumAgentStatus(client, agent, block)).nextIndex, number, count);
+    if (!retiredAfter) console.error("mortise: the restore is numbered, but the second transaction retiring SDK 0.3's records failed; update every device that holds this phrase");
   } else if (!hasRecord) {
-    if (created && st.nextIndex === 0) await initIndex(store, { contract: agent, generation: await restoreGeneration(client, counterAccount.address) });
+    if (created && st.nextIndex === 0) await initIndex(store, { contract: agent, ...(await restoreStart(client, counter)) });
     else throw new Error(`no record of this key's used indices in ${q.stateDir}; if the phrase is being restored on this machine, start once with MORTISE_QUANTUM_RESTORE=1`);
   }
-  return { agent, key: { signer, store, counter: counterAccount.address } satisfies QuantumAgentKey, keysLeft: st.left };
+  return { agent, key: { signer, store, counter } satisfies QuantumAgentKey, keysLeft: st.left };
 }
 
 export type Connection = Awaited<ReturnType<typeof connect>>;

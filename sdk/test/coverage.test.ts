@@ -56,7 +56,6 @@ const VELTRUE: Address = "0xfFAE7282950724aC5E7042be362d590be38B986f";
 const VELTRUE_CURVE: Address = "0xCFCB5Dd9E27bF0172fc1CDf39864b051f2B2d596";
 const ETH_USD_FEED: Address = "0x78F3556b67E17Df817D51Ef5a990cDaF09E8d3A9";
 const USDG_USD_FEED: Address = "0x61B7e5650328764B076A108EFF5fa7282a1B9aD2";
-const ROUTER_OWNER: Address = "0x7441f34bE1d3aCD537c62f8F1a524FF258147E32";
 const DAY = 86_400n;
 
 let f: Awaited<ReturnType<typeof startFork>>;
@@ -104,10 +103,12 @@ test("the deposit quote counts what the router counts, with and without a cap", 
   assert.equal(ev?.args.usd, q.usdValue);
   assert.ok(q.usdValue > 0n);
 
-  // With the cap off the router counts nothing, so no price is read.
-  await f.test.impersonateAccount({ address: ROUTER_OWNER });
-  await f.test.setBalance({ address: ROUTER_OWNER, value: parseEther("1") });
-  const owner = createWalletClient({ account: ROUTER_OWNER, chain: robinhood, transport: http(f.url) });
+  // With the cap off the router counts nothing, so no price is read. The owner is read from the chain: it moved
+  // to the admin vault on 5 Dec 2026.
+  const routerOwner = await f.client.readContract({ address: mortise.router, abi: routerAbi, functionName: "owner" });
+  await f.test.impersonateAccount({ address: routerOwner });
+  await f.test.setBalance({ address: routerOwner, value: parseEther("1") });
+  const owner = createWalletClient({ account: routerOwner, chain: robinhood, transport: http(f.url) });
   await f.client.waitForTransactionReceipt({ hash: await owner.writeContract({ address: mortise.router, abi: routerAbi, functionName: "setCap", args: [0n] }) });
   const q0 = await depositQuote(f.client, vault, ETH, amount);
   assert.equal(q0.usdValue, 0n);

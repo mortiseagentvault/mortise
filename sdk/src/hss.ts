@@ -1,6 +1,6 @@
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha2";
-import { generateMnemonic, mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
+import { entropyToMnemonic, generateMnemonic, mnemonicToEntropy, mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { bytesToHex, hexToBytes, type Hex } from "viem";
 
@@ -216,6 +216,29 @@ export function generateQuantumPhrase(): string {
   return generateMnemonic(wordlist, 256);
 }
 
+/**
+ * The phrase's 256-bit entropy as a 64-character hex private key: the same secret as the 24 words, for a password
+ * manager. It has no checksum, so one wrong character gives another key without a word of warning; check the key
+ * against the chain before it signs (the SDK's signing functions refuse a key that is not the contract's current one).
+ */
+export function quantumHexFromPhrase(phrase: string): string {
+  phraseSeed(phrase);
+  return bytesToHex(mnemonicToEntropy(phrase.trim().split(/\s+/).join(" "), wordlist)).slice(2);
+}
+
+/** The 24-word phrase of a 64-character hex quantum key (quantumHexFromPhrase), with or without 0x. */
+export function quantumPhraseFromHex(hex: string): string {
+  const h = hex.trim().replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{64}$/.test(h)) throw new Error("a quantum key in hex must be 64 hex characters");
+  return entropyToMnemonic(hexToBytes(`0x${h}`), wordlist);
+}
+
+/** A quantum secret as written down: 24 words, or the same secret as a 64-character hex key. Returns the phrase. */
+export function quantumPhraseOf(text: string): string {
+  const t = text.trim();
+  return /^(0x)?[0-9a-fA-F]{64}$/i.test(t) ? quantumPhraseFromHex(t) : t.split(/\s+/).join(" ");
+}
+
 function phraseSeed(phrase: string): Uint8Array {
   const words = phrase.trim().split(/\s+/).join(" ");
   if (words.split(" ").length !== 24 || !validateMnemonic(words, wordlist)) throw new Error("the backup phrase must be 24 valid BIP-39 English words");
@@ -234,11 +257,28 @@ export function hssKeyFromPhrase(phrase: string, keyNumber: number): HssKey {
   return { ident: okm.slice(0, 16), seed: okm.slice(16) };
 }
 
+/**
+ * The seed of the phrase's restore chain (restoreChain). It never leaves the device: only values derived from it are
+ * revealed, one per restore. Fixed for good, like the HSS keys.
+ */
+export function restoreChainSeed(phrase: string): Uint8Array {
+  return hkdf(sha256, phraseSeed(phrase), enc("mortise"), enc("mortise/restore/v2"), 32);
+}
+
+/**
+ * The secret the phrase's agent leases are derived from (leaseChain): each lease's renewal chain and kill value come
+ * from it and the lease's terms. Fixed for good, like the HSS keys.
+ */
+export function leaseSecretFromPhrase(phrase: string): Hex {
+  return bytesToHex(hkdf(sha256, phraseSeed(phrase), enc("mortise"), enc("mortise/lease/v1"), 32));
+}
+
 const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
 /**
- * The private key of the phrase's restore counter: an ordinary account whose transaction count numbers the
- * restores of the phrase (see restoreStart). It never holds funds beyond the gas of those transactions.
+ * The private key of the phrase's legacy restore counter: the account whose transaction count numbered the restores of
+ * the phrase before MortiseRestoreCounter (SDK 0.3). The SDK reads its count to number restores past those, and sends
+ * from it only to retire SDK 0.3's records of the phrase (retireLegacyRecords).
  */
 export function restoreCounterKey(phrase: string): Hex {
   const k = hkdf(sha256, phraseSeed(phrase), enc("mortise"), enc("mortise/restore/v1"), 32);

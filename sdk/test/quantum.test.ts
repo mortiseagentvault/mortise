@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createWalletClient, encodeAbiParameters, http, parseEther, sha256, toBytes, type Address } from "viem";
+import { createWalletClient, encodeAbiParameters, http, keccak256, parseEther, sha256, toBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   ETH,
@@ -17,16 +17,35 @@ import {
   buildLockedRootOp,
   buildRootOp,
   createLockedVault,
+  QUANTUM_AGENT_CODE_HASHES,
+  agentCalls,
+  createCosignedAgent,
+  isQuantumAgent,
   createQuantumAgent,
   createTank,
   createVault,
   ecdsaRootSigner,
+  createExitTank,
   emptyTank,
+  exitDestinationInSync,
+  exitTank,
+  exitTankPaymaster,
+  exitTankStatus,
+  fillExitTank,
+  isExitCall,
+  quantumTimelock,
+  syncExitDestination,
+  timelockAbi,
   fillTank,
   freezeTank,
   funds,
   generateQuantumPhrase,
   gate,
+  gateAbi,
+  moveAgentCalls,
+  predictCosignedAgent,
+  quantumAgentVersion,
+  setAgentCosigner,
   hssKeyFromPhrase,
   hssKeyHolders,
   hssVerify,
@@ -44,13 +63,14 @@ import {
   markets,
   migrateToLock,
   mortise,
-  numberRestore,
-  numberRestoreAt,
+  numberPhraseRestore,
   predictQuantumAgent,
   quantumActReceipt,
   quantumAgentStatus,
   reserveIndex,
+  restoreChainFor,
   restoreCounterKey,
+  restoreCounterOf,
   restoreIndex,
   reviewLockCall,
   robinhood,
@@ -137,8 +157,8 @@ test("a restore on this device replaces its record only past everything it hande
   await initIndex(store, { contract: someContract });
   // Handed out up to 100 while the contract stood at 100: a restore starting at 64 would sign over them.
   assert.equal(await reserveIndex(store, someContract, async () => 100), 100);
-  await assert.rejects(restoreIndex(store, someContract, 0, 0), /past the restore's start/);
-  assert.equal(await restoreIndex(store, someContract, 101, 0), 101 + HSS_LEAD);
+  await assert.rejects(restoreIndex(store, someContract, 0, 0, 1), /past the restore's start/);
+  assert.equal(await restoreIndex(store, someContract, 101, 0, 1), 101 + HSS_LEAD);
   assert.equal(await reserveIndex(store, someContract, async () => 101), 101 + HSS_LEAD);
   // Released only when it is the latest index handed out.
   await releaseIndex(store, someContract, 101 + HSS_LEAD);
@@ -162,13 +182,21 @@ test("a record stops signing once its phrase was restored elsewhere", async () =
   assert.equal(await reserveIndex(store, someContract, async () => 0, { generation: async () => 2 }), 0);
   // The generation survives every write.
   assert.match(readFileSync(join(dir, "unit", "0x000000000000000000000000000000ee.json"), "utf8"), /"generation":2/);
-  await assert.rejects(reserveIndex(store, someContract, async () => 0, { generation: async () => 3 }), /restored on another device/);
+  await assert.rejects(reserveIndex(store, someContract, async () => 0, { generation: async () => 3 }), /restored after this record started/);
   assert.match(readFileSync(join(dir, "unit", "0x000000000000000000000000000000ee.json"), "utf8"), /"next":1/);
   // With head, the next index and the restore counter are read at one block.
   const seen: (bigint | undefined)[] = [];
   const at = async (b?: bigint) => (seen.push(b), 0);
   await reserveIndex(store, someContract, at, { generation: async (b) => (seen.push(b), 2), head: async () => 77n });
   assert.deepEqual(seen, [77n, 77n]);
+  // A record started by a restore through the counter retires when the count rises, whatever the legacy count does.
+  const counted = fileIndexStore(join(dir, "unit"), "0x000000000000000000000000000000ef");
+  await restoreIndex(counted, someContract, 0, 4, 2);
+  assert.equal(await reserveIndex(counted, someContract, async () => 0, { restores: async () => ({ count: 2, legacy: 99 }) }), 5 * HSS_LEAD);
+  assert.match(readFileSync(join(dir, "unit", "0x000000000000000000000000000000ef.json"), "utf8"), /"count":2/);
+  await assert.rejects(reserveIndex(counted, someContract, async () => 0, { restores: async () => ({ count: 3, legacy: 99 }) }), /restored after this record started/);
+  // A record from before any restore through the counter retires at the first one.
+  await assert.rejects(reserveIndex(store, someContract, async () => 0, { restores: async () => ({ count: 1, legacy: 2 }) }), /restored after this record started/);
 });
 
 // --- locked vault ---------------------------------------------------------------------------------------------
@@ -294,28 +322,34 @@ test("the HSS key rotates to the phrase's next key, which then signs", async () 
 });
 
 test("a restore from the phrase is numbered on chain and starts past anything signed elsewhere", async () => {
-  const counter = createWalletClient({ account: privateKeyToAccount(restoreCounterKey(runPhrase)), chain: robinhood, transport: http(f.url) });
-  await f.client.waitForTransactionReceipt({ hash: await f.wallets[0]!.sendTransaction({ to: counter.account.address, value: parseEther("0.001") }) });
-  const { number: n0, block } = await numberRestoreAt(f.client, counter);
+  // Any funded account sends all three transactions: the restore counter's, and before and after it one from the
+  // phrase's legacy account that retires SDK 0.3's records. The first of those is counted, so this restore is number 1.
+  const legacy = privateKeyToAccount(restoreCounterKey(runPhrase)).address;
+  const { number: n0, count: c0, block, chain, retiredAfter } = await numberPhraseRestore(f.client, f.wallets[0]!, runPhrase);
+  assert.ok(retiredAfter);
+  assert.equal(await f.client.getTransactionCount({ address: legacy }), 2);
+  assert.deepEqual([n0, c0], [1, 1]);
   const chainNext = (await lockKeyOf(f.client, vault, block)).nextIndex;
-  assert.equal(n0, 0);
   const restored = fileIndexStore(join(dir, "restore-a"), vaultKey.publicKey().quantumId);
-  const base = await restoreIndex(restored, vault, chainNext, n0);
-  assert.equal(base, chainNext + HSS_LEAD);
+  const base = await restoreIndex(restored, vault, chainNext, n0, c0);
+  assert.equal(base, chainNext + 2 * HSS_LEAD);
   // The restore retires every record started before it: the first device can no longer sign, and spends nothing.
-  const counterAddress = counter.account.address;
+  const counter = restoreCounterOf(chain);
   const pay = { kind: "execute" as const, calls: [funds.sendEth(f.accounts[6]!.address, 1n)] };
   const firstNext = (await vaultStore.update(async (x) => ({ result: x })))!.next;
-  await assert.rejects(lockedOp(pay, { hss: { signer: vaultKey, store: vaultStore, counter: counterAddress } }), /restored on another device/);
+  await assert.rejects(lockedOp(pay, { hss: { signer: vaultKey, store: vaultStore, counter } }), /restored after this record started/);
   assert.equal((await vaultStore.update(async (x) => ({ result: x })))!.next, firstNext);
-  const r = await lockedOp(pay, { hss: { signer: vaultKey, store: restored, counter: counterAddress } });
+  const r = await lockedOp(pay, { hss: { signer: vaultKey, store: restored, counter } });
   assert.equal(r.res.success, true);
   assert.equal(r.op.hssIndex, base);
-  assert.match(readFileSync(join(dir, "restore-a", `${vaultKey.publicKey().quantumId.toLowerCase()}.json`), "utf8"), /"generation":1/);
-  // A second restore gets the next number, so a range of its own.
-  assert.equal(await numberRestore(f.client, counter), 1);
+  assert.match(readFileSync(join(dir, "restore-a", `${vaultKey.publicKey().quantumId.toLowerCase()}.json`), "utf8"), /"count":1/);
+  // A second restore gets the next number, so a range of its own; the legacy account no longer moves the numbers.
+  const again = await numberPhraseRestore(f.client, f.wallets[0]!, runPhrase);
+  assert.deepEqual([again.number, again.count], [2, 2]);
+  assert.equal(await f.client.getTransactionCount({ address: legacy }), 4);
+  assert.equal((await restoreChainFor(f.client, runPhrase)).anchor, chain.anchor);
   const second = fileIndexStore(join(dir, "restore-b"), vaultKey.publicKey().quantumId);
-  assert.equal(await restoreIndex(second, vault, base + 1, 1), base + 1 + 2 * HSS_LEAD);
+  assert.equal(await restoreIndex(second, vault, base + 1, again.number, again.count), base + 1 + 3 * HSS_LEAD);
   vaultStore = restored;
 });
 
@@ -369,6 +403,70 @@ test("a quantum agent acts through its relayer within the vault's limits", async
   await assert.rejects(createLockedVault(f.client, f.wallets[0]!, { root: singleKeyRoot(owner().address), ...key.publicKey() }, 9n), /already belongs/);
 });
 
+test("a co-signed agent needs both keys, takes over from a v1 agent in one root operation, and changes co-signer only with both", async () => {
+  const v1Key = new HssSigner(hssKeyFromPhrase(runPhrase, 2));
+  const v1 = await predictQuantumAgent(f.client, v1Key.publicKey());
+  // Key 4: key 3 is the migration test's.
+  const key = new HssSigner(hssKeyFromPhrase(runPhrase, 4));
+  const cosigner = f.wallets[4]!;
+  const agent = await predictCosignedAgent(f.client, cosigner.account.address, key.publicKey());
+  // One root operation: the co-signed agent named with the v1 agent's adapter and cap, the v1 agent removed.
+  const calls = await moveAgentCalls(f.client, vault, v1, agent, { until: NEVER, adapters: [mortise.weth, mortise.transfer], tokens: [ETH, external.weth] });
+  assert.equal(calls.length, 4);
+  const moved = await lockedOp({ kind: "execute", calls });
+  assert.equal(moved.res.success, true, `move failed: ${moved.res.revertReason}`);
+  const isAgent = (a: typeof agent) => f.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "isAgent", args: [vault, a] });
+  assert.equal(await isAgent(v1), false);
+  assert.equal(await isAgent(agent), true);
+  assert.deepEqual(
+    (await f.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "cap", args: [vault, agent, ETH] })).limit,
+    parseEther("0.01"),
+  );
+
+  // Before it exists, the owner proves the address is this key's co-signed agent; a wrong co-signer is refused.
+  const named = await agentCalls(f.client, agent, { until: NEVER, adapters: [mortise.erc8004], caps: [], openFloor: true, quantum: { key: key.publicKey(), cosigner: cosigner.account.address } });
+  assert.deepEqual(named.at(-1), gate.setOpenFloor(agent, true));
+  await assert.rejects(agentCalls(f.client, agent, { adapters: [], caps: [], quantum: { key: key.publicKey(), cosigner: f.wallets[5]!.account.address } }), /is not the quantum agent/);
+  assert.deepEqual(await createCosignedAgent(f.client, f.wallets[0]!, cosigner.account.address, key.publicKey()), { agent, created: true });
+  // The versions are read from the agents' code, which matches the code hashes the SDK carries.
+  assert.equal(keccak256((await f.client.getCode({ address: agent }))!), QUANTUM_AGENT_CODE_HASHES["v1.1"]);
+  assert.equal(keccak256((await f.client.getCode({ address: v1 }))!), QUANTUM_AGENT_CODE_HASHES.v1);
+  // A v1 agent made on mainnet by SDK 0.3 (the 0.3.0 live test) has the same code.
+  assert.equal(await quantumAgentVersion(f.client, "0xbAb48DEF6E54e751dc609a165BA50340444132B4"), "v1");
+  assert.equal(await isQuantumAgent(f.client, agent), true);
+  await assert.rejects(quantumAgentVersion(f.client, vault), /not a Mortise quantum agent/);
+  assert.equal(await quantumAgentVersion(f.client, agent), "v1.1");
+  assert.equal(await quantumAgentVersion(f.client, v1), "v1");
+  const store = fileIndexStore(join(dir, "keys"), key.publicKey().quantumId);
+  await initIndex(store, { contract: agent });
+  const wrap = { kind: "execute" as const, vault, actions: [actions.weth({ wrap: true, amount: parseEther("0.001") })] };
+
+  // Any other sender is refused before anything is signed.
+  await assert.rejects(sendAsQuantumAgent(f.client, f.wallets[3]!, agent, { signer: key, store }, wrap), /only the agent's co-signer/);
+  assert.equal((await quantumAgentStatus(f.client, agent)).nextIndex, 0);
+  const r = await quantumActReceipt(f.client, agent, await sendAsQuantumAgent(f.client, cosigner, agent, { signer: key, store }, wrap));
+  assert.equal(r.executed.length, 1);
+  assert.equal((await quantumAgentStatus(f.client, agent)).nextIndex, 1);
+
+  // Both keys replace the co-signer; from then on only the new one sends.
+  const next = f.wallets[5]!;
+  await setAgentCosigner(f.client, cosigner, agent, { signer: key, store }, next.account.address);
+  const st = await quantumAgentStatus(f.client, agent);
+  assert.equal(st.cosigner, next.account.address);
+  assert.equal(st.nextIndex, 2);
+  await assert.rejects(sendAsQuantumAgent(f.client, cosigner, agent, { signer: key, store }, wrap), /only the agent's co-signer/);
+  await assert.rejects(setAgentCosigner(f.client, cosigner, agent, { signer: key, store }, cosigner.account.address), /only the agent's co-signer/);
+  const r2 = await quantumActReceipt(f.client, agent, await sendAsQuantumAgent(f.client, next, agent, { signer: key, store }, wrap));
+  assert.equal(r2.executed.length, 1);
+
+  // The v1 agent is out of the Gate: its call is refused before signing.
+  const v1Store = fileIndexStore(join(dir, "keys"), v1Key.publicKey().quantumId);
+  await assert.rejects(sendAsQuantumAgent(f.client, f.wallets[3]!, v1, { signer: v1Key, store: v1Store }, wrap), /NotAgent/);
+  // The co-signed agent's key is known to belong to it, so no other agent or vault can take it.
+  assert.deepEqual(await hssKeyHolders(f.client, key.publicKey().quantumId), [agent]);
+  await assert.rejects(createQuantumAgent(f.client, f.wallets[0]!, key.publicKey()), /already belongs/);
+});
+
 // --- migration ------------------------------------------------------------------------------------------------
 
 test("an ECDSA vault moves under the lock in one root operation of its old root", async () => {
@@ -391,4 +489,67 @@ test("an ECDSA vault moves under the lock in one root operation of its old root"
   assert.equal((await sendUserOpDirect(f.client, f.wallets[0]!, op)).success, true);
   // The old root alone no longer signs anything.
   await assert.rejects(buildRootOp(f.client, old, { kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { root, signers: [ownerSigner()] }).then((o) => sendUserOpDirect(f.client, f.wallets[0]!, o)));
+});
+
+// --- exit tank (last: it leaves the vault paused under a timelock) ----------------------------------------------
+
+test("the exit tank pays the owner's way out while the vault is paused and its gas tank emptied", async () => {
+  const dest = f.accounts[6]!.address;
+  const tankAddr = await createExitTank(f.client, f.wallets[0]!, vault);
+  // A cap to lower later: a tightening the timelock runs at once but the exit tank does not pay for.
+  const capped = f.accounts[5]!.address;
+  // A timelock needs a root that only signs paid operations (MortiseTimelock: PaymasterRequired).
+  const lim = await lockedOp(
+    { kind: "execute", calls: [exitTank.setLimits(), gate.setCap(capped, ETH, parseEther("0.01"), DAY), lock.setPaymasterOnly(true)] },
+    { paymaster: tankPaymaster(f.client, vault) },
+  );
+  assert.equal(lim.res.success, true, `setLimits failed: ${lim.res.revertReason}`);
+  await fillExitTank(f.client, f.wallets[0]!, vault, parseEther("0.0003"));
+  const st0 = await exitTankStatus(f.client, vault);
+  assert.ok(st0.exists && st0.tank === tankAddr && st0.perOpCap === parseEther("0.0005") && st0.dailyCap === parseEther("0.002"));
+
+  // The timelock, one day, with the owner's wallet as its only destination; the copy is synced by anyone.
+  const inst = await lockedOp(quantumTimelock.install(86_400, [dest]), { paymaster: tankPaymaster(f.client, vault) });
+  assert.equal(inst.res.success, true, `install failed: ${inst.res.revertReason}`);
+  assert.equal(await exitDestinationInSync(f.client, vault, dest, mortise.quantumTimelock), false);
+  await syncExitDestination(f.client, f.wallets[2]!, vault, dest);
+  assert.equal(await exitDestinationInSync(f.client, vault, dest, mortise.quantumTimelock), true);
+
+  // What it pays for, as the tank itself decides.
+  const toDest = { kind: "single" as const, call: { to: dest, value: 1n, data: "0x" as const } };
+  const resume = exitTank.scheduleResume(mortise.quantumTimelock, [gate.unpause(), tank.unfreeze()]);
+  assert.equal(await isExitCall(f.client, vault, toDest), true);
+  assert.equal(await isExitCall(f.client, vault, { kind: "single", call: { to: f.accounts[5]!.address, value: 1n, data: "0x" } }), false);
+  assert.equal(await isExitCall(f.client, vault, { kind: "single", call: exitTank.removeGuardians(true) }), true);
+  assert.equal(await isExitCall(f.client, vault, resume.schedule), true);
+  assert.equal(await isExitCall(f.client, vault, { kind: "execute", calls: exitTank.setDestination(mortise.quantumTimelock, vault, f.accounts[5]!.address, true) }), false);
+
+  // Paused, and the gas tank emptied and frozen by an outsider.
+  const paused = await lockedOp({ kind: "execute", calls: [gate.pause(vault)] }, { paymaster: tankPaymaster(f.client, vault) });
+  assert.equal(paused.res.success, true, `pause failed: ${paused.res.revertReason}`);
+  await emptyTank(f.client, f.wallets[2]!, vault);
+  const gas = await tankStatus(f.client, vault);
+  assert.ok(gas.exists && gas.frozen && gas.deposit === 0n);
+
+  // Anything but a way out is refused before signing, even a call the timelock runs at once.
+  const next = (await lockStatus(f.client, vault)).key?.nextIndex;
+  await assert.rejects(
+    lockedOp({ kind: "single", call: gate.setCap(capped, ETH, parseEther("0.005"), DAY) }, { paymaster: exitTankPaymaster(f.client, vault) }),
+    /pays only the way out/,
+  );
+  assert.equal((await lockStatus(f.client, vault)).key?.nextIndex, next);
+
+  // The owner's withdrawal to the registered destination, paid by the exit tank.
+  const before = await f.client.getBalance({ address: dest });
+  const out = await lockedOp(toDest, { paymaster: exitTankPaymaster(f.client, vault) });
+  assert.equal(out.res.success, true, `withdrawal failed: ${out.res.revertReason}`);
+  assert.equal(out.op.paymaster, tankAddr);
+  assert.equal(await f.client.getBalance({ address: dest }), before + 1n);
+  const st1 = await exitTankStatus(f.client, vault);
+  assert.ok(st1.exists && st1.deposit === parseEther("0.0003") - out.res.actualGasCost && st1.spentToday > 0n);
+
+  // Scheduling the resume is paid by the exit tank too.
+  const sched = await lockedOp(resume.schedule, { paymaster: exitTankPaymaster(f.client, vault) });
+  assert.equal(sched.res.success, true, `schedule failed: ${sched.res.revertReason}`);
+  assert.ok((await f.client.readContract({ address: mortise.quantumTimelock, abi: timelockAbi, functionName: "readyAtOf", args: [vault, keccak256(encodeRootCall(resume.run))] })) > 0n);
 });

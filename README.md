@@ -113,7 +113,7 @@ usual and one from a hash-based key built to withstand quantum computers.
 | Where the key comes from | A new 24-word backup phrase made in the browser or by the SDK. One phrase holds many keys, one per contract and one per rotation |
 | One-time keys stay one-time | Every index is recorded before it signs, and the vault accepts an index only above every index it accepted before. A device restored from the phrase is numbered on chain, and older devices stop signing |
 | Key changes | The last 1,024 indices only sign a change of key, so a key can always be replaced before it runs out |
-| Restores | `MortiseRestoreCounter` numbers each restore of a phrase with the next value of a hash chain the phrase alone produces, so the numbering depends on no ECDSA key |
+| Restores | `MortiseRestoreCounter` numbers each restore of a phrase with the next value of a hash chain the phrase alone produces, so the order of restores depends on no ECDSA key |
 | What it covers | Every root operation and every ERC-1271 message of the vault, and through `MortiseQuantumCheck`, its validators, modules and Safe layer |
 | Proof on chain | `MortiseQuantumCheck.isLocked(vault)` tells anyone whether a vault needs the hash-based key now and has needed it since it was created |
 | Getting there | A vault is born locked from the [app](https://app.mortiseagentvault.xyz) or the SDK, or an existing vault moves under the lock in one operation |
@@ -134,10 +134,10 @@ for it. More in the
 [gas tank guide](https://docs.mortiseagentvault.xyz/start/gas-tank/).
 
 Next to it, a vault can have an exit tank: a second paymaster that pays only the owner's way out. That means
-withdrawals to the addresses the owner registered, calls that tighten the vault, cancelling schedules, and the
-calls that end a pause or a pending recovery once the timelock lets them run. Only the vault sets its caps and
-takes ETH out of it, its ETH goes only to the vault, and no pauser, guardian or stranger can freeze or empty it, so
-a pause cannot stop it paying the owner's exit.
+withdrawals to the addresses the owner registered, calls that pause the vault or take access away, sweeping a
+sub-vault, cancelling schedules, and the calls that end a pause or a pending recovery once the timelock lets them
+run. Only the vault sets its caps and takes ETH out of it, its ETH goes only to the vault, and no pauser, guardian
+or stranger can freeze or empty it, so a pause cannot stop it paying the owner's exit.
 
 ## Modules
 
@@ -526,9 +526,13 @@ npm run check:packages
 | `sdk/test/flow.test.ts` | A vault created by its first user operation, Gate settings, an agent wrapping ETH and swapping on Uniswap v3 within its limits, errors by name, two-of-three and passkey roots, the timelock with a paymaster, sub-vaults, DCA, the deposit router, market ids against the adapters, sends stopped before they go out |
 | `sdk/test/coverage.test.ts` | Install failures named, a mixed passkey and ECDSA root, guardian recovery, root rotation, the deposit quote against the router, every remaining adapter encoder against its adapter, the automation and rebalance encoders, the gas-estimation signature for the members that sign |
 | `sdk/test/added.test.ts` | The adapters added after the first deployment: every encoder against its adapter's plan and every market id against its contract, the compound encoder, the pause guard with a watcher, and an x402 payment through the escrow settled by the official `@x402/evm` facilitator |
-| `sdk/test/quantum.test.ts` | HSS signatures and phrase keys against the Python reference; the index store: no index twice, the 64-index lead, one contract per key, a crashed lock refused, a restore replacing only a record it starts past, rotation-only indices; a vault born locked running root operations checked by the deployed lock; calls the lock would refuse, that would taint the vault or remove the lock, and operations the vault cannot fund, never signed; the gas tank paying within its caps, frozen by a guardian and paying the way back, emptied and refilled; key rotation; restores numbered on chain; a quantum agent acting through its relayer, with an unfunded relayer and a stopped send costing no index; the migration of an ECDSA vault |
-| `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed, the added adapters, an x402 payment through the escrow |
-| `mcp/test/quantum.test.ts` | The server as a quantum agent: created on first start, acting through its relayer inside its limits, a refused call spending no index, refusing to start without the key's record unless restoring, a restore numbered on chain, a relayer key that is a root key refused |
+| `sdk/test/quantum.test.ts` | HSS signatures and phrase keys against the Python reference; the index store: no index twice, the 64-index lead, one contract per key, a crashed lock refused, a restore replacing only a record it starts past, rotation-only indices; a vault born locked running root operations checked by the deployed lock; calls the lock would refuse, that would taint the vault or remove the lock, and operations the vault cannot fund, never signed; the gas tank paying within its caps, frozen by a guardian and paying the way back, emptied and refilled; key rotation; restores numbered on chain; a quantum agent acting through its relayer, with an unfunded relayer and a stopped send costing no index; a co-signed agent taking over from it in one root operation, refusing every sender but its co-signer, and changing co-signer with both keys; the migration of an ECDSA vault; the exit tank paying the owner's withdrawal and the scheduled resume while the vault is paused and its gas tank emptied |
+| `sdk/test/restore.test.ts` | Restore numbering on a local chain with the built `MortiseRestoreCounter`: the SDK's hash chain matches the contract's, numbers from any funded account, two restores at once and a legacy restore in the same block getting distinct numbers, the move from SDK 0.3's legacy account (older records retire, the legacy key stops counting), a 0.4 restore retiring 0.3 records before and after it, a sender without the ETH for all three transactions refused before anything is sent, and a later restore numbered from the logs alone |
+| `sdk/test/restore-pruned.test.ts` | Restores on a node that keeps only recent state: a restored record keeps signing, a new key's record starts, and a later restore refuses before sending anything |
+| `sdk/test/codehash.test.ts` | The code hashes the SDK tells quantum agent versions by, recomputed from the built contracts with the Gate filled in, with no chain |
+| `sdk/test/lease.test.ts` | Agent leases on a local chain with the built `MortiseAgentLeaseFactory`: the SDK's terms, kill hash, address and renewal hashes against the contract, a chain of its own for every change of terms, a lease that starts expired and runs one step per value never past its limit, only for its operator, the kill value, lease numbers taken from the lowest free one and never two named at once, and an ended lease refused; `agentCalls` defaults for ECDSA and quantum agents; the hex form of a quantum key |
+| `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed, the added adapters, an x402 payment through the escrow, an operator acting through its agent lease until the renewals stop |
+| `mcp/test/quantum.test.ts` | The server as a co-signed quantum agent: created on first start, acting through its relayer inside its limits, a refused call spending no index, refusing to start without the key's record unless restoring, a restore numbered on chain, a relayer key that is not the co-signer or is a root key refused |
 
 ## Components in detail
 

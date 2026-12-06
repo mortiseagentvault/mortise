@@ -8,6 +8,7 @@ import {
   erc20Abi,
   gateAbi,
   actionReceipt,
+  leaseStatus,
   minRate,
   mortise,
   permissions,
@@ -85,12 +86,14 @@ const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
 export function createServer(c: Connection, hide: (s: string) => string) {
-  const server = new McpServer({ name: "mortise", version: "0.3.0" });
+  const server = new McpServer({ name: "mortise", version: "0.4.0" });
 
-  // An ECDSA agent sends from its own key. A quantum agent signs with its hash-based key and its relayer sends.
+  // An ECDSA agent sends from its own key, through its lease when it has one. A quantum agent signs with its
+  // hash-based key and its relayer sends.
   const sendGate = (call: GateCall, o: SendOptions): Promise<Hex> => {
     if (c.quantum) return sendAsQuantumAgent(c.client, c.wallet, c.agent, c.quantum.key, call, o);
-    return call.kind === "execute" ? sendActions(c.client, c.wallet, c.vault, call.actions, o) : sendTrigger(c.client, c.wallet, c.vault, call.module, o);
+    const via = { ...o, lease: c.lease };
+    return call.kind === "execute" ? sendActions(c.client, c.wallet, c.vault, call.actions, via) : sendTrigger(c.client, c.wallet, c.vault, call.module, via);
   };
   const receiptOf = (hash: Hex, timeoutMs: number) => (c.quantum ? quantumActReceipt(c.client, c.agent, hash, timeoutMs) : actionReceipt(c.client, hash, timeoutMs));
 
@@ -169,7 +172,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     {
       title: "Agent permissions",
       description:
-        "What this agent may do in the vault right now: whether it is live and until when, whether the vault is paused, which adapters it may use, and how much of each token is left under its caps in the current window.",
+        "What this agent may do in the vault right now: whether it is live and until when (for an agent on a lease, also until when the lease runs), whether the vault is paused, which adapters it may use, and how much of each token is left under its caps in the current window.",
       inputSchema: { tokens: z.array(address).max(20).optional().describe("Tokens to report caps for; native ETH (address zero) is always included") },
       annotations: { readOnlyHint: true },
     },
@@ -177,11 +180,15 @@ export function createServer(c: Connection, hide: (s: string) => string) {
       run(async () => {
         const list = [ETH, ...(tokens ?? []).filter((t) => t.toLowerCase() !== ETH)] as Address[];
         const p = await permissions(c.client, c.vault, c.agent, { adapters: Object.values(adapters), tokens: list });
+        // Through a lease, the agent acts only while both the Gate names the lease and the lease is renewed.
+        const lease = c.lease ? await leaseStatus(c.client, c.lease) : undefined;
         return {
           vault: c.vault,
           agent: c.agent,
-          live: p.live,
-          until: p.until,
+          live: p.live && (lease ? lease.live : true),
+          // An ended lease never runs again, whatever its last renewal said.
+          until: lease ? (lease.ended ? 0n : lease.leaseUntil < p.until ? lease.leaseUntil : p.until) : p.until,
+          ...(lease ? { leaseUntil: lease.leaseUntil, leaseEnded: lease.ended } : {}),
           paused: p.paused,
           gateInstalled: p.installed,
           openFloor: p.openFloor,
@@ -215,10 +222,48 @@ export function createServer(c: Connection, hide: (s: string) => string) {
           ethBalance: s.ethBalance,
           quantumLock: s.quantum ? { locked: s.quantum.locked, tainted: s.quantum.tainted, pendingRecovery: s.quantum.pendingRecovery, signaturesLeft: s.quantum.key.left } : undefined,
           gasTank: t.exists ? { tank: t.tank, deposit: t.deposit, perOpCap: t.perOpCap, leftToday: t.leftToday, frozen: t.frozen } : undefined,
-          agent: c.quantum ? { kind: "quantum", address: c.agent, signaturesLeft: (await quantumAgentStatus(c.client, c.agent)).left } : { kind: "ecdsa", address: c.agent },
+          agent: c.quantum
+            ? { kind: "quantum", address: c.agent, signaturesLeft: (await quantumAgentStatus(c.client, c.agent)).left }
+            : c.lease
+              ? { kind: "lease", address: c.lease, operator: c.wallet.account.address }
+              : { kind: "ecdsa", address: c.agent },
         };
       }),
   );
+
+  if (c.lease) {
+    const lease = c.lease;
+    server.registerTool(
+      "mortise_lease",
+      {
+        title: "Agent lease",
+        description:
+          "The agent lease this agent acts through: until when the owner has renewed it (leaseUntil), whether it has ended, whether the vault's Gate still names it and until when, and whether the agent can act now. When the owner stops renewing, the lease stops the agent by itself.",
+        inputSchema: {},
+        annotations: { readOnlyHint: true },
+      },
+      () =>
+        run(async () => {
+          const l = await leaseStatus(c.client, lease);
+          return {
+            lease: l.lease,
+            vault: l.vault,
+            operator: l.operator,
+            number: l.number,
+            step: l.step,
+            maxAhead: l.maxAhead,
+            leaseUntil: l.leaseUntil,
+            secondsLeft: l.live ? l.leaseUntil - l.now : 0n,
+            ended: l.ended,
+            live: l.live,
+            namedByGate: l.named,
+            gateUntil: l.agentUntil,
+            paused: l.paused,
+            canAct: l.canAct,
+          };
+        }),
+    );
+  }
 
   server.registerTool(
     "mortise_balances",
@@ -281,7 +326,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
           }),
         );
         try {
-          await simulateActions(c.client, c.agent, c.vault, built);
+          await (c.lease ? simulateActions(c.client, c.wallet.account.address, c.vault, built, c.lease) : simulateActions(c.client, c.agent, c.vault, built));
           return { ok: true, actions: plans };
         } catch (err) {
           // Only a refusal by the contracts is an answer; an RPC failure is an error of the tool.
@@ -384,7 +429,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     ({ nonce }, extra) =>
       act(async (o) => {
         const call = x402Escrow.reclaim(nonce as Hex);
-        await c.client.call({ account: c.agent, to: call.to, data: call.data });
+        await c.client.call({ account: c.wallet.account, to: call.to, data: call.data });
         if (o.shouldSend && !o.shouldSend()) throw new Error("the send was stopped before the transaction went out");
         const hash = await c.wallet.sendTransaction({ to: call.to, data: call.data });
         o.onSigned?.(hash);

@@ -18,7 +18,8 @@ import {
 import { accountAbi, entryPointAbi, factoryAbi, quantumCheckAbi, quantumLockAbi, safe7579Abi } from "./abis.ts";
 import { external, mortise } from "./addresses.ts";
 import { HSS, type HssSigner } from "./hss.ts";
-import { headBlock, hssKeyHolders, restoreGeneration, signWithStore, type HssIndexStore } from "./hssIndex.ts";
+import { headBlock, hssKeyHolders, signWithStore, type HssIndexStore } from "./hssIndex.ts";
+import { restoreState, type RestoreCounter } from "./restore.ts";
 import { encodeRootSignature, type Root, type RootMember } from "./root.ts";
 import {
   applyBundlerGas,
@@ -242,9 +243,10 @@ export async function lockKeyOf(client: PublicClient, vault: Address, blockNumbe
 export interface LockedRootOpOptions extends Omit<RootOpOptions, "create"> {
   /**
    * The vault's HSS key and the store that records its indices. With `counter`, the phrase's restore counter
-   * (restoreCounterKey), the record stops signing once the phrase was restored anywhere after it started.
+   * (restoreCounterOf(restoreChainFor(client, phrase))), the record stops signing once the phrase was restored
+   * anywhere after it started.
    */
-  hss: { signer: HssSigner; store: HssIndexStore; counter?: Address };
+  hss: { signer: HssSigner; store: HssIndexStore; counter?: RestoreCounter };
 }
 
 /**
@@ -305,10 +307,10 @@ export async function buildLockedRootOp(client: PublicClient, vault: Address, ca
   const sigs = await Promise.all(o.signers.map(async (s) => ({ index: s.index, signature: await s.sign(hash) })));
   const keys = encodeRootSignature(o.root, sigs);
   const counter = o.hss.counter;
-  const generation = counter ? (b?: bigint) => restoreGeneration(client, counter, b) : undefined;
+  const restores = counter ? (b?: bigint) => restoreState(client, counter, b) : undefined;
   const { index, signature } = await signWithStore(o.hss.signer, o.hss.store, vault, async (b) => (await lockKeyOf(client, vault, b)).nextIndex, hexToBytes(hash), {
     rotation,
-    generation,
+    restores,
     head: () => headBlock(client),
   });
   op.signature = concat([bytesToHex(signature), keys]);

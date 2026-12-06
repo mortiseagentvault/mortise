@@ -23,7 +23,7 @@ import {
   HssSigner,
   markets,
   mortise,
-  predictQuantumAgent,
+  predictCosignedAgent,
   predictVault,
   quantumAgentStatus,
   sendUserOpDirect,
@@ -79,7 +79,8 @@ before(async () => {
   vault = await predictVault(f.client, root, 21n);
   await f.wallets[0]!.sendTransaction({ to: vault, value: parseEther("0.05") });
   await f.test.setBalance({ address: privateKeyToAccount(relayerKey).address, value: parseEther("1") });
-  agent = await predictQuantumAgent(f.client, new HssSigner(hssKeyFromPhrase(phrase, 0)).publicKey());
+  // A co-signed agent (v1.1) whose co-signer is the relayer.
+  agent = await predictCosignedAgent(f.client, privateKeyToAccount(relayerKey).address, new HssSigner(hssKeyFromPhrase(phrase, 0)).publicKey());
   const op = await buildRootOp(
     f.client,
     vault,
@@ -133,8 +134,8 @@ test("on a machine without the key's record it refuses to start unless told it i
   try {
     const x = await call(client, "mortise_execute", { actions: [{ kind: "weth", wrap: true, amount: "1000" }] });
     assert.equal(x.isError, false, x.text);
-    // Restore number 0 starts HSS_LEAD past the agent's index.
-    assert.equal((await quantumAgentStatus(f.client, agent)).nextIndex, 1 + HSS_LEAD + 1);
+    // The retiring transaction is counted first, so this restore is number 1 and starts 2 * HSS_LEAD past the agent's index.
+    assert.equal((await quantumAgentStatus(f.client, agent)).nextIndex, 1 + 2 * HSS_LEAD + 1);
   } finally {
     await client.close();
   }
@@ -142,6 +143,18 @@ test("on a machine without the key's record it refuses to start unless told it i
   const again = spawnSync(process.execPath, [MAIN], { env: env("state-b", { MORTISE_QUANTUM_RESTORE: "1" }), encoding: "utf8", timeout: 120_000, input: "" });
   assert.notEqual(again.status, 0);
   assert.match(again.stdout + again.stderr, /for one start only/);
+});
+
+test("only the co-signer's key starts the agent: another relayer key is refused, and cannot take the phrase's key for a new agent", () => {
+  const other = file("other.key", generatePrivateKey());
+  const named = spawnSync(process.execPath, [MAIN], { env: env("state-d", { MORTISE_RELAYER_KEY_FILE: other, MORTISE_QUANTUM_AGENT: agent }), encoding: "utf8", timeout: 120_000, input: "" });
+  assert.notEqual(named.status, 0);
+  assert.match(named.stdout + named.stderr, /not the agent's co-signer/);
+  // Without the agent's address the other key predicts another agent; the phrase's key is this agent's current key,
+  // so the server names it instead of making a new one.
+  const fresh = spawnSync(process.execPath, [MAIN], { env: env("state-d", { MORTISE_RELAYER_KEY_FILE: other }), encoding: "utf8", timeout: 120_000, input: "" });
+  assert.notEqual(fresh.status, 0);
+  assert.match(fresh.stdout + fresh.stderr, new RegExp(`set MORTISE_QUANTUM_AGENT=${agent}`, "i"));
 });
 
 test("refuses a relayer key that is a root key of the vault, and both kinds of agent at once", () => {
@@ -166,8 +179,8 @@ test("quantum-new makes an agent's keys that the server then starts with", async
   assert.equal(newPhrase.split(" ").length, 24);
   // The phrase itself is never printed.
   assert.ok(!r.stdout.includes(newPhrase.split(" ").slice(0, 3).join(" ")));
-  const newAgent = await predictQuantumAgent(f.client, new HssSigner(hssKeyFromPhrase(newPhrase, 0)).publicKey());
   const relayer = privateKeyToAccount(readFileSync(keyFile, "utf8").trim() as Hex).address;
+  const newAgent = await predictCosignedAgent(f.client, relayer, new HssSigner(hssKeyFromPhrase(newPhrase, 0)).publicKey());
   assert.match(r.stdout, new RegExp(`Agent address +${newAgent}`));
   assert.match(r.stdout, new RegExp(`Relayer address +${relayer}`));
 

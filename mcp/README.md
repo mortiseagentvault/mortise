@@ -19,6 +19,7 @@ Gate would refuse.
 | `mortise_trigger` | Runs a due step of the DCA, automation, rebalance or compound module, as its keeper |
 | `mortise_pay_x402` | Pays an x402 resource from the vault in USDG through the Mortise escrow, to a seller the owner listed |
 | `mortise_x402_reclaim` | Takes back an x402 payment the seller never collected, after its deadline |
+| `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 
 Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero
 Slipstream, 1inch, Sushi, Pons and Flap; Uniswap v3 and v4 and Aero positions; Morpho Blue (supply, and
@@ -66,13 +67,23 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
 | `MORTISE_AGENT_KEY_FILE` | File holding the agent's private key, mode 600 (required) |
 | `MORTISE_RPC_URL_FILE` | File holding an RPC URL that carries an API key, mode 600 (optional) |
 | `MORTISE_RPC_URL` | RPC URL (optional; defaults to the public Robinhood Chain RPC) |
+| `MORTISE_LEASE` | An agent lease whose operator the key is (optional): the agent acts through the lease |
+
+### An agent on a lease
+
+With `MORTISE_LEASE`, the key is the operator of an agent lease (`MortiseAgentLease`) and every call goes
+through the lease. The vault names the lease in its Gate, so the owner's limits apply to it, and the lease lets
+the operator act only while the owner keeps renewing it: when renewals stop, the agent stops by itself, with no
+transaction from the owner. The server checks at start that the lease was made by the Mortise lease factory,
+for this vault and this key; `mortise_lease` reports how long it has left.
 
 ### A quantum agent
 
-A quantum agent signs with a hash-based HSS key from its own 24-word backup phrase instead of an ECDSA key;
-a relayer account sends its calls and pays their gas. The owner names the agent's address in the Gate as for
-any agent (the [SDK](../sdk/README.md)'s `predictQuantumAgent` gives it before it exists). On its first start
-the server creates the agent contract, with the relayer paying.
+A quantum agent signs with a hash-based HSS key from its own 24-word backup phrase instead of an ECDSA key,
+and needs a second key for everything it does: its co-signer, the relayer account that sends its calls and pays
+their gas. Neither key alone acts, rotates the HSS key or replaces the co-signer. The owner names the agent's
+address in the Gate as for any agent (the [SDK](../sdk/README.md)'s `predictCosignedAgent` gives it before it
+exists). On its first start the server creates the agent contract, with the relayer paying.
 
 Make the agent's keys on the machine it runs on:
 
@@ -86,16 +97,19 @@ never prints the phrase: copy it from `agent.phrase` to an offline backup.
 
 | Variable | |
 | --- | --- |
-| `MORTISE_QUANTUM_PHRASE_FILE` | File holding the agent's 24-word phrase, mode 600 (instead of `MORTISE_AGENT_KEY_FILE`) |
+| `MORTISE_QUANTUM_PHRASE_FILE` | File holding the agent's 24-word phrase, or the same secret as a 64-character hex key, mode 600 (instead of `MORTISE_AGENT_KEY_FILE`) |
 | `MORTISE_QUANTUM_STATE_DIR` | Where the key's used indices are recorded; never back it up, sync or copy it |
-| `MORTISE_RELAYER_KEY_FILE` | File holding the relayer's private key, mode 600; it needs a little ETH |
+| `MORTISE_RELAYER_KEY_FILE` | File holding the relayer's private key, mode 600: the agent's co-signer; it needs a little ETH |
 | `MORTISE_QUANTUM_KEY_NUMBER` | Which key of the phrase the agent holds (optional; default 0) |
-| `MORTISE_QUANTUM_AGENT` | The agent's address (optional; by default the one its first key gives) |
+| `MORTISE_QUANTUM_AGENT` | The agent's address (optional; by default the one its first key and co-signer give). An agent made before 0.4.0 runs as before. Required once the agent's co-signer was changed or its key rotated, since its address no longer follows from them; the server names the agent when it is missing |
 | `MORTISE_QUANTUM_RESTORE` | `1` for one start only: restoring the phrase on a machine without the key's record, or continuing past 64 signed calls that will never land |
 
 A one-time HSS key must never sign twice, so the server records every index before it signs and refuses to
 start without the key's record, unless told it is a restore. A restore is numbered on chain (the relayer
-funds one small transaction) and starts past anything the phrase signed elsewhere.
+pays for small transactions: one to the restore counter, and before and after it one that retires SDK 0.3's records
+of the phrase) and starts past anything the phrase signed elsewhere. Restoring a phrase that was restored before
+reads an old block, so it needs an RPC that keeps old state (an archive node, such as Alchemy's); on one that does
+not, the server refuses before sending anything.
 
 The server refuses to start when:
 - the key file is readable or writable by other users;

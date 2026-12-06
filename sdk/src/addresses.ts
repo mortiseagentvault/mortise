@@ -64,6 +64,12 @@ export const mortise = {
   quantumCheck: "0x92d006B925556335FfF36A5169B254E8E8692941",
   quantumAgents: "0x063fA59C6B6938d6e2Acf07BAED9c5D644A05131",
   gasTanks: "0xDE7e58b3a3e28Cb52b89430a568E4f374DBF273A",
+  burner: "0xC952490A4B76575a3450F5462C21dd4bfdbe72EF",
+  feeSplitter: "0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1",
+  agentLeases: "0x6780e116749Ee4DEafd3B312D69E2aC794a74A98",
+  exitTanks: "0x10ae98D27Daa0aF46BE1890C59E6f36b36f41041",
+  cosignedAgents: "0x79916c6D06d16f2d23F1cfE8EF5b6FCb03Aad09A",
+  restoreCounter: "0xc8C5Eab02c85E532e976dee7908449c224809Ed3",
 } as const satisfies Record<string, Address>;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
@@ -71,6 +77,15 @@ export const deployBlock = 127492191n;
 
 /** The block of the quantum lock's deployment, where queries for HSS keys can start. */
 export const quantumDeployBlock = 129077011n;
+
+/** A block at or before MortiseAgentLeaseFactory's deployment, where queries for created leases can start. */
+export const leaseFactoryDeployBlock = 131087713n;
+
+/** A block at or before MortiseCosignedAgentFactory's deployment, where queries for co-signed agents can start. */
+export const cosignedAgentsDeployBlock = 131087713n;
+
+/** The block of MortiseRestoreCounter's deployment, where queries for numbered restores can start. */
+export const restoreCounterDeployBlock = 131087750n;
 
 /** Contracts Mortise builds on. */
 export const external = {

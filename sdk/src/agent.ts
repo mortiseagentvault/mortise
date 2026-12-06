@@ -1,5 +1,5 @@
 import { decodeEventLog, encodeFunctionData, keccak256, type Account, type Address, type Chain, type Hex, type PublicClient, type Transport, type WalletClient } from "viem";
-import { adapterAbi, gateAbi } from "./abis.ts";
+import { adapterAbi, agentLeaseAbi, gateAbi } from "./abis.ts";
 import { mortise } from "./addresses.ts";
 import type { Action } from "./actions.ts";
 
@@ -12,9 +12,15 @@ export function planAction(client: PublicClient, vault: Address, action: Action)
 
 /**
  * Runs the actions as the agent without sending anything, exactly as the Gate would, and returns each
- * action's call results. Throws with the Gate's or adapter's error otherwise (see mortiseErrorName).
+ * action's call results. Throws with the Gate's or adapter's error otherwise (see mortiseErrorName). With `lease`,
+ * `agent` is the lease's operator and the actions run through the lease (MortiseAgentLease), in the lease's vault.
  */
-export async function simulateActions(client: PublicClient, agent: Address, vault: Address, actions: Action[]) {
+export async function simulateActions(client: PublicClient, agent: Address, vault: Address, actions: Action[], lease?: Address) {
+  if (lease) {
+    await checkLeaseVault(client, lease, vault);
+    const { result } = await client.simulateContract({ account: agent, address: lease, abi: agentLeaseAbi, functionName: "execute", args: [actions] });
+    return result;
+  }
   const { result } = await client.simulateContract({ account: agent, address: mortise.gate, abi: gateAbi, functionName: "execute", args: [vault, actions] });
   return result;
 }
@@ -32,6 +38,8 @@ export interface ActionReceipt {
 export interface SendOptions {
   shouldSend?: () => boolean;
   onSigned?: (hash: Hex) => void;
+  /** Send through this agent lease (MortiseAgentLease), the wallet being its operator; the vault is the lease's own. */
+  lease?: Address;
 }
 
 /** The transaction was mined and reverted. */
@@ -46,34 +54,50 @@ export class TransactionRevertedError extends Error {
 
 /** Simulates, then sends the actions from the agent's own key, and returns the transaction hash at once. */
 export async function sendActions(client: PublicClient, wallet: Wallet, vault: Address, actions: Action[], o: SendOptions = {}): Promise<Hex> {
+  if (o.lease) {
+    await checkLeaseVault(client, o.lease, vault);
+    const { request } = await client.simulateContract({ account: wallet.account, address: o.lease, abi: agentLeaseAbi, functionName: "execute", args: [actions] });
+    return sendSigned(wallet, o.lease, encodeFunctionData({ abi: agentLeaseAbi, functionName: "execute", args: request.args }), o);
+  }
   const { request } = await client.simulateContract({ account: wallet.account, address: mortise.gate, abi: gateAbi, functionName: "execute", args: [vault, actions] });
-  return sendSigned(wallet, encodeFunctionData({ abi: gateAbi, functionName: "execute", args: request.args }), o);
+  return sendSigned(wallet, mortise.gate, encodeFunctionData({ abi: gateAbi, functionName: "execute", args: request.args }), o);
 }
 
 /** Simulates, then sends the actions from the agent's own key and waits for them. The agent pays the gas. */
-export async function executeActions(client: PublicClient, wallet: Wallet, vault: Address, actions: Action[]): Promise<ActionReceipt> {
-  return actionReceipt(client, await sendActions(client, wallet, vault, actions));
+export async function executeActions(client: PublicClient, wallet: Wallet, vault: Address, actions: Action[], o: Pick<SendOptions, "lease"> = {}): Promise<ActionReceipt> {
+  return actionReceipt(client, await sendActions(client, wallet, vault, actions, o));
 }
 
 /** Sends a trigger of an enabled module (the module decides who may trigger it, e.g. its keeper); returns the hash. */
 export async function sendTrigger(client: PublicClient, wallet: Wallet, vault: Address, module: Address, o: SendOptions = {}): Promise<Hex> {
+  if (o.lease) {
+    await checkLeaseVault(client, o.lease, vault);
+    const { request } = await client.simulateContract({ account: wallet.account, address: o.lease, abi: agentLeaseAbi, functionName: "trigger", args: [module] });
+    return sendSigned(wallet, o.lease, encodeFunctionData({ abi: agentLeaseAbi, functionName: "trigger", args: request.args }), o);
+  }
   const { request } = await client.simulateContract({ account: wallet.account, address: mortise.gate, abi: gateAbi, functionName: "trigger", args: [vault, module] });
-  return sendSigned(wallet, encodeFunctionData({ abi: gateAbi, functionName: "trigger", args: request.args }), o);
+  return sendSigned(wallet, mortise.gate, encodeFunctionData({ abi: gateAbi, functionName: "trigger", args: request.args }), o);
 }
 
 /** Runs what an enabled module proposes now and waits for it. */
-export async function triggerModule(client: PublicClient, wallet: Wallet, vault: Address, module: Address): Promise<ActionReceipt> {
-  return actionReceipt(client, await sendTrigger(client, wallet, vault, module));
+export async function triggerModule(client: PublicClient, wallet: Wallet, vault: Address, module: Address, o: Pick<SendOptions, "lease"> = {}): Promise<ActionReceipt> {
+  return actionReceipt(client, await sendTrigger(client, wallet, vault, module, o));
+}
+
+/** A lease acts only in its own vault: a different `vault` is refused rather than silently ignored. */
+async function checkLeaseVault(client: PublicClient, lease: Address, vault: Address): Promise<void> {
+  const own = await client.readContract({ address: lease, abi: agentLeaseAbi, functionName: "VAULT" });
+  if (own.toLowerCase() !== vault.toLowerCase()) throw new Error(`the lease ${lease} acts in the vault ${own}, not ${vault}`);
 }
 
 /**
  * With a local key the transaction is signed here, so its hash is known before it is broadcast: if the RPC then
  * fails to answer, the caller still has the hash to check instead of sending again.
  */
-async function sendSigned(wallet: Wallet, data: Hex, o: SendOptions): Promise<Hex> {
-  if (wallet.account.type !== "local") return wallet.sendTransaction({ to: mortise.gate, data });
+async function sendSigned(wallet: Wallet, to: Address, data: Hex, o: SendOptions): Promise<Hex> {
+  if (wallet.account.type !== "local") return wallet.sendTransaction({ to, data });
   const stopped = () => new Error("the send was stopped before the transaction went out");
-  const prepared = await wallet.prepareTransactionRequest({ to: mortise.gate, data });
+  const prepared = await wallet.prepareTransactionRequest({ to, data });
   if (o.shouldSend && !o.shouldSend()) throw stopped();
   const signed = await wallet.signTransaction(prepared);
   const hash = keccak256(signed);

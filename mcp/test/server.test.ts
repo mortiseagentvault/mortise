@@ -21,8 +21,14 @@ import {
   external,
   gate,
   gateAbi,
+  generateLeaseSecret,
+  leaseChainFor,
+  leaseLinks,
+  leaseSetup,
   markets,
   moduleState,
+  nextLeaseNumber,
+  renewLease,
   mortise,
   predictVault,
   rateOf,
@@ -447,3 +453,63 @@ test("mortise_pay_x402 pays a seller with the official facilitator through the e
   }
 });
 
+test("an operator acts through its agent lease only while the owner renews it", async () => {
+  const operatorKey = generatePrivateKey();
+  const operator = privateKeyToAccount(operatorKey);
+  await f.test.setBalance({ address: operator.address, value: parseEther("1") });
+  const number = await nextLeaseNumber(f.client, vault, operator.address);
+  const chain = await leaseChainFor(f.client, generateLeaseSecret(), { vault, operator: operator.address, number, step: 3600n, maxAhead: 3600n, kill: true });
+  const { lease, calls } = await leaseSetup(f.client, chain, (await f.client.getBlock()).timestamp + DAY);
+  await ownerOp(vault, ownerKey, {
+    kind: "execute",
+    calls: [...calls, gate.setAdapterAccess(lease, mortise.weth, true), gate.setCap(lease, ETH, parseEther("0.001"), DAY)],
+  });
+  const env = { MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("operator.key", operatorKey, 0o600), MORTISE_RPC_URL: f.url, MORTISE_LEASE: lease };
+
+  // Another key than the lease's operator, and a contract the lease factory never made, are refused at start.
+  const wrongKey = startAndFail({ ...env, MORTISE_AGENT_KEY_FILE: keyFile("agent-l.key", agentKey, 0o600) });
+  assert.notEqual(wrongKey.code, 0);
+  assert.match(wrongKey.out, /not the lease's operator/);
+  const notLease = startAndFail({ ...env, MORTISE_LEASE: vault });
+  assert.notEqual(notLease.code, 0);
+  assert.match(notLease.out, /not created by the Mortise lease factory/);
+
+  const client = await connect(env);
+  try {
+    assert.ok((await client.listTools()).tools.some((t) => t.name === "mortise_lease"));
+    const before = await call(client, "mortise_lease");
+    assert.equal(before.value.namedByGate, true);
+    assert.equal(before.value.canAct, false);
+    const wrap = { actions: [{ kind: "weth", wrap: true, amount: parseEther("0.0001").toString() }] };
+    // Named in the Gate, but never renewed: the lease refuses before the Gate is asked.
+    const early = await call(client, "mortise_execute", wrap);
+    assert.equal(early.isError, true);
+    assert.match(early.text, /LeaseExpired/);
+
+    await renewLease(f.client, f.wallets[0]!, lease, await leaseLinks(f.client, lease, chain, 1));
+    const p = await call(client, "mortise_permissions", { tokens: [] });
+    assert.equal(p.value.agent, lease);
+    assert.equal(p.value.live, true);
+    const sim = await call(client, "mortise_simulate", wrap);
+    assert.equal(sim.value.ok, true, sim.text);
+    const done = await call(client, "mortise_execute", wrap);
+    assert.equal(done.isError, false, done.text);
+    assert.deepEqual(done.value.executed.map((e: { adapter: string }) => e.adapter), ["weth"]);
+    const over = await call(client, "mortise_simulate", { actions: [{ kind: "weth", wrap: true, amount: parseEther("0.01").toString() }] });
+    assert.match(over.value.reason, /^CapExceeded/);
+    const v = await call(client, "mortise_vault");
+    assert.deepEqual(v.value.agent, { kind: "lease", address: lease, operator: operator.address });
+
+    // The owner sends nothing more; an hour later the lease stops the operator by itself.
+    await f.test.increaseTime({ seconds: 3601 });
+    await f.test.mine({ blocks: 1 });
+    const after = await call(client, "mortise_lease");
+    assert.equal(after.value.live, false);
+    assert.equal(after.value.namedByGate, true);
+    const late = await call(client, "mortise_execute", wrap);
+    assert.equal(late.isError, true);
+    assert.match(late.text, /LeaseExpired/);
+  } finally {
+    await client.close();
+  }
+});

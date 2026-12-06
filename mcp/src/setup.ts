@@ -2,7 +2,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, rmSync, statSync
 import { join, resolve } from "node:path";
 import { createPublicClient, http, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { HssSigner, generateQuantumPhrase, hssKeyFromPhrase, predictQuantumAgent, robinhood } from "@mortiseagentvault/sdk";
+import { HssSigner, generateQuantumPhrase, hssKeyFromPhrase, predictCosignedAgent, robinhood } from "@mortiseagentvault/sdk";
 
 export interface QuantumSetup {
   dir: string;
@@ -43,7 +43,8 @@ export async function quantumNew(dirArg: string, rpcUrl: string): Promise<Quantu
   const client = createPublicClient({ chain: robinhood, transport: http(rpcUrl, { retryCount: 2, timeout: 10_000 }) });
   const chainId = await client.getChainId();
   if (chainId !== robinhood.id) throw new Error(`the RPC serves chain ${chainId}, not Robinhood Chain (${robinhood.id})`);
-  const agent = await predictQuantumAgent(client, new HssSigner(hssKeyFromPhrase(phrase, 0)).publicKey());
+  // A co-signed agent (v1.1): the relayer is its co-signer, so its calls need both the phrase's key and the relayer's.
+  const agent = await predictCosignedAgent(client, privateKeyToAccount(relayerKey).address, new HssSigner(hssKeyFromPhrase(phrase, 0)).publicKey());
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const st = statSync(dir);
@@ -68,11 +69,11 @@ export async function quantumNew(dirArg: string, rpcUrl: string): Promise<Quantu
 export function describeSetup(s: QuantumSetup): string {
   return [
     `Agent address    ${s.agent}`,
-    `Relayer address  ${s.relayer}  (send it a little ETH: it pays the agent's gas)`,
+    `Relayer address  ${s.relayer}  (the agent's co-signer: only it sends the agent's calls; send it a little ETH for gas)`,
     "",
     `Written in ${s.dir}, readable by you only:`,
     "  agent.phrase   the agent's 24-word backup phrase: copy it somewhere offline now",
-    "  relayer.key    the relayer's private key",
+    "  relayer.key    the relayer's private key, the agent's second key",
     "  hss            the record of used signatures: never copy, sync or back it up",
     "",
     "Next: the vault's owner plugs the agent address in, then the MCP client starts this server with",
