@@ -40,7 +40,7 @@ much per token and per period, the lowest price it may accept. Any piece comes o
 and the funds never move. A vault can also be born locked: every owner command then carries a wallet signature and a
 hash-based post-quantum signature, so breaking ECDSA is no longer enough to sign for it.
 
-- **Modular.** 40 modules are live on mainnet: swaps on Uniswap, PancakeSwap, Aero, Sushi and 1inch, launch curves, lending, borrowing, fixed
+- **Modular.** 42 modules are live on mainnet: swaps on Uniswap, PancakeSwap, Aero, Sushi and 1inch, launch curves, lending, borrowing, fixed
   yield, liquidity, yield vaults, bridges, x402 payments, perps margin, DCA, scheduled tasks, rebalancing,
   auto-compounding, sub-vaults and the controls that keep the vault the owner's. Each one plugs into any vault
   and comes out the same way.
