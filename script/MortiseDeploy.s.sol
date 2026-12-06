@@ -53,6 +53,10 @@ import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
 import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
 import {MortiseFeeSplitter} from "../src/MortiseFeeSplitter.sol";
 import {MortiseBuybackBurner} from "../src/MortiseBuybackBurner.sol";
+import {MortiseAgentLeaseFactory} from "../src/MortiseAgentLease.sol";
+import {MortiseExitTanks} from "../src/MortiseExitTanks.sol";
+import {MortiseCosignedAgentFactory} from "../src/MortiseCosignedAgent.sol";
+import {MortiseRestoreCounter} from "../src/MortiseRestoreCounter.sol";
 import {Feeds} from "./Feeds.sol";
 
 /// @title MortiseDeploy
@@ -140,6 +144,10 @@ contract MortiseDeploy is Script {
         address gasTanks;
         address burner;
         address feeSplitter;
+        address agentLeases;
+        address exitTanks;
+        address cosignedAgents;
+        address restoreCounter;
     }
 
     error DeployFailed(address expected);
@@ -192,6 +200,30 @@ contract MortiseDeploy is Script {
             )
         );
         _deployFees(d);
+        _deployStage11(d);
+    }
+
+    /// @dev Agent leases, exit tanks, co-signed quantum agents and the restore counter, wired to the live contracts.
+    function _deployStage11(Deployment memory d) internal {
+        d.agentLeases = _create2(abi.encodePacked(type(MortiseAgentLeaseFactory).creationCode, abi.encode(d.gate)));
+        d.exitTanks = _create2(
+            abi.encodePacked(
+                type(MortiseExitTanks).creationCode,
+                abi.encode(
+                    d.gate,
+                    d.subVaults,
+                    d.rootValidator,
+                    d.quantumLock,
+                    d.timelock,
+                    d.quantumTimelock,
+                    d.gasTanks,
+                    d.pauseGuard
+                )
+            )
+        );
+        d.cosignedAgents =
+            _create2(abi.encodePacked(type(MortiseCosignedAgentFactory).creationCode, abi.encode(d.gate)));
+        d.restoreCounter = _create2(type(MortiseRestoreCounter).creationCode);
     }
 
     /// @dev The buyback burner, then the fee splitter that sends it 70% of the deposit fees and the research vault

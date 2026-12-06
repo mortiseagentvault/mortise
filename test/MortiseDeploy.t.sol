@@ -22,6 +22,10 @@ import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
 import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
 import {MortiseFeeSplitter} from "../src/MortiseFeeSplitter.sol";
 import {MortiseBuybackBurner} from "../src/MortiseBuybackBurner.sol";
+import {MortiseAgentLeaseFactory} from "../src/MortiseAgentLease.sol";
+import {MortiseExitTanks} from "../src/MortiseExitTanks.sol";
+import {MortiseCosignedAgentFactory} from "../src/MortiseCosignedAgent.sol";
+import {MortiseRestoreCounter} from "../src/MortiseRestoreCounter.sol";
 import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
 import {Roots} from "./Roots.sol";
 
@@ -188,6 +192,26 @@ contract MortiseDeployForkTest is Test {
         assertTrue(check.isLocked(ADMIN_VAULT), "the owner is a locked vault");
     }
 
+    /// @dev Stage 11: agent leases, exit tanks, co-signed quantum agents and the restore counter, wired to the
+    /// contracts already live.
+    function test_DeploysStage11Wired() public {
+        MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
+        assertEq(MortiseAgentLeaseFactory(d.agentLeases).GATE(), d.gate, "lease factory gate");
+        MortiseExitTanks exitTanks = MortiseExitTanks(d.exitTanks);
+        assertEq(exitTanks.GATE(), d.gate, "exit tanks gate");
+        assertEq(exitTanks.SUB_VAULTS(), d.subVaults, "exit tanks sub-vaults");
+        assertEq(exitTanks.ROOT_VALIDATOR(), d.rootValidator, "exit tanks validator");
+        assertEq(exitTanks.QUANTUM_LOCK(), d.quantumLock, "exit tanks lock");
+        assertEq(exitTanks.TIMELOCK(), d.timelock, "exit tanks timelock");
+        assertEq(exitTanks.QUANTUM_TIMELOCK(), d.quantumTimelock, "exit tanks quantum timelock");
+        assertEq(exitTanks.GAS_TANKS(), d.gasTanks, "exit tanks gas tanks");
+        assertEq(exitTanks.PAUSE_GUARD(), d.pauseGuard, "exit tanks pause guard");
+        assertEq(MortiseCosignedAgentFactory(d.cosignedAgents).GATE(), d.gate, "co-signed agent factory gate");
+        assertEq(
+            MortiseRestoreCounter(d.restoreCounter).STEP_TAG(), keccak256("mortise/restore/step/v1"), "restore counter"
+        );
+    }
+
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault
     /// that no one can ever set up. The setup now refuses, so creation fails instead.
     function test_RevertWhen_VaultCreatedBeforeSafe7579() public {
@@ -246,7 +270,7 @@ contract MortiseDeployForkTest is Test {
     function test_LiveContractsKeepTheirAddresses() public {
         string memory json = vm.readFile("deployments/4663.json");
         // Every live contract, in the order of the Deployment struct.
-        string[55] memory keys = [
+        string[59] memory keys = [
             "rootValidator",
             "gate",
             "setup",
@@ -301,7 +325,11 @@ contract MortiseDeployForkTest is Test {
             "quantumAgents",
             "gasTanks",
             "burner",
-            "feeSplitter"
+            "feeSplitter",
+            "agentLeases",
+            "exitTanks",
+            "cosignedAgents",
+            "restoreCounter"
         ];
         assertEq(vm.parseJsonKeys(json, ".contracts").length, keys.length, "every live contract listed");
         address routerOwner = vm.parseJsonAddress(json, ".routerOwner");
