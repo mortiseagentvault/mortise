@@ -13,10 +13,10 @@
 
 <p align="center">
   <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
-  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-59%20contracts%20verified-5E5CE6" alt="59 contracts verified on Sourcify"></a>
-  <a href="https://csrc.nist.gov/pubs/sp/800/208/final"><img src="https://img.shields.io/badge/post--quantum-HSS%2C%20NIST%20SP%20800--208-5E5CE6" alt="Post-quantum: HSS, NIST SP 800-208"></a>
+  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-68%20contracts%20verified-5E5CE6" alt="68 contracts verified on Sourcify"></a>
+  <a href="#the-post-quantum-lock"><img src="https://img.shields.io/badge/post--quantum-HSS%20%2B%20SLH--DSA-5E5CE6" alt="Post-quantum: HSS (NIST SP 800-208) and SLH-DSA (FIPS 205)"></a>
   <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-10142E" alt="ERC-7579"></a>
-  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-79%20checks%20passing-5E5CE6" alt="Halmos: 79 checks passing"></a>
+  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-88%20checks%20passing-5E5CE6" alt="Halmos: 88 checks passing"></a>
   <a href="certora"><img src="https://img.shields.io/badge/Certora-9%20rules%20verified-5E5CE6" alt="Certora: 9 rules verified"></a>
   <a href="foundry.toml"><img src="https://img.shields.io/badge/Solidity-0.8.28-3E4248" alt="Solidity 0.8.28"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3E4248" alt="MIT license"></a>
@@ -38,19 +38,21 @@
 with the owner.** The owner plugs in what the agent may do, piece by piece: which protocols, which markets, how
 much per token and per period, the lowest price it may accept. Any piece comes out again in one owner command,
 and the funds never move. A vault can also be born locked: every owner command then carries a wallet signature and a
-hash-based post-quantum signature, so breaking ECDSA is no longer enough to sign for it.
+hash-based post-quantum signature, from HSS, SLH-DSA or both, so breaking ECDSA is no longer enough to sign for it.
+A Lock v2 vault can change its scheme later without moving the funds.
 
 - **Modular.** 42 modules are live on mainnet: swaps on Uniswap, PancakeSwap, Aero, Sushi and 1inch, launch curves, lending, borrowing, fixed
   yield, liquidity, yield vaults, bridges, x402 payments, perps margin, DCA, scheduled tasks, rebalancing,
   auto-compounding, sub-vaults and the controls that keep the vault the owner's. Each one plugs into any vault
   and comes out the same way.
-- **Post-quantum.** The lock adds HSS, the hash-based signature NIST approved in SP 800-208, to every root
-  operation. A public contract, `MortiseQuantumCheck`, answers on chain whether a vault is locked. Agents can
-  sign with their own post-quantum key too.
+- **Post-quantum.** The lock adds a hash-based signature to every root operation: HSS, which NIST approved in
+  SP 800-208, SLH-DSA from FIPS 205, or both at once, and a Lock v2 vault can switch schemes in place. Public contracts,
+  `MortiseQuantumCheck` and `MortiseQuantumCheckV2`, answer on chain whether a vault is locked. Agents can sign
+  with their own post-quantum key too.
 - **Built for agents.** An agent acts through the MCP server or the TypeScript SDK with its own key and never
   holds the owner's. One policy engine, the Mortise Gate, checks every action it takes against the owner's
   settings and limits, and anything outside them fails as a whole.
-- **Deployed once.** 59 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
+- **Deployed once.** 68 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
   contract sits behind a proxy or has an upgrade path, and no admin key can reach a vault.
 
 ## How it works
@@ -90,15 +92,15 @@ owner command is an ERC-4337 user operation through EntryPoint v0.7. The layers,
 | Layer | Contracts | Standard | Role |
 |---|---|---|---|
 | Account | Safe 1.4.1 (SafeL2) proxy with Safe7579 v2.0.0 | ERC-4337, ERC-7579 | Holds the funds. Its only Safe owner is a sealed address with no key, so only the root validator can sign for it |
-| Creation | `MortiseFactory`, `MortiseSetup`, and their quantum lock pair | Safe setup | Creates each vault at an address fixed by its root and a salt, with Safe7579, the root and the Gate installed |
-| Root | `MortiseRootValidator`, or `MortiseQuantumLock` on a locked vault | ERC-7579 validator | Validates owner commands: one to ten ECDSA keys or passkeys with a threshold, plus an HSS signature on a locked vault; guardians and recovery |
+| Creation | `MortiseFactory`, `MortiseSetup`, and a pair for each quantum lock | Safe setup | Creates each vault at an address fixed by its root and a salt, with Safe7579, the root and the Gate installed |
+| Root | `MortiseRootValidator`, or `MortiseQuantumLock` or `MortiseQuantumLockV2` on a locked vault | ERC-7579 validator | Validates owner commands: one to ten ECDSA keys or passkeys with a threshold, plus the vault's hash-based signatures on a locked vault (HSS, SLH-DSA or both on Lock v2); guardians and recovery |
 | Messages | `MortiseSigner` | ERC-7579 validator and fallback, ERC-1271, ERC-7739 | Optional message signing by the root, each signature bound to one vault |
 | Policy | `MortiseGate` | ERC-7579 executor | The executor every agent and strategy module goes through: checks every call, limit, swap rate and approval |
 | Pieces | 30 adapters, 4 strategy modules | Mortise adapter and module interfaces (`IMortise`) | Adapters turn an action into exact calls; strategy modules propose actions on their own. Both plug into the Gate |
 | Sub-vaults | `MortiseSubVaults` | ERC-7579 executor | Optional. Creates sub-vaults and lets their parent run them |
 | Delay | `MortiseTimelock` | ERC-7579 hook | Optional. Holds every change that widens access for a delay of 1 to 30 days |
-| Gas | `MortiseGasTanks`, one `MortiseGasTank` per vault; `MortiseExitTanks`, one `MortiseExitTank` per vault | ERC-4337 paymaster | Optional. Each vault's own tank pays its owner commands within caps; its exit tank pays only the owner's way out, and no one can freeze it |
-| Around the vault | `MortiseDepositRouter`, `MortiseFeeSplitter`, `MortiseBuybackBurner`, `MortisePauseGuard`, `MortiseX402Escrow`, `MortiseQuantumAgentFactory`, `MortiseCosignedAgentFactory`, `MortiseAgentLeaseFactory`, `MortiseRestoreCounter`, `MortiseQuantumCheck` | | Deposits with a fee, where the fees go, the circuit breaker, the x402 payer, agents that sign with HSS, agents that need an HSS signature and a co-signer, agent access that ends unless the owner renews it, restores of a post-quantum phrase numbered by a hash chain, and the on-chain lock check |
+| Gas | `MortiseGasTanks`, one `MortiseGasTank` per vault; `MortiseExitTanks`, one `MortiseExitTank` per vault; a second pair for Lock v2 vaults | ERC-4337 paymaster | Optional. Each vault's own tank pays its owner commands within caps; its exit tank pays only the owner's way out, and no one can freeze it |
+| Around the vault | `MortiseDepositRouter`, `MortiseFeeSplitter`, `MortiseBuybackBurner`, `MortisePauseGuard`, `MortiseX402Escrow`, `MortiseQuantumAgentFactory`, `MortiseCosignedAgentFactory`, `MortiseAgentLeaseFactory`, `MortiseRestoreCounter`, `MortiseQuantumCheck`, `MortiseQuantumCheckV2`, `SlhDsaVerifier` | | Deposits with a fee, where the fees go, the circuit breaker, the x402 payer, agents that sign with HSS, agents that need an HSS signature and a co-signer, agent access that ends unless the owner renews it, restores of a post-quantum phrase numbered by a hash chain, the on-chain lock checks, and the SLH-DSA verifier |
 
 ## The post-quantum lock
 
@@ -119,6 +121,21 @@ usual and one from a hash-based key built to withstand quantum computers.
 | Getting there | A vault is born locked from the [app](https://app.mortiseagentvault.xyz) or the SDK, or an existing vault moves under the lock in one operation |
 | Guardians | Guardians can replace both keys after a delay of 7 to 90 days that the owner can cancel. A vault is reported locked only when every guardian is itself a locked vault |
 | Agents | A quantum agent signs its own calls with HSS, and a relayer it names sends them. The MCP server makes a quantum agent's keys with one command. A co-signed quantum agent needs two keys for everything: its HSS signature, and its co-signer sending the call |
+
+### Lock v2: HSS, SLH-DSA or both
+
+`MortiseQuantumLockV2` keeps every rule above, lets the owner choose the post-quantum scheme, and lets the vault
+change it later in place.
+
+| | |
+|---|---|
+| Schemes | HSS alone, SLH-DSA alone, or both. With both, every owner command needs the wallet key and both post-quantum keys, so a break in one scheme is not enough to sign |
+| SLH-DSA | The stateless hash-based scheme of [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final), parameter set SLH-DSA-SHA2-128s (NIST security category 1), 7,856 bytes per signature. It keeps no index, so any device holding the phrase can sign, with no record of past signatures to keep. `SlhDsaVerifier` checks it on chain and passes the NIST ACVP test vectors for this parameter set |
+| Changing the scheme | The vault proposes the new keys in a root operation, and each new key signs a proof that its holder has it. Anyone applies the change from 3 days later, within 14 days; until then the current keys keep signing, and the root or any guardian can cancel it until it is applied. When no change is pending, the HSS key can also rotate at once to the phrase's next HSS key |
+| Keys used once | No key, HSS or SLH-DSA, is ever installed twice on the same vault |
+| Proof on chain | `MortiseQuantumCheckV2.isLocked(vault)` applies every rule of the first check, and also requires every SLH-DSA verifier the vault uses, or would use after a pending change, to have a code hash the check approves. A vault of the first lock can be a guardian of a Lock v2 vault |
+| Gas | Lock v2 vaults have their own gas tank and exit tank registries, wired to Lock v2 |
+| Getting there | A vault is born on Lock v2 from the [app](https://app.mortiseagentvault.xyz), which offers the three schemes, or from the SDK |
 
 The [post-quantum guide](https://docs.mortiseagentvault.xyz/start/post-quantum/) walks through the phrase, the
 browser's signing record, restores, key changes and recovery.
@@ -166,7 +183,7 @@ protocol; strategy modules propose actions on their own, through the same Gate.
 | | Sub-vaults | | One per agent or strategy, run by the parent |
 | | Family transfers | | Between the owner's vaults only |
 | | Agent identity | ERC-8004 | Owned by the vault |
-| Keep it yours | Post-quantum lock | HSS, NIST SP 800-208 | A second key on every owner command |
+| Keep it yours | Post-quantum lock | HSS (NIST SP 800-208), SLH-DSA (FIPS 205) | A post-quantum signature on every owner command, in one scheme or both |
 | | Gas tank | | Pays owner commands within daily limits |
 | | Multisig root | | Up to ten keys and passkeys, M of N |
 | | Guardian recovery | | Waits 7 days or more |
@@ -212,8 +229,8 @@ npm install @mortiseagentvault/sdk viem
 
 | Package | For |
 |---|---|
-| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; vaults born locked with HSS signing from a backup phrase, gas tanks and quantum agents; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, simulation and execution |
-| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, simulates actions and sends them through the Gate, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent |
+| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; vaults born locked with HSS signing from a backup phrase, gas tanks and quantum agents; Lock v2 vaults with HSS, SLH-DSA or both, their key changes and their v2 tanks; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, simulation and execution |
+| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, Lock v2 schemes and pending key changes included, simulates actions and sends them through the Gate, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent |
 
 Both packages are published as bundles with no runtime dependencies. Root user operations go through an
 ERC-4337 bundler for EntryPoint v0.7 (Alchemy's serves Robinhood Chain) or straight to the EntryPoint from an
@@ -234,13 +251,14 @@ was involved.
 | Gas tank | The same vault's own tank paid a hybrid-signed root operation within its caps, the vault paying no gas ([tx](https://robinhoodchain.blockscout.com/tx/0x9676c7d5f0d6384f023998d184472bd233e2d9f7159d6ba7b1752fbe3b493df4)) |
 | SDK and MCP 0.3.0 | The vault ran a root operation signed by the SDK and paid by its tank ([tx](https://robinhoodchain.blockscout.com/tx/0x776c19a5292ee84cdfad61ac76bb1e9ff8417dc8dcf1f790b9794556dec0ed32)); the MCP server, as a new quantum agent whose calls a relayer sends, wrapped and unwrapped ETH through the Gate ([wrap](https://robinhoodchain.blockscout.com/tx/0x3182225037c0806e1597345befcae9cf57fd677dec0c97fe85de5f7ee3d12f46), [unwrap](https://robinhoodchain.blockscout.com/tx/0xba4e567b8233a05369b0cac3925678371e17acff3babbf0b1ab395835eb08967)) |
 | App with the post-quantum key | Vault [`0xf63F…0dBb`](https://robinhoodchain.blockscout.com/address/0xf63F1b66C411878494CA4Bf2BDBf50319d910dBb), created from the app with a wallet key and a post-quantum key, its setup in the same operation: withdrawals paid by its gas tank, the phrase restored on a second device and back in the browser with each restore retiring the other, a key change, and a guardian recovery cancelled from the app |
+| Lock v2 | From the SDK 0.5.0 through Alchemy's bundler, vault [`0x60a1…42f4`](https://robinhoodchain.blockscout.com/address/0x60a14d23c2723a5A0a423d4f16b52645e80d42f4) ran root operations paid by its v2 gas tank, and proposed and cancelled a key change. From the app, vault [`0x98bA…4B8c`](https://robinhoodchain.blockscout.com/address/0x98bADE46917c5e71d1Ff01F7566c07aF80D84B8c) was created with a wallet key, HSS and SLH-DSA, its setup in the same operation ([tx](https://robinhoodchain.blockscout.com/tx/0xdb75002c18fc5df38b02858e2c2cb9508c18aceed578e232c381a8113defb603)); a withdrawal signed by all three keys was paid by its gas tank ([tx](https://robinhoodchain.blockscout.com/tx/0x1734a136f4d54403e9d3bb7e8881ab13eba390c3e63ced032715da0ec115e2b2)); a change to HSS alone was proposed ([tx](https://robinhoodchain.blockscout.com/tx/0x3d1ec38e044c7e20bd375bb24df7eb16b1ee94cb520157e72fe52717f244d168)) and cancelled ([tx](https://robinhoodchain.blockscout.com/tx/0x8f0a80a0365b700b404c793036e7df2c2374ec23a81f0e231e65eb0a0420a0d7)) |
 
 ## What the owner controls
 
 | Setting | What it decides |
 |---|---|
 | Root | One key or up to ten, ECDSA or passkey, and how many of them must sign. |
-| Quantum lock | Optional. Every root operation also needs a hash-based signature (LMS/HSS, NIST SP 800-208), so a key broken by a quantum computer is not enough on its own. Agents choose the same protection one by one through a quantum agent. |
+| Quantum lock | Optional. Every root operation also needs a hash-based signature (LMS/HSS, NIST SP 800-208; on Lock v2 SLH-DSA, FIPS 205, alone or with HSS), so a key broken by a quantum computer is not enough on its own. On Lock v2 a change of scheme waits 3 days, and the root or a guardian can cancel it until it is applied. Agents choose the same protection one by one through a quantum agent. |
 | Guardians | Who can replace a lost root, how many must agree, and how long the change waits (7 to 90 days). The root can cancel it. |
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Agent leases | Optional, per agent. The vault names a lease as the agent instead of the operator's key, and the operator acts through it only while the owner keeps renewing it with values only the owner can produce. When the renewals stop, the agent stops, with no transaction to revoke it. |
@@ -271,6 +289,7 @@ was involved.
 | I8 | Open trading never lifts a limit or a swap rate the owner set: a token with no limit cannot be spent, and an open floor applies only to pairs with no rate in either direction, ETH and WETH counted as one. |
 | I9 | Only its parent runs a sub-vault, never the parent's agents, and the parent can never lose that control: a sub-vault never calls itself, Safe7579 or the module that holds it, so its modules never change. |
 | I10 | On a vault that `MortiseQuantumCheck.isLocked` reports locked, no root operation runs and no ERC-1271 message is valid without the hash-based key, and no module or Safe entry outside the lock's set can act for it: an operation needs a valid HSS signature over it as well as the root's keys, a message only answers if such an operation approved its digest, and each one-time key signs once, never again on the same vault. The one other way to replace the root is guardian recovery, by guardians that are locked vaults with a root of their own, never sub-vaults, after the delay; while any guardian approval stands, the vault is not reported locked. |
+| I11 | On a vault that `MortiseQuantumCheckV2.isLocked` reports locked, I10 holds for every post-quantum key the vault holds: an operation needs a valid signature from each of them, its HSS key signs each index once, and its SLH-DSA key is checked by a verifier whose code the check approves. A change of scheme the vault proposes takes effect no sooner than 3 days later, within 14 days, and only for keys whose holders signed for it; guardian recovery replaces keys only after its own delay, as in I10. No key is ever installed twice on the same vault. |
 
 ## Deployed contracts
 
@@ -339,6 +358,15 @@ of each one, Safe7579 included, is verified on [Sourcify](https://sourcify.dev).
 | MortiseExitTanks | One exit tank paymaster per vault, paying only the owner's way out | [`0x10ae98D27Daa0aF46BE1890C59E6f36b36f41041`](https://robinhoodchain.blockscout.com/address/0x10ae98D27Daa0aF46BE1890C59E6f36b36f41041) |
 | MortiseCosignedAgentFactory | Creates quantum agents that need an HSS signature and a co-signer | [`0x79916c6D06d16f2d23F1cfE8EF5b6FCb03Aad09A`](https://robinhoodchain.blockscout.com/address/0x79916c6D06d16f2d23F1cfE8EF5b6FCb03Aad09A) |
 | MortiseRestoreCounter | Numbers the restores of a post-quantum phrase down a hash chain | [`0xc8C5Eab02c85E532e976dee7908449c224809Ed3`](https://robinhoodchain.blockscout.com/address/0xc8C5Eab02c85E532e976dee7908449c224809Ed3) |
+| SlhDsaVerifier | Verifies SLH-DSA-SHA2-128s signatures (FIPS 205) | [`0x69f2f5a002ACF42e49c2e3A785576ba1c4A6A4b3`](https://robinhoodchain.blockscout.com/address/0x69f2f5a002ACF42e49c2e3A785576ba1c4A6A4b3) |
+| MortiseQuantumLockV2 | The root of a Lock v2 vault: its keys and HSS, SLH-DSA or both on every root operation | [`0xbE0D875017Ad76f334A1d560dE1497F07D3aB797`](https://robinhoodchain.blockscout.com/address/0xbE0D875017Ad76f334A1d560dE1497F07D3aB797) |
+| MortiseSetup (Lock v2) | Sets up vaults born on Lock v2 | [`0x3Cfb6947059780f6775025de6AaF24C871795661`](https://robinhoodchain.blockscout.com/address/0x3Cfb6947059780f6775025de6AaF24C871795661) |
+| MortiseFactory (Lock v2) | Creates vaults born on Lock v2 | [`0x03bb03E3bdA48f9442370D5C53a3239632Dae862`](https://robinhoodchain.blockscout.com/address/0x03bb03E3bdA48f9442370D5C53a3239632Dae862) |
+| MortiseSigner (Lock v2) | ERC-1271 for Lock v2 vaults, for digests approved on chain | [`0x649c2D38ED72c5e60aB70252b46f8466DE254E23`](https://robinhoodchain.blockscout.com/address/0x649c2D38ED72c5e60aB70252b46f8466DE254E23) |
+| MortiseTimelock (Lock v2) | The timelock of Lock v2 vaults | [`0x79082D2ACe03204cb6C5A25e7EBBec116AD2e324`](https://robinhoodchain.blockscout.com/address/0x79082D2ACe03204cb6C5A25e7EBBec116AD2e324) |
+| MortiseQuantumCheckV2 | Answers on chain whether a Lock v2 vault is locked | [`0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0`](https://robinhoodchain.blockscout.com/address/0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0) |
+| MortiseGasTanks (Lock v2) | One gas tank paymaster per Lock v2 vault | [`0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990`](https://robinhoodchain.blockscout.com/address/0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990) |
+| MortiseExitTanks (Lock v2) | One exit tank paymaster per Lock v2 vault, paying only the owner's way out | [`0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748`](https://robinhoodchain.blockscout.com/address/0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748) |
 
 `script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every Mortise contract, through the Safe singleton
 factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its constructor
@@ -348,8 +376,9 @@ bytecode; Sourcify matches every byte of each contract's creation and runtime co
 commit `5fbb21f` in blocks 127492191 to 127492427, the 21 added since from commit `344a51c` in blocks 128638726 to
 128638841, the quantum lock from commit `538df70` in blocks 129077011 to 129077031, the gas tanks from commit
 `8136f96` in block 129417642, the fee splitter and buyback burner from commit `434fff4` in blocks 130100218 to
-130100227, and the agent lease factory, exit tanks, co-signed agent factory and restore counter from commit
-`ac25482` in blocks 131087713 to 131087750, all by the same script. The deposit router's fees go to the fee
+130100227, the agent lease factory, exit tanks, co-signed agent factory and restore counter from commit `ac25482` in
+blocks 131087713 to 131087750, and Lock v2 with its SLH-DSA verifier, check and tanks from commit `56fb1fa` in blocks
+132182618 to 132182658, all by the same script. The deposit router's fees go to the fee
 splitter `0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`. The router was deployed to
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and the fee splitter and buyback burner to
 `0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three have since been handed over, in two steps, to the admin
@@ -380,7 +409,7 @@ release artifact, at its canonical address.
 | Morpho Blue | `0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010` |
 | Across SpokePool | `0xD29C85F15DF544bA632C9E25829fd29d767d7978` |
 | Uniswap v3 factory | `0x1f7d7550B1b028f7571E69A784071F0205FD2EfA` |
-| Uniswap v3 NonfungiblePositionManager | `0x73991a25c818bf1f1128DEAAb1492D45638De0D3` |
+| Uniswap v3 NonfungiblePositionManager | `0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3` |
 | Uniswap v4 PoolManager | `0x8366a39CC670B4001A1121B8F6A443A643e40951` |
 | Uniswap v4 PositionManager | `0x58daec3116aae6D93017bAAea7749052E8a04fA7` |
 | WETH | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` |
@@ -410,14 +439,14 @@ release artifact, at its canonical address.
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, `MortiseFeeSplitter` and `MortiseBuybackBurner` for its fees, `MortiseGasTanks` and `MortiseExitTanks`, the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseCosignedAgent`, `MortiseRestoreCounter` and `MortiseQuantumCheck`, and `MortiseAgentLease` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, `MortiseFeeSplitter` and `MortiseBuybackBurner` for its fees, `MortiseGasTanks` and `MortiseExitTanks`, the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseCosignedAgent`, `MortiseRestoreCounter` and `MortiseQuantumCheck`, Lock v2: `SlhDsaVerifier`, `MortiseQuantumLockV2` and `MortiseQuantumCheckV2`, and `MortiseAgentLease` |
 | `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter`, `X402Adapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, `CompoundModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
-| `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals` |
+| `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals`, `IPqVerifier` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
 | `certora/` | Certora specification, harnesses and configuration for the Gate |
 | `script/` | `MortiseDeploy.s.sol`, which deploys Safe7579 v2.0.0 and every Mortise contract through CREATE2, and `Feeds.sol`, the Chainlink feeds the deposit router starts with |
-| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures |
+| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures; `slh/`, which writes the NIST ACVP SLH-DSA-SHA2-128s vectors into the test fixtures, and the `@noble/post-quantum` signer the Lock v2 tests call through `ffi` |
 | `sdk/` | `@mortiseagentvault/sdk`, the TypeScript client for owners and agents, with its fork tests |
 | `mcp/` | `@mortiseagentvault/mcp`, the MCP server that lets an AI agent act inside one vault, with its tests |
 | `lib/` | Dependencies as git submodules, each pinned to a release commit |
@@ -446,11 +475,13 @@ the live WETH/USDG pool has since lost its WETH side.
 `MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow`,
 `MortiseErc8004`, `MortisePauseGuard`, `MortiseX402` and `MortiseCompound` fork `FORK_BLOCK` when it is set,
 otherwise the block pinned in each suite. `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseQuantumCheck`,
-`MortiseGasTanks`, `MortiseFeeBurn`, `MortiseAgentLease`, `MortiseExitTank` and `MortiseCosignedAgent` fork
-`FORK_BLOCK`; `MortiseLms` and `MortiseRestoreCounter` need no fork. The URL may carry an API key; nothing in the tests prints it.
+`MortiseGasTanks`, `MortiseFeeBurn`, `MortiseAgentLease`, `MortiseExitTank`, `MortiseCosignedAgent`,
+`MortiseQuantumLockV2`, `MortiseQuantumCheckV2` and `MortiseTanksV2` fork `FORK_BLOCK`; `MortiseLms`,
+`MortiseRestoreCounter` and `SlhDsaVerifier` need no fork. The Lock v2 suites sign SLH-DSA messages with
+`tools/slh/sign.mjs` through `ffi`, so run `npm install` first. The URL may carry an API key; nothing in the tests prints it.
 
 ```bash
-FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest|MortiseHalmosQuantumTest|MortiseHalmosQuantumAgentTest|MortiseHalmosLeaseTest|MortiseHalmosExitTankTest|MortiseHalmosCosignedAgentTest|MortiseHalmosRestoreCounterTest'
+FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest|MortiseHalmosQuantumTest|MortiseHalmosQuantumAgentTest|MortiseHalmosLeaseTest|MortiseHalmosExitTankTest|MortiseHalmosCosignedAgentTest|MortiseHalmosRestoreCounterTest|MortiseHalmosLockV2Test'
 certoraRun certora/confs/MortiseGate.conf
 ```
 
@@ -499,6 +530,10 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseExitTank.t.sol` | Exit tanks against the live Gate, quantum lock, quantum factory, timelock, pause guard and gas tanks, on a vault born locked with the timelock: the owner's exit paid while the vault is paused, a hostile watcher ended in one operation, a stolen root key getting nothing but the way out, the owner's cancels paid, a hostile recovery cancelled, a guardian who keeps approving removed, every way out accepted and everything else refused, the calls read as Safe7579 runs them, destinations following the timelock, the caps and the day, the tank's shape, and a tank created, filled and emptied into the vault |
 | `MortiseCosignedAgent.t.sol` | Co-signed quantum agents against the live Gate, quantum lock and quantum factory: acting only with both keys, the phrase alone unable to rotate the key or replace the co-signer, the co-signer replaced with both keys, rotation in the reserve, the deadline and the signed gas, the factory and constructor checks, Gate calls only, the Gate getting exactly the signed gas, and a long refusal kept to its first 1 KB |
 | `MortiseRestoreCounter.t.sol` | The restore counter: its step hash as documented, restores numbered in order down the chain, every value but the next refused, anchors kept apart, a chain bound to one counter on one chain, and the first restores of a full-length chain |
+| `SlhDsaVerifier.t.sol` | The SLH-DSA verifier: the NIST ACVP test vectors for SLH-DSA-SHA2-128s through the internal and the pure external interface, its parameters, malformed signatures and keys refused, and unsupported parameter sets refused at deployment |
+| `MortiseQuantumLockV2.t.sol` | Lock v2: the verifier agreeing with an independent signer, vaults born with HSS, SLH-DSA and both, a missing, extra or wrong part refused, HSS indices only going up and the reserved ones only changing keys, a switch from HSS to SLH-DSA alone, a new HSS key starting after its proof's leaf, missing, wrong and reserved-leaf proofs refused, an expired proposal refused, no HSS rotation while a change is pending, signatures with fewer parts and invalid keys refused, keys never reused, cancels by the root and by a guardian, a key change ending a recovery and its approvals and a recovery ending a pending change, a scheduled key change running in the reserve, the signer answering approved digests on an SLH-DSA vault, and the lock's removal or the sub-vault module as a child marking the vault |
+| `MortiseQuantumCheckV2.t.sol` | The Lock v2 check: each scheme reported locked; an unapproved verifier, a pending change to one, a tainted vault and a pending recovery not; guardians required to be locked, a first-lock guardian counted through the first check, and wrong wiring refused |
+| `MortiseTanksV2.t.sol` | The Lock v2 tanks: a gas tank paying a Lock v2 vault's operations, the exit tank paying the cancel of a recovery, a Lock v2 guardian freezing the tank, and a pending Lock v2 recovery halting it |
 | `MortiseHalmos.t.sol` | 24 symbolic properties: settings isolation (open trading included), reinstall, family structure, adapter recipients, the validator and the calls it accepts, guardian recovery, the pause button, agent expiry, the timelock schedule |
 | `MortiseHalmosVenues.t.sol` | 7 symbolic properties: an open floor waives only a rate missing in both directions, the deposit fee never above 50 bps, a raise only after 7 days and before it lapses, lowering at once, only the owner sets the fee, DCA runs only for its keeper and when due, using up one run each time |
 | `MortiseHalmosSubVaults.t.sol` | 10 symbolic properties: a sub-vault never calling itself, Safe7579 or the module, one level only, no self or zero parent, only the parent runs a sub-vault, the timelock running a sub-vault call at once only when it returns funds or tightens, signature digests bound to their vault, no signature without a root, the signer never validating a user operation |
@@ -509,6 +544,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseHalmosExitTank.t.sol` | 12 symbolic properties of an exit tank: a charge always within both caps, only the tank charging, only the vault setting its caps and withdrawing, ETH, tokens and ERC-721s leaving only to a registered destination, pausing only its own vault, agents only switched off and the pauser only removed, watchers only removed, ETH refused with the unpause, unfreeze, cancel and guardian calls, guardians only removed all at once, and a scheduled ETH send or pause never paid while a scheduled unpause or cancelled recovery is |
 | `MortiseHalmosCosignedAgent.t.sol` | 3 symbolic properties: anyone but the co-signer refused before anything is read, a signature of the wrong length refused without spending an index, and an agent created only with a Gate and a co-signer |
 | `MortiseHalmosRestoreCounter.t.sol` | 2 symbolic properties: a restore numbered only for the next value of its chain, and other chains left untouched |
+| `MortiseHalmosLockV2.t.sol` | 9 symbolic properties of Lock v2: a key never installed twice, only the vault proposing or rotating keys, a change applied only within its window, a cancelled proposal never applied, no HSS rotation while a change is pending, a post-quantum key always required, a key change voiding approved digests, only single and batch call types validating, and the mark staying for good |
 | `certora/` | 9 rules, all verified on this code: the call, approval, limit and swap checks (open trading included), settings changed only by their own vault, family links never ahead of their parent and ended by a removed Gate |
 
 The SDK and the MCP server are tested the same way, on a fork of mainnet with the deployed contracts, and
@@ -531,6 +567,7 @@ npm run check:packages
 | `sdk/test/restore-pruned.test.ts` | Restores on a node that keeps only recent state: a restored record keeps signing, a new key's record starts, and a later restore refuses before sending anything |
 | `sdk/test/codehash.test.ts` | The code hashes the SDK tells quantum agent versions by, recomputed from the built contracts with the Gate filled in, with no chain |
 | `sdk/test/lease.test.ts` | Agent leases on a local chain with the built `MortiseAgentLeaseFactory`: the SDK's terms, kill hash, address and renewal hashes against the contract, a chain of its own for every change of terms, a lease that starts expired and runs one step per value never past its limit, only for its operator, the kill value, lease numbers taken from the lowest free one and never two named at once, and an ended lease refused; `agentCalls` defaults for ECDSA and quantum agents; the hex form of a quantum key |
+| `sdk/test/lockV2.test.ts` | Lock v2 on a fork: SLH-DSA keys from the phrase verified by the deployed verifier; vaults born with HSS, SLH-DSA or both signing root operations; calls Lock v2 refuses never signed; key changes proposed with proofs of possession, cancelled, proposed again and applied by anyone; a cancelled proof's key never installed at once or by another vault; the HSS key replaced at once with the phrase's next key; the v2 gas and exit tanks |
 | `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed, the added adapters, an x402 payment through the escrow, an operator acting through its agent lease until the renewals stop |
 | `mcp/test/quantum.test.ts` | The server as a co-signed quantum agent: created on first start, acting through its relayer inside its limits, a refused call spending no index, refusing to start without the key's record unless restoring, a restore numbered on chain, a relayer key that is not the co-signer or is a root key refused |
 
@@ -700,6 +737,27 @@ npm run check:packages
   validators, modules and Safe layer. The Safe layer's sealed owner has no key at all; finding one for its address
   would take a search of about 2^80 steps even for a quantum computer. Verifying uses the SHA-256 precompile at
   `0x02`.
+- `MortiseQuantumLockV2`: the root validator of a Lock v2 vault. It keeps every rule of `MortiseQuantumLock`
+  (the root, guardians, recovery, paymaster-only mode, plain calls only, its own signer and timelock, the marks,
+  and for HSS the index rule and the reserve of 1,024 indices) and lets the vault hold an HSS key, a key of a
+  stateless scheme checked by a verifier contract, or both. Every root user operation carries a signature from each
+  post-quantum key the vault holds, and the root's signature; SLH-DSA signs the operation's hash under the FIPS 205
+  context `mortise/lock/v2/op`, so it keeps no index. The vault changes its keys in two steps. `proposeKeys`, in a
+  root operation, names the new set with a proof from each new key, a signature over the vault, the chain, the lock,
+  the keys and a nonce that moves on each time a proposal is applied or cancelled, under the context `mortise/lock/v2/possession` (a new HSS key proves with a leaf of its first tree
+  and then signs only above it); a new proposal replaces a pending one. `executeKeys` applies it, called by anyone
+  from 3 days after the proposal until 14 days after that; it voids every approved digest and ends a pending
+  recovery, and a recovery ends a pending change. The vault cancels with `cancelKeys`, a guardian with
+  `cancelKeysAsGuardian`. On a vault that holds an HSS key, that key can still rotate at once to another HSS key while no change is pending.
+  A key the vault held once, HSS or stateless, is refused forever.
+- `MortiseQuantumCheckV2`: `isLocked(vault)` for Lock v2 vaults, by every rule of `MortiseQuantumCheck` for vaults
+  the Lock v2 factory created, plus one: every stateless verifier the vault uses, and the one a pending key change
+  names, must have a runtime code hash the check approves: the deployed `SlhDsaVerifier`'s. A new
+  scheme needs a new check, not a new lock. A guardian may be a vault locked by this check or by the first one.
+- `SlhDsaVerifier`: verifies SLH-DSA signatures (FIPS 205) for the SHA2 parameter sets of security category 1. Its
+  tweakable hashes go through the SHA-256 precompile, and it reads no storage, so a validator can call it while
+  validating a user operation. The deployed instance runs SLH-DSA-SHA2-128s: 7,856-byte signatures and 32-byte
+  public keys.
 - `MortiseRestoreCounter`: numbers the restores of a post-quantum phrase on chain. The phrase gives a hash chain
   that ends at the anchor and holds 65,536 values to reveal, one per restore. Each restore reveals the next value
   down the chain: `numberRestore(anchor, value)` accepts a value only if its step hash is the chain's current tip
@@ -887,7 +945,7 @@ npm run check:packages
 
 ## Security
 
-- 9 Certora rules on the Gate and 79 Halmos symbolic properties across the contracts pass on this code. The
+- 9 Certora rules on the Gate and 88 Halmos symbolic properties across the contracts pass on this code. The
   contracts are also tested on a fork of Robinhood Chain mainnet against the real protocols they reach, a red
   team suite of attacks and fuzz tests included, and the deployment test finds every contract at the address its
   current code gives, by CREATE2 or through the quantum lock that creates it, so its code is unchanged.
