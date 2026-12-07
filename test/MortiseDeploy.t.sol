@@ -26,6 +26,9 @@ import {MortiseAgentLeaseFactory} from "../src/MortiseAgentLease.sol";
 import {MortiseExitTanks} from "../src/MortiseExitTanks.sol";
 import {MortiseCosignedAgentFactory} from "../src/MortiseCosignedAgent.sol";
 import {MortiseRestoreCounter} from "../src/MortiseRestoreCounter.sol";
+import {SlhDsaVerifier} from "../src/SlhDsaVerifier.sol";
+import {MortiseQuantumLockV2} from "../src/MortiseQuantumLockV2.sol";
+import {MortiseQuantumCheckV2} from "../src/MortiseQuantumCheckV2.sol";
 import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
 import {Roots} from "./Roots.sol";
 
@@ -210,6 +213,44 @@ contract MortiseDeployForkTest is Test {
         assertEq(
             MortiseRestoreCounter(d.restoreCounter).STEP_TAG(), keccak256("mortise/restore/step/v1"), "restore counter"
         );
+    }
+
+    /// @dev Lock v2 next to the first lock: its verifier, Setup, Factory, check and tanks, a vault born on it, and the
+    /// live admin vault (first lock) accepted as its guardian through the first check.
+    function test_DeploysLockV2Wired() public {
+        MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
+        assertEq(SlhDsaVerifier(d.slhDsa128s).SIGNATURE_BYTES(), 7856, "SLH-DSA-SHA2-128s");
+        MortiseQuantumLockV2 lockV2 = MortiseQuantumLockV2(d.lockV2);
+        assertEq(lockV2.GATE(), d.gate, "lock v2 gate");
+        assertEq(lockV2.SUB_VAULTS(), d.subVaults, "lock v2 sub-vaults");
+        assertEq(address(MortiseSigner(d.lockV2Signer).ROOT_VALIDATOR()), d.lockV2, "lock v2 signer");
+        assertEq(MortiseSetup(d.lockV2Setup).ROOT_VALIDATOR(), d.lockV2, "lock v2 setup");
+        assertEq(MortiseFactory(d.lockV2Factory).SETUP(), d.lockV2Setup, "lock v2 factory");
+        MortiseQuantumCheckV2 check = MortiseQuantumCheckV2(d.lockV2Check);
+        assertEq(check.FIRST_CHECK(), d.quantumCheck, "first check");
+        assertTrue(check.isApprovedVerifier(d.slhDsa128s.codehash), "verifier approved");
+        MortiseGasTanks gasTanks = MortiseGasTanks(d.gasTanksV2);
+        assertEq(gasTanks.QUANTUM_LOCK(), d.lockV2, "gas tanks lock");
+        assertEq(gasTanks.QUANTUM_TIMELOCK(), d.lockV2Timelock, "gas tanks timelock");
+        MortiseExitTanks exitTanks = MortiseExitTanks(d.exitTanksV2);
+        assertEq(exitTanks.QUANTUM_LOCK(), d.lockV2, "exit tanks lock");
+        assertEq(exitTanks.QUANTUM_TIMELOCK(), d.lockV2Timelock, "exit tanks timelock");
+        assertEq(exitTanks.GAS_TANKS(), d.gasTanksV2, "exit tanks gas tanks");
+        assertEq(exitTanks.PAUSE_GUARD(), d.pauseGuard, "exit tanks pause guard");
+
+        MortiseQuantumLockV2.Member[] memory members = new MortiseQuantumLockV2.Member[](1);
+        members[0] = MortiseQuantumLockV2.Member(MortiseQuantumLockV2.KeyType.Ecdsa, owner, bytes32(0), bytes32(0));
+        MortiseQuantumLockV2.PqKeys memory pq =
+            MortiseQuantumLockV2.PqKeys(bytes16(0), bytes32(0), d.slhDsa128s, keccak256("slh public key"));
+        address vault = MortiseFactory(d.lockV2Factory).createVault(abi.encode(members, uint256(1), pq), 1);
+        assertTrue(check.isLocked(vault), "born locked on lock v2");
+
+        assertTrue(MortiseQuantumCheck(d.quantumCheck).isLocked(ADMIN_VAULT), "the admin vault, first lock");
+        address[] memory guardians = new address[](1);
+        guardians[0] = ADMIN_VAULT;
+        vm.prank(vault);
+        lockV2.setGuardians(guardians, 1, 7 days);
+        assertTrue(check.isLocked(vault), "guarded by a first-lock vault");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault

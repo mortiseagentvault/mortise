@@ -53,6 +53,7 @@
   },
   "devDependencies": {
     "@noble/hashes": "1.8.0",
+    "@noble/post-quantum": "0.7.1",
     "@scure/bip39": "1.6.0",
     "@types/node": "22.20.7",
     "@x402/core": "2.33.0",

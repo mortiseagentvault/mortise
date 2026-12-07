@@ -57,6 +57,9 @@ import {MortiseAgentLeaseFactory} from "../src/MortiseAgentLease.sol";
 import {MortiseExitTanks} from "../src/MortiseExitTanks.sol";
 import {MortiseCosignedAgentFactory} from "../src/MortiseCosignedAgent.sol";
 import {MortiseRestoreCounter} from "../src/MortiseRestoreCounter.sol";
+import {SlhDsaVerifier} from "../src/SlhDsaVerifier.sol";
+import {MortiseQuantumLockV2} from "../src/MortiseQuantumLockV2.sol";
+import {MortiseQuantumCheckV2} from "../src/MortiseQuantumCheckV2.sol";
 import {Feeds} from "./Feeds.sol";
 
 /// @title MortiseDeploy
@@ -148,6 +151,15 @@ contract MortiseDeploy is Script {
         address exitTanks;
         address cosignedAgents;
         address restoreCounter;
+        address slhDsa128s;
+        address lockV2;
+        address lockV2Setup;
+        address lockV2Factory;
+        address lockV2Signer;
+        address lockV2Timelock;
+        address lockV2Check;
+        address gasTanksV2;
+        address exitTanksV2;
     }
 
     error DeployFailed(address expected);
@@ -201,6 +213,47 @@ contract MortiseDeploy is Script {
         );
         _deployFees(d);
         _deployStage11(d);
+        _deployLockV2(d);
+    }
+
+    /// @dev Lock v2 with the SLH-DSA-SHA2-128s verifier, its own Setup, Factory and check (which also accepts
+    /// guardians locked by the first check), and gas and exit tanks wired to it. Vaults of the first lock keep theirs.
+    function _deployLockV2(Deployment memory d) internal {
+        d.slhDsa128s = _create2(abi.encodePacked(type(SlhDsaVerifier).creationCode, abi.encode(63, 7, 12, 14, 4, 30)));
+        d.lockV2 = _create2(abi.encodePacked(type(MortiseQuantumLockV2).creationCode, abi.encode(d.gate, d.subVaults)));
+        d.lockV2Signer = MortiseQuantumLockV2(d.lockV2).SIGNER();
+        d.lockV2Timelock = MortiseQuantumLockV2(d.lockV2).TIMELOCK();
+        d.lockV2Setup = _create2(abi.encodePacked(type(MortiseSetup).creationCode, abi.encode(d.lockV2, d.gate)));
+        d.lockV2Factory = _create2(abi.encodePacked(type(MortiseFactory).creationCode, abi.encode(d.lockV2Setup)));
+        bytes32[] memory verifiers = new bytes32[](1);
+        verifiers[0] = d.slhDsa128s.codehash;
+        d.lockV2Check = _create2(
+            abi.encodePacked(
+                type(MortiseQuantumCheckV2).creationCode,
+                abi.encode(d.lockV2, d.lockV2Factory, d.quantumCheck, verifiers)
+            )
+        );
+        d.gasTanksV2 = _create2(
+            abi.encodePacked(
+                type(MortiseGasTanks).creationCode,
+                abi.encode(d.gate, d.rootValidator, d.lockV2, d.timelock, d.lockV2Timelock)
+            )
+        );
+        d.exitTanksV2 = _create2(
+            abi.encodePacked(
+                type(MortiseExitTanks).creationCode,
+                abi.encode(
+                    d.gate,
+                    d.subVaults,
+                    d.rootValidator,
+                    d.lockV2,
+                    d.timelock,
+                    d.lockV2Timelock,
+                    d.gasTanksV2,
+                    d.pauseGuard
+                )
+            )
+        );
     }
 
     /// @dev Agent leases, exit tanks, co-signed quantum agents and the restore counter, wired to the live contracts.

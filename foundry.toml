@@ -16,6 +16,8 @@ deny = "notes"
 # Tests and scripts are compiled with the contracts they embed. With dynamic linking, a change inside a
 # function body would leave the deployment script's type(X).creationCode stale.
 dynamic_test_linking = false
+# Lock v2 tests sign with SLH-DSA through tools/slh/sign.mjs (@noble/post-quantum).
+ffi = true
 # Fork tests deploy the official Safe7579 v2.0.0 artifact from the pinned release and read the live addresses.
 fs_permissions = [
     { access = "read", path = "./lib/safe7579/artifacts" },
