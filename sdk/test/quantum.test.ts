@@ -228,7 +228,7 @@ test("a vault born locked runs root operations signed by its keys and its HSS ke
 
   const s = await vaultStatus(f.client, vault);
   assert.equal(s.exists && s.kind, "quantum");
-  if (!s.exists || !s.quantum) return;
+  if (!s.exists || s.quantum?.version !== 1) return;
   assert.equal(s.quantum.locked, true);
   assert.equal(s.quantum.key.nextIndex, 0);
 

@@ -1,6 +1,6 @@
 import { decodeEventLog, getAddress, type Address, type Hex, type PublicClient } from "viem";
-import { cosignedAgentFactoryAbi, quantumAgentAbi, quantumAgentFactoryAbi, quantumLockAbi } from "./abis.ts";
-import { cosignedAgentsDeployBlock, mortise, quantumDeployBlock } from "./addresses.ts";
+import { cosignedAgentFactoryAbi, quantumAgentAbi, quantumAgentFactoryAbi, quantumLockAbi, quantumLockV2Abi } from "./abis.ts";
+import { cosignedAgentsDeployBlock, lockV2DeployBlock, mortise, quantumDeployBlock } from "./addresses.ts";
 import { HSS, type HssSigner } from "./hss.ts";
 import type { RestoreState } from "./restore.ts";
 
@@ -176,19 +176,21 @@ export async function checkRestore(store: HssIndexStore, contract: Address): Pro
 }
 
 /**
- * Every contract that ever held this HSS key, from the quantum lock's RootSet events and the agent factory's and
- * agents' events. Empty means the key was never installed anywhere, so it may be used for a new contract.
+ * Every contract that ever held this HSS key, from both quantum locks' RootSet events, Lock v2's KeysProposed events
+ * (a proposed key already signed its proof of possession, even if the proposal was cancelled) and the agent
+ * factories' and agents' events. Empty means the key was never used anywhere, so it may be used for a new contract.
  */
 export async function hssKeyHolders(client: PublicClient, quantumId: Hex, o: { fromBlock?: bigint; step?: bigint } = {}): Promise<Address[]> {
   const id = quantumId.toLowerCase();
-  const latest = await client.getBlockNumber();
+  // Never viem's cached head: a key proposed or installed in the block just mined must be found.
+  const latest = await client.getBlockNumber({ cacheTime: 0 });
   const from = o.fromBlock ?? quantumDeployBlock;
   const holders = new Set<string>();
   const agents: Address[] = [];
   const scan = async (
     address: Address | Address[],
-    abi: typeof quantumLockAbi | typeof quantumAgentFactoryAbi | typeof cosignedAgentFactoryAbi | typeof quantumAgentAbi,
-    eventName: string,
+    abi: typeof quantumLockAbi | typeof quantumLockV2Abi | typeof quantumAgentFactoryAbi | typeof cosignedAgentFactoryAbi | typeof quantumAgentAbi,
+    eventNames: string[],
     since = from,
   ) => {
     let step = o.step ?? 500_000n;
@@ -205,9 +207,13 @@ export async function hssKeyHolders(client: PublicClient, quantumId: Hex, o: { f
       for (const log of logs) {
         try {
           const ev = decodeEventLog({ abi, data: log.data, topics: log.topics }) as { eventName: string; args: Record<string, unknown> };
-          if (ev.eventName !== eventName) continue;
-          if (eventName === "AgentCreated") agents.push(ev.args.agent as Address);
-          if (String(ev.args.quantumId).toLowerCase() === id) holders.add(String(eventName === "RootSet" ? ev.args.account : eventName === "AgentCreated" ? ev.args.agent : log.address).toLowerCase());
+          const name = ev.eventName;
+          if (!eventNames.includes(name)) continue;
+          if (name === "AgentCreated") agents.push(ev.args.agent as Address);
+          // Lock v2 logs its keys as a PqKeys tuple; the other contracts log quantumId itself.
+          const pq = ev.args.pq as { lmsId?: Hex } | undefined;
+          const keyId = pq ? pq.lmsId : ev.args.quantumId;
+          if (String(keyId).toLowerCase() === id) holders.add(String(name === "AgentCreated" ? ev.args.agent : ev.args.account ?? log.address).toLowerCase());
         } catch {
           // Other events of the same contract.
         }
@@ -215,10 +221,11 @@ export async function hssKeyHolders(client: PublicClient, quantumId: Hex, o: { f
       start = end + 1n;
     }
   };
-  await scan(mortise.quantumLock, quantumLockAbi, "RootSet");
-  await scan(mortise.quantumAgents, quantumAgentFactoryAbi, "AgentCreated");
-  await scan(mortise.cosignedAgents, cosignedAgentFactoryAbi, "AgentCreated", cosignedAgentsDeployBlock);
+  await scan(mortise.quantumLock, quantumLockAbi, ["RootSet"]);
+  await scan(mortise.lockV2, quantumLockV2Abi, ["RootSet", "KeysProposed"], lockV2DeployBlock);
+  await scan(mortise.quantumAgents, quantumAgentFactoryAbi, ["AgentCreated"]);
+  await scan(mortise.cosignedAgents, cosignedAgentFactoryAbi, ["AgentCreated"], cosignedAgentsDeployBlock);
   // A few agents per query: gateways limit the addresses of one log query. Both versions log KeyRotated alike.
-  for (let i = 0; i < agents.length; i += 10) await scan(agents.slice(i, i + 10), quantumAgentAbi, "KeyRotated");
+  for (let i = 0; i < agents.length; i += 10) await scan(agents.slice(i, i + 10), quantumAgentAbi, ["KeyRotated"]);
   return [...holders].map((a) => getAddress(a));
 }

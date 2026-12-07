@@ -75,8 +75,9 @@ export function encodeRootCall(c: RootCall): Hex {
   if (c.kind === "installModule") {
     return encodeFunctionData({ abi: accountAbi, functionName: "installModule", args: [c.moduleType, c.module, c.initData] });
   }
-  // Removing the root validator or the quantum lock would lock the vault for good: the Safe's own owner is sealed.
-  if (c.moduleType === MODULE_TYPE.validator && (c.module.toLowerCase() === mortise.rootValidator.toLowerCase() || c.module.toLowerCase() === mortise.quantumLock.toLowerCase())) {
+  // Removing the root validator or a quantum lock would lock the vault for good: the Safe's own owner is sealed.
+  const roots = [mortise.rootValidator, mortise.quantumLock, mortise.lockV2].map((r) => r.toLowerCase());
+  if (c.moduleType === MODULE_TYPE.validator && roots.includes(c.module.toLowerCase())) {
     throw new Error("refusing to remove the vault's root (the root validator or the quantum lock): the vault would have no way in");
   }
   return encodeFunctionData({ abi: accountAbi, functionName: "uninstallModule", args: [c.moduleType, c.module, c.deInitData] });

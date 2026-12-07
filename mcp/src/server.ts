@@ -86,7 +86,7 @@ const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
 export function createServer(c: Connection, hide: (s: string) => string) {
-  const server = new McpServer({ name: "mortise", version: "0.4.0" });
+  const server = new McpServer({ name: "mortise", version: "0.5.0" });
 
   // An ECDSA agent sends from its own key, through its lease when it has one. A quantum agent signs with its
   // hash-based key and its relayer sends.
@@ -220,7 +220,20 @@ export function createServer(c: Connection, hide: (s: string) => string) {
           family: s.family,
           paymasterOnly: s.paymasterOnly,
           ethBalance: s.ethBalance,
-          quantumLock: s.quantum ? { locked: s.quantum.locked, tainted: s.quantum.tainted, pendingRecovery: s.quantum.pendingRecovery, signaturesLeft: s.quantum.key.left } : undefined,
+          quantumLock: !s.quantum
+            ? undefined
+            : s.quantum.version === 2
+              ? {
+                  version: 2,
+                  locked: s.quantum.locked,
+                  tainted: s.quantum.tainted,
+                  pendingRecovery: s.quantum.pendingRecovery,
+                  hss: s.quantum.hss,
+                  slhDsa: s.quantum.slhDsa,
+                  signaturesLeft: s.quantum.keys.left,
+                  pendingKeyChange: s.quantum.pending ? { executableAt: s.quantum.pending.executableAt, expiresAt: s.quantum.pending.expiresAt } : undefined,
+                }
+              : { version: 1, locked: s.quantum.locked, tainted: s.quantum.tainted, pendingRecovery: s.quantum.pendingRecovery, signaturesLeft: s.quantum.key.left },
           gasTank: t.exists ? { tank: t.tank, deposit: t.deposit, perOpCap: t.perOpCap, leftToday: t.leftToday, frozen: t.frozen } : undefined,
           agent: c.quantum
             ? { kind: "quantum", address: c.agent, signaturesLeft: (await quantumAgentStatus(c.client, c.agent)).left }

@@ -12,7 +12,8 @@ import {
   type WalletClient,
 } from "viem";
 import { gasTankAbi, gasTanksAbi, quantumLockAbi } from "./abis.ts";
-import { mortise } from "./addresses.ts";
+import { lockSets, mortise, type LockSet } from "./addresses.ts";
+import { lockSetOf } from "./lockV2.ts";
 import { encodeRootCall, type Call, type PaymasterFields, type RootCall, type UserOperation } from "./userop.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
@@ -23,27 +24,37 @@ export const TANK_VERIFICATION_GAS = 180_000n;
 /** A tank pays only until the end of the UTC day the operation names; operations are not signed closer to it. */
 export const TANK_DAY_MARGIN = 300n;
 
-const T = { address: mortise.gasTanks, abi: gasTanksAbi } as const;
+/**
+ * Each quantum lock has its own gas tanks: a vault's tank lives in the tanks of the lock it has installed. Functions
+ * that take a vault find its lock set when `set` is not given; calls built without a client take it explicitly, and
+ * default to the first lock's.
+ */
+const tanksOf = (set: LockSet) => ({ address: set.gasTanks, abi: gasTanksAbi }) as const;
+const setFor = async (client: PublicClient, vault: Address, set?: LockSet) => set ?? (await lockSetOf(client, vault));
 
 /** The vault's tank address, whether or not it exists yet. */
-export function tankAddress(client: PublicClient, vault: Address): Promise<Address> {
-  return client.readContract({ ...T, functionName: "tankAddress", args: [vault] });
+export async function tankAddress(client: PublicClient, vault: Address, set?: LockSet): Promise<Address> {
+  return client.readContract({ ...tanksOf(await setFor(client, vault, set)), functionName: "tankAddress", args: [vault] });
 }
 
 /** One look at a vault's gas tank: its ETH, limits, today's spending and whether it pays now. */
-export async function tankStatus(client: PublicClient, vault: Address) {
+export async function tankStatus(client: PublicClient, vault: Address, set?: LockSet) {
+  const ls = await setFor(client, vault, set);
+  const T = tanksOf(ls);
   const [t, halted, block] = await Promise.all([
     client.readContract({ ...T, functionName: "tankOf", args: [vault] }),
     client.readContract({ ...T, functionName: "isHalted", args: [vault] }),
     client.getBlock(),
   ]);
   const today = Number(block.timestamp / DAY);
-  if (t.tank === "0x0000000000000000000000000000000000000000") return { exists: false as const, vault, today };
+  if (t.tank === "0x0000000000000000000000000000000000000000") return { exists: false as const, vault, today, lockVersion: ls.version };
   const deposit = await client.readContract({ address: t.tank, abi: gasTankAbi, functionName: "balance" });
   const spentToday = t.day === today ? t.spent : 0n;
   return {
     exists: true as const,
     vault,
+    lockVersion: ls.version,
+    tanks: ls.gasTanks,
     tank: t.tank,
     deposit,
     perOpCap: t.perOpCap,
@@ -59,9 +70,10 @@ export async function tankStatus(client: PublicClient, vault: Address) {
 }
 
 /** Creates the vault's tank; anyone may send it. It pays nothing until the vault sets its limits. */
-export async function createTank(client: PublicClient, wallet: Wallet, vault: Address): Promise<Address> {
-  const tank = await tankAddress(client, vault);
-  const { request } = await client.simulateContract({ ...T, account: wallet.account, functionName: "createTank", args: [vault] });
+export async function createTank(client: PublicClient, wallet: Wallet, vault: Address, set?: LockSet): Promise<Address> {
+  const ls = await setFor(client, vault, set);
+  const tank = await tankAddress(client, vault, ls);
+  const { request } = await client.simulateContract({ ...tanksOf(ls), account: wallet.account, functionName: "createTank", args: [vault] });
   await mustSucceed(client, await wallet.writeContract(request), "createTank");
   return tank;
 }
@@ -70,8 +82,8 @@ export async function createTank(client: PublicClient, wallet: Wallet, vault: Ad
  * Puts ETH in the vault's tank with a plain transfer; anyone may send it, and it is how a tank emptied by a guardian
  * or pauser is refilled, so a paymaster-only vault is never left without a way to pay.
  */
-export async function fillTank(client: PublicClient, wallet: Wallet, vault: Address, amount: bigint): Promise<Hex> {
-  const t = await client.readContract({ ...T, functionName: "tankOf", args: [vault] });
+export async function fillTank(client: PublicClient, wallet: Wallet, vault: Address, amount: bigint, set?: LockSet): Promise<Hex> {
+  const t = await client.readContract({ ...tanksOf(await setFor(client, vault, set)), functionName: "tankOf", args: [vault] });
   const code = t.tank === "0x0000000000000000000000000000000000000000" ? undefined : await client.getCode({ address: t.tank });
   if (!code || code === "0x") throw new Error(`vault ${vault} has no tank yet; create it first`);
   const hash = await wallet.sendTransaction({ to: t.tank, value: amount });
@@ -80,17 +92,17 @@ export async function fillTank(client: PublicClient, wallet: Wallet, vault: Addr
 }
 
 /** A guardian, the Gate pauser (or anyone while the vault is halted) freezes the tank: it then pays only the way back. */
-export async function freezeTank(client: PublicClient, wallet: Wallet, vault: Address): Promise<Hex> {
-  return send(client, wallet, "freeze", vault);
+export async function freezeTank(client: PublicClient, wallet: Wallet, vault: Address, set?: LockSet): Promise<Hex> {
+  return send(client, wallet, "freeze", vault, set);
 }
 
 /** As freezeTank, and sends all of the tank's ETH back to the vault. */
-export async function emptyTank(client: PublicClient, wallet: Wallet, vault: Address): Promise<Hex> {
-  return send(client, wallet, "emptyTank", vault);
+export async function emptyTank(client: PublicClient, wallet: Wallet, vault: Address, set?: LockSet): Promise<Hex> {
+  return send(client, wallet, "emptyTank", vault, set);
 }
 
-async function send(client: PublicClient, wallet: Wallet, functionName: "freeze" | "emptyTank", vault: Address): Promise<Hex> {
-  const { request } = await client.simulateContract({ ...T, account: wallet.account, functionName, args: [vault] });
+async function send(client: PublicClient, wallet: Wallet, functionName: "freeze" | "emptyTank", vault: Address, set?: LockSet): Promise<Hex> {
+  const { request } = await client.simulateContract({ ...tanksOf(await setFor(client, vault, set)), account: wallet.account, functionName, args: [vault] });
   const hash = await wallet.writeContract(request);
   await mustSucceed(client, hash, functionName);
   return hash;
@@ -102,14 +114,18 @@ async function mustSucceed(client: PublicClient, hash: Hex, what: string) {
 }
 
 /**
- * The vault's own tank settings, as calls for its root operations. With a timelock, setLimits and unfreeze wait for
- * the delay like any root action; freeze, emptyTank and transfer to the vault or a registered destination do not.
+ * The vault's own tank settings, as calls for its root operations; pass the vault's lock set (lockSetOf) for a Lock v2
+ * vault. With a timelock, setLimits and unfreeze wait for the delay like any root action; freeze, emptyTank and
+ * transfer to the vault or a registered destination do not.
  */
 export const tank = {
-  setLimits: (perOpCap: bigint, dailyCap: bigint): Call => ({ to: mortise.gasTanks, data: encodeFunctionData({ ...T, functionName: "setLimits", args: [perOpCap, dailyCap] }) }),
-  unfreeze: (): Call => ({ to: mortise.gasTanks, data: encodeFunctionData({ ...T, functionName: "unfreeze" }) }),
-  freeze: (vault: Address): Call => ({ to: mortise.gasTanks, data: encodeFunctionData({ ...T, functionName: "freeze", args: [vault] }) }),
-  emptyTank: (vault: Address): Call => ({ to: mortise.gasTanks, data: encodeFunctionData({ ...T, functionName: "emptyTank", args: [vault] }) }),
+  setLimits: (perOpCap: bigint, dailyCap: bigint, set: LockSet = lockSets.v1): Call => ({
+    to: set.gasTanks,
+    data: encodeFunctionData({ abi: gasTanksAbi, functionName: "setLimits", args: [perOpCap, dailyCap] }),
+  }),
+  unfreeze: (set: LockSet = lockSets.v1): Call => ({ to: set.gasTanks, data: encodeFunctionData({ abi: gasTanksAbi, functionName: "unfreeze" }) }),
+  freeze: (vault: Address, set: LockSet = lockSets.v1): Call => ({ to: set.gasTanks, data: encodeFunctionData({ abi: gasTanksAbi, functionName: "freeze", args: [vault] }) }),
+  emptyTank: (vault: Address, set: LockSet = lockSets.v1): Call => ({ to: set.gasTanks, data: encodeFunctionData({ abi: gasTanksAbi, functionName: "emptyTank", args: [vault] }) }),
   /** Sends `amount` of the tank to the vault or one of its timelock's registered destinations. */
   transfer: (tankAddr: Address, to: Address, amount: bigint): Call => ({
     to: tankAddr,
@@ -140,17 +156,17 @@ const WAY_BACK = {
 };
 
 /** Whether the tank counts this root call as a way out of a freeze; mirrors MortiseGasTank._isWayBack. */
-export function isWayBack(c: RootCall, tankAddr: Address): boolean {
+export function isWayBack(c: RootCall, tankAddr: Address, set: LockSet = lockSets.v1): boolean {
   if (c.kind !== "single" || (c.call.value ?? 0n) !== 0n) return false;
   const data = c.call.data ?? "0x";
   const sel = selector(data);
   const to = c.call.to;
   const only4 = data.length === 10;
-  if (same(to, mortise.gasTanks)) return only4 && sel === WAY_BACK.unfreeze;
+  if (same(to, set.gasTanks)) return only4 && sel === WAY_BACK.unfreeze;
   if (same(to, tankAddr)) return sel === WAY_BACK.transfer;
   if (same(to, mortise.gate)) return only4 && sel === WAY_BACK.unpause;
-  if (same(to, mortise.timelock) || same(to, mortise.quantumTimelock)) return sel === WAY_BACK.schedule || sel === WAY_BACK.cancel || sel === WAY_BACK.cancelAll;
-  if (same(to, mortise.rootValidator) || same(to, mortise.quantumLock)) return (only4 && sel === WAY_BACK.cancelRecovery) || sel === WAY_BACK.setGuardians;
+  if (same(to, mortise.timelock) || same(to, set.timelock)) return sel === WAY_BACK.schedule || sel === WAY_BACK.cancel || sel === WAY_BACK.cancelAll;
+  if (same(to, mortise.rootValidator) || same(to, set.lock)) return (only4 && sel === WAY_BACK.cancelRecovery) || sel === WAY_BACK.setGuardians;
   return false;
 }
 
@@ -166,9 +182,10 @@ export interface TankPaymasterOptions {
  * maximum cost over the per-operation cap, over what is left of today's cap or over the tank's ETH) and that the day
  * has more than `dayMargin` left, so a refused op never costs a signature.
  */
-export function tankPaymaster(client: PublicClient, vault: Address, o: TankPaymasterOptions = {}) {
+export function tankPaymaster(client: PublicClient, vault: Address, o: TankPaymasterOptions & { set?: LockSet } = {}) {
   return async (op: UserOperation, phase: { stub: boolean }): Promise<PaymasterFields> => {
-    const st = await tankStatus(client, vault);
+    const ls = await setFor(client, vault, o.set);
+    const st = await tankStatus(client, vault, ls);
     if (!st.exists) throw new Error(`vault ${vault} has no gas tank`);
     const fields: PaymasterFields = {
       paymaster: st.tank,
@@ -178,9 +195,9 @@ export function tankPaymaster(client: PublicClient, vault: Address, o: TankPayma
     };
     if (phase.stub) return fields;
     if (BigInt(st.secondsLeftToday) <= (o.dayMargin ?? TANK_DAY_MARGIN)) throw new Error(`the UTC day ends in under ${o.dayMargin ?? TANK_DAY_MARGIN} seconds and the tank pays only within the day; sign after midnight UTC`);
-    const back = isWayBackCallData(op.callData, st.tank);
+    const back = isWayBackCallData(op.callData, st.tank, ls);
     if (!back && st.frozen) throw new Error("the tank is frozen: it pays only the way back (unfreeze, unpause, its transfer, timelock schedules, cancelRecovery, setGuardians)");
-    if (!back && (await client.readContract({ address: mortise.quantumLock, abi: quantumLockAbi, functionName: "hasPendingRecovery", args: [vault] }))) {
+    if (!back && (await client.readContract({ address: ls.lock, abi: quantumLockAbi, functionName: "hasPendingRecovery", args: [vault] }))) {
       throw new Error("a recovery of the vault's quantum lock is pending: the tank pays only the way back");
     }
     const maxCost = (op.verificationGasLimit + op.callGasLimit + TANK_VERIFICATION_GAS + op.preVerificationGas) * op.maxFeePerGas;
@@ -191,7 +208,7 @@ export function tankPaymaster(client: PublicClient, vault: Address, o: TankPayma
   };
 }
 
-function isWayBackCallData(callData: Hex, tankAddr: Address): boolean {
+function isWayBackCallData(callData: Hex, tankAddr: Address, set: LockSet): boolean {
   // Only the shape wayBack builds: execute in single mode, one call without value.
   if (selector(callData) !== "0xe9ae5c53" || callData.slice(10, 74) !== "0".repeat(64)) return false;
   const lenAt = 10 + 64 * 2;
@@ -199,5 +216,5 @@ function isWayBackCallData(callData: Hex, tankAddr: Address): boolean {
   const packed = `0x${callData.slice(lenAt + 64, lenAt + 64 + len * 2)}` as Hex;
   if (len < 56) return false;
   const call: Call = { to: `0x${packed.slice(2, 42)}`, value: BigInt(`0x${packed.slice(42, 106)}`), data: `0x${packed.slice(106)}` };
-  return isWayBack({ kind: "single", call }, tankAddr) && encodeRootCall({ kind: "single", call }) === callData;
+  return isWayBack({ kind: "single", call }, tankAddr, set) && encodeRootCall({ kind: "single", call }) === callData;
 }

@@ -14,6 +14,8 @@ export * from "./hssIndex.ts";
 export * from "./restore.ts";
 export * from "./lease.ts";
 export * from "./quantum.ts";
+export * from "./slh.ts";
+export * from "./lockV2.ts";
 export * from "./quantumAgent.ts";
 export * from "./agentSetup.ts";
 export * from "./tanks.ts";

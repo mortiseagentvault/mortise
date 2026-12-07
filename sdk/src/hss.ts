@@ -258,6 +258,16 @@ export function hssKeyFromPhrase(phrase: string, keyNumber: number): HssKey {
 }
 
 /**
+ * The 48-byte seed of SLH-DSA-SHA2-128s key number `keyNumber` of a backup phrase (FIPS 205 key generation takes
+ * three 16-byte values). The same phrase holds HSS and SLH-DSA keys under separate labels. Fixed for good, like the
+ * HSS keys.
+ */
+export function slhSeedFromPhrase(phrase: string, keyNumber: number): Uint8Array {
+  if (!Number.isInteger(keyNumber) || keyNumber < 0 || keyNumber > 0xffff) throw new Error("the key number must be 0 to 65535");
+  return hkdf(sha256, phraseSeed(phrase), enc("mortise"), enc(`mortise/slh-dsa-sha2-128s/v1/key/${keyNumber}`), 48);
+}
+
+/**
  * The seed of the phrase's restore chain (restoreChain). It never leaves the device: only values derived from it are
  * revealed, one per restore. Fixed for good, like the HSS keys.
  */

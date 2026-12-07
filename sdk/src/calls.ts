@@ -81,6 +81,9 @@ export const timelock = timelockAt(mortise.timelock);
 /** The timelock hook of a quantum-locked vault: the same calls, on the timelock the quantum lock deployed. */
 export const quantumTimelock = timelockAt(mortise.quantumTimelock);
 
+/** The timelock hook of a Lock v2 vault: the same calls, on Lock v2's timelock. */
+export const lockV2Timelock = timelockAt(mortise.lockV2Timelock);
+
 /** The timelock's id of a root call: the hash of its exact callData. */
 export function opId(c: RootCall): Hex {
   return keccak256(encodeRootCall(c));

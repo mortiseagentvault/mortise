@@ -1,7 +1,8 @@
 import { erc20Abi as viemErc20Abi, type Account, type Address, type Chain, type Hex, type PublicClient, type Transport, type WalletClient } from "viem";
 import { factoryAbi, gateAbi, quantumLockAbi, rootValidatorAbi, routerAbi, subVaultsAbi, timelockAbi } from "./abis.ts";
 import { lockStatus } from "./quantum.ts";
-import { ETH, external, mortise } from "./addresses.ts";
+import { lockV2Status } from "./lockV2.ts";
+import { ETH, external, lockSets, mortise } from "./addresses.ts";
 import { encodeRoot, type Root, type RootMember } from "./root.ts";
 import { MODULE_TYPE } from "./userop.ts";
 import { accountAbi } from "./abis.ts";
@@ -80,17 +81,21 @@ async function send(client: PublicClient, wallet: Wallet, functionName: "approve
 }
 
 /**
- * One look at a vault: its root, recovery, modules and pause state. For a vault under the quantum lock (`kind`
- * "quantum"), root, recovery and paymaster-only mode are the lock's, and `quantum` adds its HSS key and status.
+ * One look at a vault: its root, recovery, modules and pause state. For a vault under a quantum lock (`kind`
+ * "quantum"), root, recovery and paymaster-only mode are the lock's, and `quantum` adds the lock's status: with
+ * `version` 1 its HSS key (`key`), with `version` 2 its post-quantum keys (`keys`) and any pending key change.
  */
 export async function vaultStatus(client: PublicClient, vault: Address) {
   const code = await client.getCode({ address: vault });
   if (!code || code === "0x") return { exists: false as const, vault };
-  const quantum = await lockStatus(client, vault);
-  const timelockAt = quantum.installed ? mortise.quantumTimelock : mortise.timelock;
-  const L = { address: mortise.quantumLock, abi: quantumLockAbi } as const;
+  const v2 = await lockV2Status(client, vault);
+  const v1 = v2.installed ? undefined : await lockStatus(client, vault);
+  const quantum = v2.installed ? { version: 2 as const, ...v2 } : v1!.installed ? { version: 1 as const, ...v1! } : undefined;
+  const set = v2.installed ? lockSets.v2 : lockSets.v1;
+  const timelockAt = quantum ? set.timelock : mortise.timelock;
+  const L = { address: set.lock, abi: quantumLockAbi } as const;
   const V = { address: mortise.rootValidator, abi: rootValidatorAbi } as const;
-  const [rootOf, guardians, paymasterOnly] = quantum.installed
+  const [rootOf, guardians, paymasterOnly] = quantum
     ? await Promise.all([
         client.readContract({ ...L, functionName: "rootOf", args: [vault] }),
         client.readContract({ ...L, functionName: "guardiansOf", args: [vault] }),
@@ -117,7 +122,7 @@ export async function vaultStatus(client: PublicClient, vault: Address) {
     client.readContract({ address: vault, abi: accountAbi, functionName: "isModuleInstalled", args: [type, module, "0x"] });
   const [subVaults, signer] = await Promise.all([
     isInstalled(MODULE_TYPE.executor, mortise.subVaults),
-    isInstalled(MODULE_TYPE.validator, quantum.installed ? mortise.quantumSigner : mortise.signer),
+    isInstalled(MODULE_TYPE.validator, quantum ? set.signer : mortise.signer),
   ]);
   const rootMembers: RootMember[] = members.map((m) =>
     m.keyType === 1 ? { type: "ecdsa", signer: m.signer } : { type: "passkey", x: m.x, y: m.y },
@@ -125,8 +130,8 @@ export async function vaultStatus(client: PublicClient, vault: Address) {
   return {
     exists: true as const,
     vault,
-    kind: quantum.installed ? ("quantum" as const) : ("ecdsa" as const),
-    quantum: quantum.installed ? quantum : undefined,
+    kind: quantum ? ("quantum" as const) : ("ecdsa" as const),
+    quantum,
     root: { members: rootMembers, threshold: Number(threshold) } satisfies Root,
     recovery: { guardians: guardianList, threshold: guardianThreshold, delay: recoveryDelay },
     paymasterOnly,

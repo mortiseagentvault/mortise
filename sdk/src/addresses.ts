@@ -70,6 +70,15 @@ export const mortise = {
   exitTanks: "0x10ae98D27Daa0aF46BE1890C59E6f36b36f41041",
   cosignedAgents: "0x79916c6D06d16f2d23F1cfE8EF5b6FCb03Aad09A",
   restoreCounter: "0xc8C5Eab02c85E532e976dee7908449c224809Ed3",
+  slhDsa128s: "0x69f2f5a002ACF42e49c2e3A785576ba1c4A6A4b3",
+  lockV2: "0xbE0D875017Ad76f334A1d560dE1497F07D3aB797",
+  lockV2Setup: "0x3Cfb6947059780f6775025de6AaF24C871795661",
+  lockV2Factory: "0x03bb03E3bdA48f9442370D5C53a3239632Dae862",
+  lockV2Signer: "0x649c2D38ED72c5e60aB70252b46f8466DE254E23",
+  lockV2Timelock: "0x79082D2ACe03204cb6C5A25e7EBBec116AD2e324",
+  lockV2Check: "0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0",
+  gasTanksV2: "0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990",
+  exitTanksV2: "0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748",
 } as const satisfies Record<string, Address>;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
@@ -86,6 +95,40 @@ export const cosignedAgentsDeployBlock = 131087713n;
 
 /** The block of MortiseRestoreCounter's deployment, where queries for numbered restores can start. */
 export const restoreCounterDeployBlock = 131087750n;
+
+/** The block of Lock v2's deployment, where queries for its keys can start. */
+export const lockV2DeployBlock = 132182618n;
+
+/**
+ * The contracts that work with one version of the quantum lock: a vault uses the signer, timelock, check, factory
+ * and tanks of the lock it has installed.
+ */
+export const lockSets = {
+  v1: {
+    version: 1,
+    lock: mortise.quantumLock,
+    signer: mortise.quantumSigner,
+    timelock: mortise.quantumTimelock,
+    check: mortise.quantumCheck,
+    setup: mortise.quantumSetup,
+    factory: mortise.quantumFactory,
+    gasTanks: mortise.gasTanks,
+    exitTanks: mortise.exitTanks,
+  },
+  v2: {
+    version: 2,
+    lock: mortise.lockV2,
+    signer: mortise.lockV2Signer,
+    timelock: mortise.lockV2Timelock,
+    check: mortise.lockV2Check,
+    setup: mortise.lockV2Setup,
+    factory: mortise.lockV2Factory,
+    gasTanks: mortise.gasTanksV2,
+    exitTanks: mortise.exitTanksV2,
+  },
+} as const;
+
+export type LockSet = (typeof lockSets)[keyof typeof lockSets];
 
 /** Contracts Mortise builds on. */
 export const external = {

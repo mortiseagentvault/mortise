@@ -146,7 +146,9 @@ export async function connect(cfg: Config) {
     }
     if (s.recovery.guardians.some((g) => g.toLowerCase() === me)) throw new Error(`this key is a guardian of ${whose}; give the agent its own key`);
     if (q && s.recovery.guardians.some((g) => g.toLowerCase() === q.agent.toLowerCase())) throw new Error(`the quantum agent is a guardian of ${whose}`);
-    if (q && s.quantum?.key.quantumId.toLowerCase() === q.signer.publicKey().quantumId.toLowerCase()) {
+    // The vault's own HSS keys, a proposed one included.
+    const rootHss = !s.quantum ? [] : s.quantum.version === 2 ? [s.quantum.keys.pq.lmsId, s.quantum.pending?.pq.lmsId] : [s.quantum.key.quantumId];
+    if (q && rootHss.some((id) => id?.toLowerCase() === q.signer.publicKey().quantumId.toLowerCase())) {
       throw new Error(`the agent's HSS key is the root key of ${whose}; give the agent its own phrase`);
     }
     for (const up of [s.family.controller, s.family.parent]) {
