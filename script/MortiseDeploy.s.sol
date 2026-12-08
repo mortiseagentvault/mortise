@@ -28,6 +28,10 @@ import {AutomationModule} from "../src/modules/AutomationModule.sol";
 import {RebalanceModule} from "../src/modules/RebalanceModule.sol";
 import {CompoundModule} from "../src/modules/CompoundModule.sol";
 import {MortisePauseGuard} from "../src/MortisePauseGuard.sol";
+import {BellwetherLadder} from "../src/BellwetherLadder.sol";
+import {BellwetherGuard} from "../src/BellwetherGuard.sol";
+import {CreatorFeeSplitter} from "../src/CreatorFeeSplitter.sol";
+import {Feed} from "../src/modules/ChainlinkPrice.sol";
 import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
 import {UniswapV2Adapter} from "../src/adapters/UniswapV2Adapter.sol";
 import {PancakeV3Adapter} from "../src/adapters/PancakeV3Adapter.sol";
@@ -90,6 +94,13 @@ contract MortiseDeploy is Script {
     address public constant FEE_OWNER = 0x3479aD05eA7f405859F0835ACba7016DeEEbBb64;
     /// @notice The born-locked Mortise vault that receives 30% of the deposit fees.
     address public constant RESEARCH_VAULT = 0x3f24f8f94e051f329fCaaA8435C28232003a73bB;
+    /// @notice Pons fee escrow and launch factory (proxy), and the wallet that launched MORTISE on Pons.
+    address public constant PONS_FEE_ESCROW = 0xBb7CfC31ce0f041D8C63C6A21d8C1076e29EE95C;
+    address public constant PONS_LAUNCH_FACTORY = 0x134216dE473810945cD63d6c874e7a5c42E64ced;
+    address public constant LAUNCH_WALLET = 0xf8C1Db674C8E436Ab9A496010E3B602f2eB5565b;
+    /// @notice Chainlink ETH / USD and the oldest answer the ladder accepts, as the deposit router (Feeds.sol).
+    address public constant ETH_USD_FEED = 0x78F3556b67E17Df817D51Ef5a990cDaF09E8d3A9;
+    uint32 public constant ETH_USD_MAX_AGE = 26 hours;
 
     struct Deployment {
         address rootValidator;
@@ -160,6 +171,9 @@ contract MortiseDeploy is Script {
         address lockV2Check;
         address gasTanksV2;
         address exitTanksV2;
+        address bellwetherLadder;
+        address creatorFeeSplitter;
+        address bellwetherGuard;
     }
 
     error DeployFailed(address expected);
@@ -214,6 +228,26 @@ contract MortiseDeploy is Script {
         _deployFees(d);
         _deployStage11(d);
         _deployLockV2(d);
+        _deployBellwether(d);
+    }
+
+    /// @dev Mortise Bellwether: the ladder (its pot), the splitter that becomes the creator fee recipient of MORTISE
+    /// on Pons and sends the ladder 10% of each claim, and the guard that vaults name as a watcher in the pause guard.
+    function _deployBellwether(Deployment memory d) internal {
+        d.bellwetherLadder = _create2(
+            abi.encodePacked(
+                type(BellwetherLadder).creationCode, abi.encode(Feed(ETH_USD_FEED, ETH_USD_MAX_AGE, address(0)))
+            )
+        );
+        d.creatorFeeSplitter = _create2(
+            abi.encodePacked(
+                type(CreatorFeeSplitter).creationCode,
+                abi.encode(PONS_FEE_ESCROW, PONS_LAUNCH_FACTORY, MORTISE, LAUNCH_WALLET, d.bellwetherLadder)
+            )
+        );
+        d.bellwetherGuard = _create2(
+            abi.encodePacked(type(BellwetherGuard).creationCode, abi.encode(d.bellwetherLadder, d.pauseGuard))
+        );
     }
 
     /// @dev Lock v2 with the SLH-DSA-SHA2-128s verifier, its own Setup, Factory and check (which also accepts

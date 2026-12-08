@@ -30,6 +30,9 @@ import {SlhDsaVerifier} from "../src/SlhDsaVerifier.sol";
 import {MortiseQuantumLockV2} from "../src/MortiseQuantumLockV2.sol";
 import {MortiseQuantumCheckV2} from "../src/MortiseQuantumCheckV2.sol";
 import {MortiseDeploy} from "../script/MortiseDeploy.s.sol";
+import {BellwetherLadder} from "../src/BellwetherLadder.sol";
+import {BellwetherGuard} from "../src/BellwetherGuard.sol";
+import {CreatorFeeSplitter} from "../src/CreatorFeeSplitter.sol";
 import {Roots} from "./Roots.sol";
 
 interface IGateOf {
@@ -251,6 +254,24 @@ contract MortiseDeployForkTest is Test {
         vm.prank(vault);
         lockV2.setGuardians(guardians, 1, 7 days);
         assertTrue(check.isLocked(vault), "guarded by a first-lock vault");
+    }
+
+    /// @dev Bellwether: the splitter pays the ladder and the launch wallet and moves only the MORTISE recipient role;
+    /// the guard reads the ladder and pauses through the deployed pause guard; the ladder's own checks of its 44
+    /// curves ran in its constructor.
+    function test_DeploysBellwetherWired() public {
+        MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
+        assertGt(d.bellwetherLadder.code.length, 0, "ladder");
+        CreatorFeeSplitter splitter = CreatorFeeSplitter(payable(d.creatorFeeSplitter));
+        assertEq(splitter.POT(), d.bellwetherLadder, "splitter pot");
+        assertEq(splitter.LAUNCH(), script.LAUNCH_WALLET(), "splitter launch wallet");
+        assertEq(splitter.TOKEN(), script.MORTISE(), "splitter token");
+        assertEq(address(splitter.ESCROW()), script.PONS_FEE_ESCROW(), "splitter escrow");
+        assertEq(address(splitter.FACTORY()), script.PONS_LAUNCH_FACTORY(), "splitter factory");
+        BellwetherGuard guard = BellwetherGuard(d.bellwetherGuard);
+        assertEq(address(guard.LADDER()), d.bellwetherLadder, "guard ladder");
+        assertEq(address(guard.PAUSE_GUARD()), d.pauseGuard, "guard pause guard");
+        assertEq(BellwetherLadder(payable(d.bellwetherLadder)).signal(), 0, "no signal");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault
