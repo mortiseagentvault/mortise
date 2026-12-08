@@ -77,7 +77,10 @@
     "lockV2Timelock": "0x79082D2ACe03204cb6C5A25e7EBBec116AD2e324",
     "lockV2Check": "0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0",
     "gasTanksV2": "0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990",
-    "exitTanksV2": "0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748"
+    "exitTanksV2": "0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748",
+    "bellwetherLadder": "0x3cb48f8712f0b2D3f764D3938Cf0B799207b1574",
+    "creatorFeeSplitter": "0x51d018309F52f19a026E53B02e69E3f031Eb1635",
+    "bellwetherGuard": "0x62DE43077C5Fb42a373Fe1a46d725012a914E29A"
   },
   "added": [
     {
@@ -164,6 +167,16 @@
         "lockV2Check",
         "gasTanksV2",
         "exitTanksV2"
+      ]
+    },
+    {
+      "commit": "b76cbfd",
+      "firstBlock": 132903213,
+      "lastBlock": 132903221,
+      "contracts": [
+        "bellwetherLadder",
+        "creatorFeeSplitter",
+        "bellwetherGuard"
       ]
     }
   ]

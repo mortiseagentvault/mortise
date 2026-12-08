@@ -13,10 +13,10 @@
 
 <p align="center">
   <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
-  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-68%20contracts%20verified-5E5CE6" alt="68 contracts verified on Sourcify"></a>
+  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-71%20contracts%20verified-5E5CE6" alt="71 contracts verified on Sourcify"></a>
   <a href="#the-post-quantum-lock"><img src="https://img.shields.io/badge/post--quantum-HSS%20%2B%20SLH--DSA-5E5CE6" alt="Post-quantum: HSS (NIST SP 800-208) and SLH-DSA (FIPS 205)"></a>
   <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-10142E" alt="ERC-7579"></a>
-  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-88%20checks%20passing-5E5CE6" alt="Halmos: 88 checks passing"></a>
+  <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-98%20checks%20passing-5E5CE6" alt="Halmos: 98 checks passing"></a>
   <a href="certora"><img src="https://img.shields.io/badge/Certora-9%20rules%20verified-5E5CE6" alt="Certora: 9 rules verified"></a>
   <a href="foundry.toml"><img src="https://img.shields.io/badge/Solidity-0.8.28-3E4248" alt="Solidity 0.8.28"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3E4248" alt="MIT license"></a>
@@ -26,6 +26,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#the-post-quantum-lock">Post-quantum lock</a> ·
+  <a href="#bellwether">Bellwether</a> ·
   <a href="#modules">Modules</a> ·
   <a href="#for-agents">For agents</a> ·
   <a href="#for-developers">For developers</a> ·
@@ -49,10 +50,13 @@ A Lock v2 vault can change its scheme later without moving the funds.
   SP 800-208, SLH-DSA from FIPS 205, or both at once, and a Lock v2 vault can switch schemes in place. Public contracts,
   `MortiseQuantumCheck` and `MortiseQuantumCheckV2`, answer on chain whether a vault is locked. Agents can sign
   with their own post-quantum key too.
+- **Bellwether.** A public measure on chain of how large an elliptic curve discrete logarithm anyone can solve:
+  20 fixed challenges from 6 bits up to secp256k1 itself, timed speed tests on fresh points, and a reward pot. Its
+  signal, a level from 0 to 3, can pause the vaults that chose to follow it.
 - **Built for agents.** An agent acts through the MCP server or the TypeScript SDK with its own key and never
   holds the owner's. One policy engine, the Mortise Gate, checks every action it takes against the owner's
   settings and limits, and anything outside them fails as a whole.
-- **Deployed once.** 68 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
+- **Deployed once.** 71 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
   contract sits behind a proxy or has an upgrade path, and no admin key can reach a vault.
 
 ## How it works
@@ -100,6 +104,7 @@ owner command is an ERC-4337 user operation through EntryPoint v0.7. The layers,
 | Sub-vaults | `MortiseSubVaults` | ERC-7579 executor | Optional. Creates sub-vaults and lets their parent run them |
 | Delay | `MortiseTimelock` | ERC-7579 hook | Optional. Holds every change that widens access for a delay of 1 to 30 days |
 | Gas | `MortiseGasTanks`, one `MortiseGasTank` per vault; `MortiseExitTanks`, one `MortiseExitTank` per vault; a second pair for Lock v2 vaults | ERC-4337 paymaster | Optional. Each vault's own tank pays its owner commands within caps; its exit tank pays only the owner's way out, and no one can freeze it |
+| Quantum alarm | `BellwetherLadder`, `BellwetherGuard`, `CreatorFeeSplitter` | | Optional for a vault. The ladder measures and signals, the guard pauses the vaults that opted in, the splitter feeds the ladder's pot |
 | Around the vault | `MortiseDepositRouter`, `MortiseFeeSplitter`, `MortiseBuybackBurner`, `MortisePauseGuard`, `MortiseX402Escrow`, `MortiseQuantumAgentFactory`, `MortiseCosignedAgentFactory`, `MortiseAgentLeaseFactory`, `MortiseRestoreCounter`, `MortiseQuantumCheck`, `MortiseQuantumCheckV2`, `SlhDsaVerifier` | | Deposits with a fee, where the fees go, the circuit breaker, the x402 payer, agents that sign with HSS, agents that need an HSS signature and a co-signer, agent access that ends unless the owner renews it, restores of a post-quantum phrase numbered by a hash chain, the on-chain lock checks, and the SLH-DSA verifier |
 
 ## The post-quantum lock
@@ -155,6 +160,26 @@ withdrawals to the addresses the owner registered, calls that pause the vault or
 sub-vault, cancelling schedules, and the calls that end a pause or a pending recovery once the timelock lets them
 run. Only the vault sets its caps and takes ETH out of it, its ETH goes only to the vault, and no pauser, guardian
 or stranger can freeze or empty it, so a pause cannot stop it paying the owner's exit.
+
+## Bellwether
+
+ECDSA on Ethereum rests on the elliptic curve discrete logarithm problem over secp256k1, and a large enough
+quantum computer solves it. Bellwether measures, in public and on chain, how large an instance of that problem
+anyone can solve today, and turns the answer into a signal vaults can act on.
+
+| | |
+|---|---|
+| Ladder | `BellwetherLadder` holds the 20 challenges of "Brace for impact" ([arXiv 2508.14011](https://arxiv.org/abs/2508.14011)): curves y^2 = x^3 + 7, the form of secp256k1, of 6 to 256 bits, the last one secp256k1 itself. The ladder checks every curve at deployment, and every challenge that falls is recorded for good with its answer |
+| Answers | Commit first, reveal in a later block: the commitment binds the answer to its recipient, so an answer copied from a reveal cannot win a rung. For one day after the first correct reveal, the earliest commitment revealed takes the rung |
+| Speed tests | Anyone can open a test of 144, 160 or 176 bits. The hash of the L2 block 4 blocks after the opening picks one of 8 curves of that size and a new point on it, so no one can start early. The answer counts only within one day of the opening, and the ladder keeps the fastest time per size |
+| Rewards | A rung of 144 bits pays 5% of the pot, 160 bits 10%, 176 bits 15%, 192 bits 20%, 208 bits 30%, 224 and 240 bits the whole pot. The 144- and 160-bit rewards are also capped at $904 and $231,000, priced in ETH through the Chainlink ETH/USD feed. Smaller rungs and secp256k1 itself are recorded only |
+| The pot | Anyone can send ETH to the ladder. `CreatorFeeSplitter` splits each MORTISE creator fee claim it receives from Pons: 10% to the pot, 90% to the launch wallet. ETH leaves the ladder only as a reward, to the recipient its solver committed to |
+| Signal | `signal()` is a level anyone can read: 1 once a 160-bit rung falls or a 144-bit speed test passes, 2 for 176 bits or a 160-bit test, 3 for 192 bits or a 176-bit test. It never goes down |
+| Vault reaction | `BellwetherGuard` is a watcher of `MortisePauseGuard`. A vault joins from its root and picks level 1 or 2; once the signal reaches it, anyone can pause the vault, once per signal level. The pause stops every agent, lease and module, the root still moves the funds and alone lifts the pause, and a locked vault stays locked |
+| No owner | None of the three contracts has an owner or an upgrade path. The splitter's launch wallet can hand the recipient role to another address only 30 days after announcing it |
+
+The curves, their orders, the speed-test points and the 3,128 test vectors of the on-chain point check are
+reproduced by the Python tools in [`tools/bellwether/`](tools/bellwether).
 
 ## Modules
 
@@ -367,6 +392,9 @@ of each one, Safe7579 included, is verified on [Sourcify](https://sourcify.dev).
 | MortiseQuantumCheckV2 | Answers on chain whether a Lock v2 vault is locked | [`0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0`](https://robinhoodchain.blockscout.com/address/0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0) |
 | MortiseGasTanks (Lock v2) | One gas tank paymaster per Lock v2 vault | [`0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990`](https://robinhoodchain.blockscout.com/address/0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990) |
 | MortiseExitTanks (Lock v2) | One exit tank paymaster per Lock v2 vault, paying only the owner's way out | [`0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748`](https://robinhoodchain.blockscout.com/address/0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748) |
+| BellwetherLadder | The 20 ECDLP challenges, the speed tests, the reward pot and the signal | [`0x3cb48f8712f0b2D3f764D3938Cf0B799207b1574`](https://robinhoodchain.blockscout.com/address/0x3cb48f8712f0b2D3f764D3938Cf0B799207b1574) |
+| CreatorFeeSplitter | Splits each MORTISE creator fee claim: 10% to the Bellwether pot, 90% to the launch wallet | [`0x51d018309F52f19a026E53B02e69E3f031Eb1635`](https://robinhoodchain.blockscout.com/address/0x51d018309F52f19a026E53B02e69E3f031Eb1635) |
+| BellwetherGuard | Pauses the vaults that opted in once the signal reaches their level | [`0x62DE43077C5Fb42a373Fe1a46d725012a914E29A`](https://robinhoodchain.blockscout.com/address/0x62DE43077C5Fb42a373Fe1a46d725012a914E29A) |
 
 `script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every Mortise contract, through the Safe singleton
 factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its constructor
@@ -377,8 +405,9 @@ commit `5fbb21f` in blocks 127492191 to 127492427, the 21 added since from commi
 128638841, the quantum lock from commit `538df70` in blocks 129077011 to 129077031, the gas tanks from commit
 `8136f96` in block 129417642, the fee splitter and buyback burner from commit `434fff4` in blocks 130100218 to
 130100227, the agent lease factory, exit tanks, co-signed agent factory and restore counter from commit `ac25482` in
-blocks 131087713 to 131087750, and Lock v2 with its SLH-DSA verifier, check and tanks from commit `56fb1fa` in blocks
-132182618 to 132182658, all by the same script. The deposit router's fees go to the fee
+blocks 131087713 to 131087750, Lock v2 with its SLH-DSA verifier, check and tanks from commit `56fb1fa` in blocks
+132182618 to 132182658, and Bellwether's ladder, creator fee splitter and guard from commit `b76cbfd` in blocks
+132903213 to 132903221, all by the same script. The deposit router's fees go to the fee
 splitter `0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`. The router was deployed to
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and the fee splitter and buyback burner to
 `0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three have since been handed over, in two steps, to the admin
@@ -439,14 +468,14 @@ release artifact, at its canonical address.
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, `MortiseFeeSplitter` and `MortiseBuybackBurner` for its fees, `MortiseGasTanks` and `MortiseExitTanks`, the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseCosignedAgent`, `MortiseRestoreCounter` and `MortiseQuantumCheck`, Lock v2: `SlhDsaVerifier`, `MortiseQuantumLockV2` and `MortiseQuantumCheckV2`, and `MortiseAgentLease` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, `MortiseFeeSplitter` and `MortiseBuybackBurner` for its fees, `MortiseGasTanks` and `MortiseExitTanks`, the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseCosignedAgent`, `MortiseRestoreCounter` and `MortiseQuantumCheck`, Lock v2: `SlhDsaVerifier`, `MortiseQuantumLockV2` and `MortiseQuantumCheckV2`, `MortiseAgentLease`, and Bellwether: `BellwetherLadder`, `BellwetherCurves`, `BellwetherCheck`, `BellwetherGuard` and `CreatorFeeSplitter` |
 | `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter`, `X402Adapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, `CompoundModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals`, `IPqVerifier` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
 | `certora/` | Certora specification, harnesses and configuration for the Gate |
 | `script/` | `MortiseDeploy.s.sol`, which deploys Safe7579 v2.0.0 and every Mortise contract through CREATE2, and `Feeds.sol`, the Chainlink feeds the deposit router starts with |
-| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures; `slh/`, which writes the NIST ACVP SLH-DSA-SHA2-128s vectors into the test fixtures, and the `@noble/post-quantum` signer the Lock v2 tests call through `ffi` |
+| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures; `slh/`, which writes the NIST ACVP SLH-DSA-SHA2-128s vectors into the test fixtures, and the `@noble/post-quantum` signer the Lock v2 tests call through `ffi`; `bellwether/`, which rebuilds the paper's curves and the speed-test curves, proves their orders, writes `BellwetherCurves` and the test vectors, and gives the speed-test point the ladder tests call through `ffi` |
 | `sdk/` | `@mortiseagentvault/sdk`, the TypeScript client for owners and agents, with its fork tests |
 | `mcp/` | `@mortiseagentvault/mcp`, the MCP server that lets an AI agent act inside one vault, with its tests |
 | `lib/` | Dependencies as git submodules, each pinned to a release commit |
@@ -476,12 +505,15 @@ the live WETH/USDG pool has since lost its WETH side.
 `MortiseErc8004`, `MortisePauseGuard`, `MortiseX402` and `MortiseCompound` fork `FORK_BLOCK` when it is set,
 otherwise the block pinned in each suite. `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseQuantumCheck`,
 `MortiseGasTanks`, `MortiseFeeBurn`, `MortiseAgentLease`, `MortiseExitTank`, `MortiseCosignedAgent`,
-`MortiseQuantumLockV2`, `MortiseQuantumCheckV2` and `MortiseTanksV2` fork `FORK_BLOCK`; `MortiseLms`,
-`MortiseRestoreCounter` and `SlhDsaVerifier` need no fork. The Lock v2 suites sign SLH-DSA messages with
-`tools/slh/sign.mjs` through `ffi`, so run `npm install` first. The URL may carry an API key; nothing in the tests prints it.
+`MortiseQuantumLockV2`, `MortiseQuantumCheckV2`, `MortiseTanksV2`, `BellwetherLadder`, `BellwetherGuard` and
+`CreatorFeeSplitter` fork `FORK_BLOCK`; `MortiseLms`, `MortiseRestoreCounter`, `SlhDsaVerifier` and
+`BellwetherCheck` need no fork. The Lock v2 suites sign SLH-DSA messages with `tools/slh/sign.mjs` through `ffi`,
+so run `npm install` first; the `BellwetherLadder` suite calls `python3` the same way. The URL may carry an API
+key; nothing in the tests prints it.
 
 ```bash
 FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract 'MortiseHalmosTest|MortiseHalmosVenuesTest|MortiseHalmosSubVaultsTest|MortiseHalmosAutomationTest|MortiseHalmosQuantumTest|MortiseHalmosQuantumAgentTest|MortiseHalmosLeaseTest|MortiseHalmosExitTankTest|MortiseHalmosCosignedAgentTest|MortiseHalmosRestoreCounterTest|MortiseHalmosLockV2Test'
+FOUNDRY_PROFILE=halmos halmos --forge-build-out out-halmos --match-contract BellwetherHalmosTest --solver-timeout-assertion 0
 certoraRun certora/confs/MortiseGate.conf
 ```
 
@@ -499,7 +531,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseSubVaults.t.sol` | Sub-vaults created at their predicted address and linked, set up and funded in one root operation, run only by their parent, out of reach of the parent's agents, never able to change their own modules (multi-type installs included), only real sub-vaults marked, merged back by sweeping, and the parent's timelock letting sweeps, tightening and positions coming back run at once while every widening waits |
 | `MortiseSigner.t.sol` | ERC-1271 with ERC-7739: the vault's domain served through the vault, PersonalSign and TypedDataSign valid only for the vault they name, multisig roots with their threshold, no signing without the module or by a sub-vault, never a user operation, the same verdict as Solady's ERC-7739 implementation, and digests checked against the ERC-7739 text |
 | `MortiseAutomation.t.sol` | Transfers only to listed recipients, wrapping and unwrapping, Across deposits only on listed routes and at their rate, deposits and withdrawals on a Morpho vault, a Uniswap v3 position opened, increased, reduced, collected and burned inside the price band, recurring transfers on schedule, take-profit and stop-loss cancelling each other, price conditions with stale and broken feeds, auto-compounding above a reserve, tasks sharing the balance and the module's limit, rebalancing back to target with an oracle minimum and within the limit |
-| `MortiseDeploy.t.sol` | The deployment script: every contract at its CREATE2 address and wired to the others, Safe7579 at its canonical address, a working vault from the deployed factory, a second run that changes nothing, every contract of the mainnet deployment found at the address its current code gives (by CREATE2, or through the quantum lock that creates it), so its code is unchanged, a run with other router values stopped before a second router, no vault or sub-vault left behind if created before Safe7579 exists, and vaults created straight through the Safe proxy factory still recognised |
+| `MortiseDeploy.t.sol` | The deployment script: every contract at its CREATE2 address and wired to the others, Safe7579 at its canonical address, Bellwether's ladder, splitter and guard wired to each other and to the live pause guard, a working vault from the deployed factory, a second run that changes nothing, every contract of the mainnet deployment found at the address its current code gives (by CREATE2, or through the quantum lock that creates it), so its code is unchanged, a run with other router values stopped before a second router, no vault or sub-vault left behind if created before Safe7579 exists, and vaults created straight through the Safe proxy factory still recognised |
 | `MortiseUniswapV2.t.sol` | Uniswap v2 swaps from ETH to USDG and back on the WETH/USDG pair, paid to the vault within the limit and the swap rate, no allowance left, a swap below the rate refused |
 | `MortisePancakeV3.t.sol` | PancakeSwap v3 swaps from ETH to USDG and back, no ETH left in the router, no allowance left, a swap below the rate refused |
 | `MortisePancakeInfinity.t.sol` | PancakeSwap Infinity swaps from WETH to USDG and back on a CL pool, no allowance left, a swap below the rate stopped inside the router |
@@ -545,6 +577,11 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseHalmosCosignedAgent.t.sol` | 3 symbolic properties: anyone but the co-signer refused before anything is read, a signature of the wrong length refused without spending an index, and an agent created only with a Gate and a co-signer |
 | `MortiseHalmosRestoreCounter.t.sol` | 2 symbolic properties: a restore numbered only for the next value of its chain, and other chains left untouched |
 | `MortiseHalmosLockV2.t.sol` | 9 symbolic properties of Lock v2: a key never installed twice, only the vault proposing or rotating keys, a change applied only within its window, a cancelled proposal never applied, no HSS rotation while a change is pending, a post-quantum key always required, a key change voiding approved digests, only single and batch call types validating, and the mark staying for good |
+| `BellwetherLadder.t.sol` | The ladder with the live Chainlink ETH/USD feed: every curve checked at deployment and bad curves refused, small rungs falling and recorded, reveals only of commitments from an earlier block, the earliest commitment winning within the window and a copier of a reveal unable to win, wrong answers refused, rewards following the share table and capped in USD at 144 and 160 bits, a stale or missing price stopping only the capped rewards, one claim after the window, a refusing or reentrant recipient owed instead, sealed points equal to the Python reference for either root, the seal window following the block hashes, time counted from the opening, the one-day answer window, the fastest time kept, and the signal from rungs and tests, never going down |
+| `BellwetherCheck.t.sol` | The on-chain point check against an independent Python implementation on 3,128 vectors, and 51 vectors where a wrong curve order never makes it accept a target |
+| `BellwetherGuard.t.sol` | The guard against the live Gate, pause guard and both quantum locks: joining keeping a vault locked, a pause at the chosen level once per signal level, a vault that chose the alert level paused sooner, the root still moving funds while paused, levels and settings per vault, and no live adapter able to change them |
+| `CreatorFeeSplitter.t.sol` | The splitter against the live Pons fee escrow, launch factory and MORTISE launch: the recipient switch, a real fee sweep credited and split, 10% reaching the ladder, only what each claim brings split and the rounding going to the launch wallet, ETH only from the escrow, a refusing payee owed without blocking the other and paid once it accepts, a reentrant payee unable to split twice, tokens forwarded whole, and the 30-day move only by the launch wallet, with its cancel |
+| `BellwetherHalmos.t.sol` | 10 symbolic properties: the split exact to the wei, ETH only from the escrow, only the launch wallet announcing, cancelling or executing a move, a move only after 30 days and never to zero or the splitter, the point check refusing a scalar outside the group, a target or a base off the curve, and the guard pausing only at the chosen level and once per signal level |
 | `certora/` | 9 rules, all verified on this code: the call, approval, limit and swap checks (open trading included), settings changed only by their own vault, family links never ahead of their parent and ended by a removed Gate |
 
 The SDK and the MCP server are tested the same way, on a fork of mainnet with the deployed contracts, and
@@ -942,10 +979,29 @@ npm run check:packages
   token's Pons pool at or above the owner's minimum. MORTISE fees are never sold; they are burned. The owner runs
   the buyback with an amount and a minimum: the burner buys MORTISE in its Pons pool and burns everything it holds
   in the same transaction.
+- `BellwetherLadder`: the 20 rungs of arXiv 2508.14011, generated with their points into `BellwetherCurves` and
+  checked at deployment: both points on the curve and n times the base point at infinity. A rung's answer is the k
+  with k * P = Q, checked by `BellwetherCheck` in Jacobian coordinates without inversion. Answers go through commit
+  and reveal; a correct reveal makes the rung fall, and for one day after it a reveal of an earlier commitment to
+  the same k takes the rung. After that day anyone can pay the reward to the winner's recipient. The reward is the
+  rung's share of the pot, capped at 144 and 160 bits by a USD amount priced through the Chainlink ETH/USD feed,
+  which must be no older than 26 hours. A speed test reads the L2 block hash through ArbSys, since `block.number`
+  on Robinhood Chain is an L1 estimate; it is sealed while that hash is still readable, within 256 blocks, and its
+  commitments must come after the seal. A reward its recipient refuses, or cannot take within a 100,000 gas
+  stipend, is recorded as owed, kept out of the pot, and anyone can push it later with all the gas it needs.
+- `BellwetherGuard`: a watcher of `MortisePauseGuard` for the Bellwether signal. A vault joins from its root by
+  making `MortisePauseGuard` its pauser, naming the guard a watcher there and choosing level 1 or 2. `trigger`
+  pauses it once the signal reaches that level and has risen since its last pause; anyone can call it, and its only
+  outside calls are the ladder's `signal()` and `MortisePauseGuard.pause`.
+- `CreatorFeeSplitter`: built as the creator fee recipient of one Pons launch, MORTISE. It accepts ETH only from the Pons fee
+  escrow; `distribute` claims its whole credit and splits only what that claim brought, 10% to the ladder rounded
+  down and the rest to the launch wallet. Tokens the escrow credits go whole to the launch wallet. Through the
+  splitter, only the launch wallet can hand the recipient role on, 30 days after announcing it, and it can cancel
+  the move until then; ETH the escrow already credited the splitter is still split.
 
 ## Security
 
-- 9 Certora rules on the Gate and 88 Halmos symbolic properties across the contracts pass on this code. The
+- 9 Certora rules on the Gate and 98 Halmos symbolic properties across the contracts pass on this code. The
   contracts are also tested on a fork of Robinhood Chain mainnet against the real protocols they reach, a red
   team suite of attacks and fuzz tests included, and the deployment test finds every contract at the address its
   current code gives, by CREATE2 or through the quantum lock that creates it, so its code is unchanged.
