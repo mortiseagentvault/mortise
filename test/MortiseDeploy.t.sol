@@ -15,6 +15,7 @@ import {PonsV2Adapter} from "../src/adapters/PonsV2Adapter.sol";
 import {AaveV3Adapter} from "../src/adapters/AaveV3Adapter.sol";
 import {LayerZeroOftAdapter} from "../src/adapters/LayerZeroOftAdapter.sol";
 import {X402Adapter} from "../src/adapters/X402Adapter.sol";
+import {X402PayerAdapter} from "../src/adapters/X402PayerAdapter.sol";
 import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
 import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
@@ -272,6 +273,18 @@ contract MortiseDeployForkTest is Test {
         assertEq(address(guard.LADDER()), d.bellwetherLadder, "guard ladder");
         assertEq(address(guard.PAUSE_GUARD()), d.pauseGuard, "guard pause guard");
         assertEq(BellwetherLadder(payable(d.bellwetherLadder)).signal(), 0, "no signal");
+    }
+
+    /// @dev The one-time payer adapter reads the deployed Gate and pays in USDG, with one call shape: a USDG transfer.
+    function test_DeploysX402PayerWired() public {
+        MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
+        X402PayerAdapter payer = X402PayerAdapter(d.x402Payer);
+        // The live Gate keeps its address, so the adapter lands where the SDK names it.
+        assertEq(d.x402Payer, 0x5560b2792462523aa8574E896437Da5EbEd20A1C, "the SDK's address");
+        assertEq(payer.GATE(), d.gate, "payer gate");
+        assertEq(payer.TOKEN(), script.USDG(), "payer token");
+        assertEq(payer.rules().length, 1, "one rule");
+        assertEq(payer.rules()[0].target, script.USDG(), "rule target");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault
