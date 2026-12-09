@@ -65,18 +65,60 @@ export function robinhoodUsdg(required: X402Required): X402Requirement {
   return r;
 }
 
+// The longest window the escrow and X402PayerAdapter accept (their MAX_WINDOW), less a minute of margin.
+const MAX_WINDOW = 86_400n - 60n;
+// A seller that names no extra.minValidSeconds gets at most an hour, so an uncollected payment comes back soon.
+const PLAIN_CAP = 3_600n;
+// Above a seller's minValidSeconds, for the seconds between the quote and the seller reading the payment.
+const SLACK = 300n;
+
+/** The seller's maxTimeoutSeconds: 300 when it names none or an unusable one, `longest` for an endless one. */
+function timeoutOf(v: unknown, longest: bigint): bigint {
+  const n = v === undefined || v === null ? Number.NaN : Number(v);
+  if (!(n > 0)) return 300n;
+  return Number.isFinite(n) ? BigInt(Math.ceil(n)) : longest;
+}
+
+/** The seller's extra.minValidSeconds, rounded up: 0 when it names none. */
+function minValidOf(v: unknown): bigint {
+  const n = v === undefined || v === null ? Number.NaN : Number(v);
+  if (!(n > 0)) return 0n;
+  if (!Number.isFinite(n)) throw new Error("the server asks for a payment valid forever; nothing was paid");
+  return BigInt(Math.ceil(n));
+}
+
 /**
- * The fields of one payment for a requirement, valid from 10 minutes ago until the server's timeout (at most an hour).
- * The window holds by the chain's clock, which the escrow reads, and by this machine's, which a facilitator reads.
+ * The fields of one payment for a requirement, valid from 10 minutes ago until the server's maxTimeoutSeconds (at most
+ * an hour). A seller that collects only once the work is done names extra.minValidSeconds: its payment stays valid
+ * for its maxTimeoutSeconds and at least five minutes past its minValidSeconds, up to the day the contracts allow.
+ * The window holds by the chain's clock, which the contracts read, and by this machine's, which a facilitator reads.
  */
 export function x402Terms(r: X402Requirement, chainNow: bigint) {
   const value = BigInt(r.amount ?? r.maxAmountRequired ?? "0");
   if (value <= 0n) throw new Error("the requirement names no amount");
   const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-  const timeout = BigInt(Math.min(Math.max(Number(r.maxTimeoutSeconds ?? 300), 60), 3600));
   const wallNow = BigInt(Math.floor(Date.now() / 1000));
   const earliest = chainNow < wallNow ? chainNow : wallNow;
   const latest = chainNow > wallNow ? chainNow : wallNow;
+  // validBefore is counted from the later clock, and the contracts bound it from the chain's.
+  const longest = MAX_WINDOW - (latest - chainNow);
+  if (longest < 60n) throw new Error(`this machine's clock is ${latest - chainNow} seconds ahead of the chain's; nothing was paid`);
+  const minValid = minValidOf(r.extra?.minValidSeconds);
+  let timeout = timeoutOf(r.maxTimeoutSeconds, longest);
+  if (minValid === 0n) {
+    if (timeout > PLAIN_CAP) timeout = PLAIN_CAP;
+  } else {
+    if (minValid + SLACK > longest) {
+      throw new Error(
+        longest < PLAIN_CAP
+          ? `this machine's clock is ${latest - chainNow} seconds ahead of the chain's; nothing was paid`
+          : `the server asks for a payment valid ${minValid} seconds; a Mortise payment stays open at most ${longest - SLACK}; nothing was paid`,
+      );
+    }
+    if (timeout < minValid + SLACK) timeout = minValid + SLACK;
+  }
+  if (timeout < 60n) timeout = 60n;
+  if (timeout > longest) timeout = longest;
   return { to: getAddress(r.payTo), value, validAfter: earliest - 600n, validBefore: latest + timeout, nonce };
 }
 
