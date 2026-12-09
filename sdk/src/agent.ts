@@ -91,10 +91,11 @@ async function checkLeaseVault(client: PublicClient, lease: Address, vault: Addr
 }
 
 /**
- * With a local key the transaction is signed here, so its hash is known before it is broadcast: if the RPC then
- * fails to answer, the caller still has the hash to check instead of sending again.
+ * Sends one transaction. With a local key it is signed here, so its hash is known before it is broadcast: if the RPC
+ * then fails to answer, the caller still has the hash to check instead of sending again; and `shouldSend` is checked
+ * right before the broadcast.
  */
-async function sendSigned(wallet: Wallet, to: Address, data: Hex, o: SendOptions): Promise<Hex> {
+export async function sendSigned(wallet: Wallet, to: Address, data: Hex, o: SendOptions): Promise<Hex> {
   if (wallet.account.type !== "local") return wallet.sendTransaction({ to, data });
   const stopped = () => new Error("the send was stopped before the transaction went out");
   const prepared = await wallet.prepareTransactionRequest({ to, data });

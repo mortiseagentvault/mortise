@@ -17,8 +17,11 @@ Gate would refuse.
 | `mortise_simulate` | Runs actions without sending them; returns the markets used or the reason for a refusal |
 | `mortise_execute` | Sends actions to the Gate in one transaction, after simulating them |
 | `mortise_trigger` | Runs a due step of the DCA, automation, rebalance or compound module, as its keeper |
-| `mortise_pay_x402` | Pays an x402 resource from the vault in USDG through the Mortise escrow, to a seller the owner listed |
-| `mortise_x402_reclaim` | Takes back an x402 payment the seller never collected, after its deadline |
+| `mortise_pay_x402` | Pays an x402 resource from the vault in USDG, to a seller the owner listed, through the Mortise escrow or a one-time payer key |
+| `mortise_x402_reclaim` | Takes back an escrow payment the seller never collected, after its deadline |
+| `mortise_x402_refund` | Sends back what a one-time payer key holds: a payment the seller never collected, after its deadline |
+| `mortise_x402_keys` | The stored one-time payer keys by address, what each holds and whether its last payment is still open |
+| `mortise_quantum_signal` | The Bellwether signal (0 to 3) and its meaning, and the level at which this vault follows it |
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 
 Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero
@@ -27,8 +30,17 @@ borrowing under a listed ceiling), Aave v3, Lista Lending, ERC-4626, Beefy, Pend
 Across, LayerZero and Chainlink CCIP; Lighter margin; the vault's ERC-8004 identity; WETH, listed transfers
 and family transfers. Amounts are integer strings in the token's smallest unit.
 
-`mortise_pay_x402` needs a seller whose x402 facilitator accepts a contract payer (ERC-1271), as the
-official x402 facilitator does; the price is refused above the `maxValue` the agent gives.
+`mortise_pay_x402` refuses a price above the `maxValue` the agent gives. By default it pays through the escrow,
+for sellers whose x402 facilitator accepts a contract payer (ERC-1271), as the official x402 facilitator does.
+With `payer: "key"` it pays from a one-time key that the vault funds with exactly the price, for sellers that
+settle only payments signed by a plain key. The owner lists such a seller with a limit per payment
+(`markets.x402PayerLimit`), and the server keeps each key and the record of its last payment in
+`MORTISE_X402_KEY_DIR`; a key never appears in a tool's output. `payerAddress` pays again from a stored key, for
+sellers that tie credits or rented machines to the key that paid. A key is funded again, or refunded, only once
+its last payment was collected or has expired, and one payment or refund holds a key at a time, also between
+servers that share the directory on one machine, through a `<address>.busy` file; a server stopped during one
+leaves that file, which keeps the key held until it is removed by hand. The agent holds these keys, so its USDG cap bounds what they can
+receive: give the agent a cap sized for its payments.
 
 The server needs Node.js 20 or later. It is published as one bundled file with no runtime dependencies;
 the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
@@ -68,6 +80,7 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
 | `MORTISE_RPC_URL_FILE` | File holding an RPC URL that carries an API key, mode 600 (optional) |
 | `MORTISE_RPC_URL` | RPC URL (optional; defaults to the public Robinhood Chain RPC) |
 | `MORTISE_LEASE` | An agent lease whose operator the key is (optional): the agent acts through the lease |
+| `MORTISE_X402_KEY_DIR` | Where one-time x402 payer keys are kept, mode 700, on Linux or macOS (optional; needed for `payer: "key"`). Back it up: a payment the seller did not collect comes back only with its key. After restoring a backup, wait a day before paying or refunding from the restored keys, so no payment newer than the backup is still open |
 
 ### An agent on a lease
 

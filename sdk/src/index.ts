@@ -9,6 +9,7 @@ export * from "./vault.ts";
 export * from "./modules.ts";
 export * from "./errors.ts";
 export * from "./x402.ts";
+export * from "./bellwether.ts";
 export * from "./hss.ts";
 export * from "./hssIndex.ts";
 export * from "./restore.ts";

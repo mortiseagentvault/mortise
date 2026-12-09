@@ -79,6 +79,10 @@ export const mortise = {
   lockV2Check: "0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0",
   gasTanksV2: "0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990",
   exitTanksV2: "0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748",
+  bellwetherLadder: "0x3cb48f8712f0b2D3f764D3938Cf0B799207b1574",
+  creatorFeeSplitter: "0x51d018309F52f19a026E53B02e69E3f031Eb1635",
+  bellwetherGuard: "0x62DE43077C5Fb42a373Fe1a46d725012a914E29A",
+  x402Payer: "0x5560b2792462523aa8574E896437Da5EbEd20A1C",
 } as const satisfies Record<string, Address>;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
@@ -129,6 +133,9 @@ export const lockSets = {
 } as const;
 
 export type LockSet = (typeof lockSets)[keyof typeof lockSets];
+
+/** A block at or before X402PayerAdapter's deployment, where queries for its listed payees can start. */
+export const x402PayerDeployBlock = 133440185n;
 
 /** Contracts Mortise builds on. */
 export const external = {

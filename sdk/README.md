@@ -103,7 +103,7 @@ gives the market id the owner allows for it:
 | Liquidity | Uniswap v3 and v4 positions, Aero CL positions, Beefy CLM and vaults |
 | Lending and yield | Morpho Blue (supply, and borrowing under a listed loan-to-value ceiling), Aave v3, Lista Lending, ERC-4626, Pendle PT, the Priors credit pool |
 | Bridges | Across, LayerZero (USDG OFT), Chainlink CCIP |
-| Payments and identity | x402 through `MortiseX402Escrow`, the vault's ERC-8004 identity |
+| Payments and identity | x402 through `MortiseX402Escrow` or a one-time payer key, the vault's ERC-8004 identity |
 | Venues and moves | Lighter perps margin, WETH, listed transfers, family transfers |
 
 1inch and Sushi take the router calldata from their own swap APIs: the adapters check it (output to the
@@ -164,6 +164,44 @@ The seller's facilitator must accept a contract payer, as the official `@x402/ev
 payment the seller never collects goes back to the vault after its deadline with `x402Escrow.reclaim(nonce)`,
 which anyone may send. A failure after the payment's terms are fixed throws an `X402PaymentError` whose
 `terms.nonce` is the one to reclaim, so a funded payment is never lost track of.
+
+Some sellers settle only payments signed by a plain key. For them, `X402PayerAdapter` has the vault fund a
+one-time key with exactly the price, once the key has signed the seller's authorization to a payee the owner
+listed with a limit per payment:
+
+```ts
+import { payX402WithKey, x402Refund, type X402PayerLast } from "@mortiseagentvault/sdk";
+import { generatePrivateKey } from "viem/accounts";
+
+// Owner, once per seller: gate.setMarket(mortise.x402Payer, markets.x402PayerLimit(PAYEE, 5_000_000n), true)
+const payerKey = generatePrivateKey(); // store it before paying
+let last: X402PayerLast | null = null; // the key's last payment, stored with the key
+const scan = { scannedTo: 0n, markets: new Set<`0x${string}`>() }; // the owner's listings read so far
+const pay = () =>
+  payX402WithKey(client, agentWallet, vault, url, {
+    maxValue: 100_000n,
+    payerKey,
+    last,
+    scan,
+    onSigned: (l) => { last = l; }, // store it here: it is called before the vault funds the key
+  });
+await pay();
+// Paying again from the same key, for a seller that ties credits to it:
+await pay();
+// What a payment the seller did not collect left with the key, once its validBefore has passed:
+await x402Refund(client, agentWallet, vault, payerKey, last, (l) => { last = l; });
+```
+
+A payment the seller does not collect stays with the key until `x402Refund` sends it back, so a lost key loses
+it. A signed authorization stays valid until its `validBefore`, so a key is funded again, or refunded, only once
+its last payment was collected or has expired; `last`, replaced in `onSigned` before every funding and every
+refund (a refund is an authorization of the key too), is what checks this. Run one payment or refund per key at a
+time. The agent holds its payer keys, so the agent's USDG cap, shared with the other adapters it uses, bounds what
+these keys can receive: give this adapter to an agent with a cap of its own sized for its payments.
+
+`quantumSignal(client, vault)` reads the Bellwether signal (0 to 3) with its meaning, the highest fallen rung,
+the pot and the speed tests, and with a vault, the level at which it follows the signal and whether a pause can
+be sent now.
 
 ## Circuit breaker and auto-compound
 

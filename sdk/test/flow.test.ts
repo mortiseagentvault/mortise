@@ -221,48 +221,6 @@ test("a passkey root signs with a WebAuthn assertion", async () => {
   assert.equal(res.success, true);
 });
 
-test("timelock: paymaster-only, widening waits for a schedule, withdrawals to a destination run at once", async () => {
-  const owner = f.accounts[6]!;
-  const r = singleKeyRoot(owner.address);
-  const s = ecdsaRootSigner(0, owner);
-  const v = await createVault(f.client, f.wallets[0]!, r, 9n);
-  await f.wallets[0]!.sendTransaction({ to: v, value: parseEther("0.05") });
-
-  // A test sponsor that pays gas for this vault only, funded at the EntryPoint.
-  const artifact = JSON.parse(readFileSync(new URL("../../out/SponsorPaymaster.sol/SponsorPaymaster.json", import.meta.url), "utf8"));
-  const deployHash = await f.wallets[0]!.deployContract({ abi: artifact.abi, bytecode: artifact.bytecode.object, args: [v] });
-  const paymasterAddress = (await f.client.waitForTransactionReceipt({ hash: deployHash })).contractAddress!;
-  await f.wallets[0]!.writeContract({
-    address: external.entryPoint,
-    abi: [{ type: "function", name: "depositTo", inputs: [{ type: "address" }], outputs: [], stateMutability: "payable" }],
-    functionName: "depositTo",
-    args: [paymasterAddress],
-    value: parseEther("0.05"),
-  });
-  const paymaster = async () => ({ paymaster: paymasterAddress, paymasterVerificationGasLimit: 100_000n, paymasterPostOpGasLimit: 0n, paymasterData: "0x" as Hex });
-
-  assert.equal((await rootOp(v, { kind: "execute", calls: [rootCalls.setPaymasterOnly(true)] }, r, [s])).success, true);
-  // From now on a userOp without a paymaster fails validation.
-  await assert.rejects(rootOp(v, { kind: "execute", calls: [gate.setPauser(owner.address)] }, r, [s]), /AA24|FailedOp/);
-  assert.equal((await rootOp(v, timelock.install(86_400, [owner.address]), r, [s], { paymaster })).success, true);
-
-  const until = (await now()) + 30n * DAY;
-  const widen: RootCall = { kind: "execute", calls: [gate.setAgent(f.accounts[2]!.address, until)] };
-  await assert.rejects(simulateRootCall(f.client, v, encodeRootCall(widen)), (e) => e instanceof RootCallError && e.source === "hook" && mortiseErrorName(e) === "NotScheduled");
-  assert.equal((await rootOp(v, { kind: "execute", calls: [timelock.schedule(widen)] }, r, [s], { paymaster })).success, true);
-  const readyAt = await f.client.readContract({ address: mortise.timelock, abi: timelockAbi, functionName: "readyAtOf", args: [v, opId(widen)] });
-  assert.ok(readyAt > 0n);
-  await assert.rejects(simulateRootCall(f.client, v, encodeRootCall(widen)), (e) => mortiseErrorName(e) === "NotReady");
-  await f.test.increaseTime({ seconds: 86_401 });
-  await f.test.mine({ blocks: 1 });
-  assert.equal((await rootOp(v, widen, r, [s], { paymaster })).success, true);
-  assert.equal(await f.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "agentUntil", args: [v, f.accounts[2]!.address] }), until);
-
-  const before = await f.client.getBalance({ address: owner.address });
-  assert.equal((await rootOp(v, { kind: "execute", calls: [funds.sendEth(owner.address, parseEther("0.001"))] }, r, [s], { paymaster })).success, true);
-  assert.equal((await f.client.getBalance({ address: owner.address })) - before, parseEther("0.001"));
-});
-
 test("sub-vault: create, link, run and sweep", async () => {
   assert.equal((await rootOp(vault, subVaults.install(), ownerRoot, [ownerSigner])).success, true);
   const child = await f.client.readContract({ address: mortise.subVaults, abi: subVaultsAbi, functionName: "predictSubVault", args: [vault, 1n] });
@@ -342,4 +300,47 @@ test("market helpers match the adapters", async () => {
 test("refuses to remove the root validator", () => {
   assert.throws(() => encodeRootCall({ kind: "uninstallModule", moduleType: 1n, module: mortise.rootValidator, deInitData: "0x" }), /root validator/);
   assert.equal(NEVER, 2n ** 64n - 1n);
+});
+
+// Last: it moves the clock a day, which leaves the price feeds stale for anything after it.
+test("timelock: paymaster-only, widening waits for a schedule, withdrawals to a destination run at once", async () => {
+  const owner = f.accounts[6]!;
+  const r = singleKeyRoot(owner.address);
+  const s = ecdsaRootSigner(0, owner);
+  const v = await createVault(f.client, f.wallets[0]!, r, 9n);
+  await f.wallets[0]!.sendTransaction({ to: v, value: parseEther("0.05") });
+
+  // A test sponsor that pays gas for this vault only, funded at the EntryPoint.
+  const artifact = JSON.parse(readFileSync(new URL("../../out/SponsorPaymaster.sol/SponsorPaymaster.json", import.meta.url), "utf8"));
+  const deployHash = await f.wallets[0]!.deployContract({ abi: artifact.abi, bytecode: artifact.bytecode.object, args: [v] });
+  const paymasterAddress = (await f.client.waitForTransactionReceipt({ hash: deployHash })).contractAddress!;
+  await f.wallets[0]!.writeContract({
+    address: external.entryPoint,
+    abi: [{ type: "function", name: "depositTo", inputs: [{ type: "address" }], outputs: [], stateMutability: "payable" }],
+    functionName: "depositTo",
+    args: [paymasterAddress],
+    value: parseEther("0.05"),
+  });
+  const paymaster = async () => ({ paymaster: paymasterAddress, paymasterVerificationGasLimit: 100_000n, paymasterPostOpGasLimit: 0n, paymasterData: "0x" as Hex });
+
+  assert.equal((await rootOp(v, { kind: "execute", calls: [rootCalls.setPaymasterOnly(true)] }, r, [s])).success, true);
+  // From now on a userOp without a paymaster fails validation.
+  await assert.rejects(rootOp(v, { kind: "execute", calls: [gate.setPauser(owner.address)] }, r, [s]), /AA24|FailedOp/);
+  assert.equal((await rootOp(v, timelock.install(86_400, [owner.address]), r, [s], { paymaster })).success, true);
+
+  const until = (await now()) + 30n * DAY;
+  const widen: RootCall = { kind: "execute", calls: [gate.setAgent(f.accounts[2]!.address, until)] };
+  await assert.rejects(simulateRootCall(f.client, v, encodeRootCall(widen)), (e) => e instanceof RootCallError && e.source === "hook" && mortiseErrorName(e) === "NotScheduled");
+  assert.equal((await rootOp(v, { kind: "execute", calls: [timelock.schedule(widen)] }, r, [s], { paymaster })).success, true);
+  const readyAt = await f.client.readContract({ address: mortise.timelock, abi: timelockAbi, functionName: "readyAtOf", args: [v, opId(widen)] });
+  assert.ok(readyAt > 0n);
+  await assert.rejects(simulateRootCall(f.client, v, encodeRootCall(widen)), (e) => mortiseErrorName(e) === "NotReady");
+  await f.test.increaseTime({ seconds: 86_401 });
+  await f.test.mine({ blocks: 1 });
+  assert.equal((await rootOp(v, widen, r, [s], { paymaster })).success, true);
+  assert.equal(await f.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "agentUntil", args: [v, f.accounts[2]!.address] }), until);
+
+  const before = await f.client.getBalance({ address: owner.address });
+  assert.equal((await rootOp(v, { kind: "execute", calls: [funds.sendEth(owner.address, parseEther("0.001"))] }, r, [s], { paymaster })).success, true);
+  assert.equal((await f.client.getBalance({ address: owner.address })) - before, parseEther("0.001"));
 });

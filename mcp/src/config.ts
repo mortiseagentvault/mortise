@@ -29,6 +29,7 @@ import {
   type QuantumAgentKey,
 } from "@mortiseagentvault/sdk";
 import { fileIndexStore } from "@mortiseagentvault/sdk/node";
+import { payerKeyStore } from "./payerKeys.ts";
 
 const PUBLIC_RPC = "https://rpc.mainnet.chain.robinhood.com";
 
@@ -49,6 +50,8 @@ export interface Config {
   quantum: QuantumConfig | undefined;
   /** An agent lease (MortiseAgentLease) the key acts through as its operator; the lease is the vault's agent. */
   lease: Address | undefined;
+  /** Where one-time x402 payer keys are kept; without it, x402 pays through the escrow only. */
+  x402KeyDir: string | undefined;
 }
 
 /**
@@ -60,6 +63,8 @@ export interface Config {
  *   MORTISE_RPC_URL         the RPC URL (optional; defaults to the public Robinhood Chain RPC)
  *   MORTISE_LEASE           an agent lease (MortiseAgentLease) whose operator the key is (optional): the agent acts
  *                           through the lease, which the vault names in its Gate, and stops when the owner stops renewing
+ *   MORTISE_X402_KEY_DIR    where one-time x402 payer keys are kept, a directory readable by its owner only (optional;
+ *                           without it, x402 pays through the escrow only)
  * A quantum agent (MortiseQuantumAgent, signed by a hash-based key) instead takes:
  *   MORTISE_QUANTUM_PHRASE_FILE  a file holding the agent's 24-word backup phrase, readable by its owner only
  *   MORTISE_QUANTUM_KEY_NUMBER   which key of the phrase the agent holds now (optional; default 0)
@@ -89,7 +94,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
   const lease = env.MORTISE_LEASE;
   if (lease !== undefined && !isAddress(lease)) throw new Error("MORTISE_LEASE must be the lease's address");
   if (lease && quantum) throw new Error("MORTISE_LEASE is for an ECDSA operator key, not a quantum agent");
-  return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum, lease };
+  const x402KeyDir = env.MORTISE_X402_KEY_DIR?.trim() || undefined;
+  return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum, lease, x402KeyDir };
 }
 
 /** The RPC URL from MORTISE_RPC_URL_FILE or MORTISE_RPC_URL, else the public Robinhood Chain RPC. */
@@ -157,7 +163,8 @@ export async function connect(cfg: Config) {
   }
   if (cfg.lease) await checkLeaseOf(client, cfg.lease, cfg.vault, account.address);
   const quantum = q ? await quantumStart(q, client, wallet) : undefined;
-  return { client, wallet, agent: quantum ? quantum.agent : (cfg.lease ?? account.address), vault: cfg.vault, quantum, lease: cfg.lease };
+  const payerKeys = cfg.x402KeyDir ? payerKeyStore(cfg.x402KeyDir, cfg.vault) : undefined;
+  return { client, wallet, agent: quantum ? quantum.agent : (cfg.lease ?? account.address), vault: cfg.vault, quantum, lease: cfg.lease, payerKeys };
 }
 
 /** The lease must be one of Mortise's, for this vault and this key; whether it is live is the lease's own business. */

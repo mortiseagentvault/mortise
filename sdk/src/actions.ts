@@ -426,7 +426,49 @@ export const actions = {
       [a.to, a.value, a.validAfter, a.validBefore, a.nonce],
     ),
   }),
+
+  /** Funds one x402 payment at a one-time payer key, for servers that accept only a plain key as the payer. The
+   * adapter checks the signed authorization pays a payee the owner listed within its limit before the vault sends
+   * exactly `value` to the key. Then send x402PayerPayload(...) to the server. */
+  x402Payer: (a: X402PayerPayment): Action => ({
+    adapter: mortise.x402Payer,
+    data: encodeAbiParameters(
+      [
+        { type: "address" },
+        { type: "address" },
+        { type: "uint256" },
+        { type: "uint256" },
+        { type: "uint256" },
+        { type: "uint256" },
+        { type: "bytes32" },
+        { type: "bytes" },
+      ],
+      [a.payer, a.to, a.value, a.limit, a.validAfter, a.validBefore, a.nonce, a.signature],
+    ),
+  }),
 };
+
+/** The exact-scheme payload of an x402 payment funded with actions.x402Payer: the one-time key is the payer. */
+export function x402PayerPayload(a: X402PayerPayment) {
+  return {
+    authorization: { from: a.payer, to: a.to, value: a.value.toString(), validAfter: a.validAfter.toString(), validBefore: a.validBefore.toString(), nonce: a.nonce },
+    signature: a.signature,
+  };
+}
+
+/** One payment through X402PayerAdapter: the server's authorization signed by a one-time payer key. */
+export interface X402PayerPayment {
+  payer: Address;
+  to: Address;
+  value: bigint;
+  /** The limit per payment the owner listed for this payee. */
+  limit: bigint;
+  validAfter: bigint;
+  validBefore: bigint;
+  nonce: Hex;
+  /** The payer key's 65-byte EIP-3009 signature of the authorization. */
+  signature: Hex;
+}
 
 /** The exact-scheme payload of an x402 payment funded with actions.x402: the escrow is the EIP-3009 payer. */
 export function x402Payment(a: { to: Address; value: bigint; validAfter: bigint; validBefore: bigint; nonce: Hex }) {
@@ -485,6 +527,12 @@ export const markets = {
   erc8004: () => keccak256(toHex("erc8004.identity")),
   /** An x402 payee; it must be listed even when the agent has open markets. */
   x402Payee: (to: Address) => addressMarket(to),
+  /** An x402 payee paid through a one-time key, with the most one payment may carry (USDG raw units, below 2^96);
+   * it must be listed even when the agent has open markets. */
+  x402PayerLimit: (to: Address, limit: bigint): Hex => {
+    if (limit < 0n || limit >= 1n << 96n) throw new Error("the limit per payment must fit 96 bits");
+    return pad(toHex((limit << 160n) | BigInt(to)), { size: 32 });
+  },
   acrossRoute: (r: { destinationChainId: bigint; recipient: Hex; inputToken: Address; outputToken: Hex; minRate: bigint }) =>
     keccak256(
       encodeAbiParameters(

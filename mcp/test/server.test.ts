@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,7 +157,20 @@ test("an agent works through the tools, inside its limits", async () => {
   const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
   try {
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["mortise_balances", "mortise_execute", "mortise_min_rate", "mortise_pay_x402", "mortise_permissions", "mortise_simulate", "mortise_trigger", "mortise_vault", "mortise_x402_reclaim"]);
+    assert.deepEqual(names, [
+      "mortise_balances",
+      "mortise_execute",
+      "mortise_min_rate",
+      "mortise_pay_x402",
+      "mortise_permissions",
+      "mortise_quantum_signal",
+      "mortise_simulate",
+      "mortise_trigger",
+      "mortise_vault",
+      "mortise_x402_keys",
+      "mortise_x402_reclaim",
+      "mortise_x402_refund",
+    ]);
 
     const p = await call(client, "mortise_permissions", { tokens: [external.weth] });
     assert.equal(p.value.live, true);
@@ -450,6 +463,133 @@ test("mortise_pay_x402 pays a seller with the official facilitator through the e
   } finally {
     await client.close();
     seller.close();
+  }
+});
+
+test("mortise_pay_x402 with a one-time key pays a seller that takes only a plain key, pays again from the same key, and refunds", async () => {
+  const payee = privateKeyToAccount(generatePrivateKey()).address;
+  const facilitatorWallet = f.wallets[5]!;
+  const signer = { ...facilitatorWallet.extend(publicActions), address: facilitatorWallet.account.address } as unknown as Parameters<typeof toFacilitatorEvmSigner>[0];
+  const facilitator = new ExactEvmScheme(toFacilitatorEvmSigner(signer));
+  const accepted = { scheme: "exact", network: "eip155:4663", amount: "20000", asset: USDG, payTo: payee, maxTimeoutSeconds: 120, extra: { name: "Global Dollar", version: "1" } } as const;
+  const resource = { url: "http://127.0.0.1/", description: "test", mimeType: "application/json" };
+  // Answers 402 to every request while `collect` is false, as a seller that never settles.
+  let collect = true;
+  const seller: Server = createServer(async (req, res) => {
+    const header = req.headers["payment-signature"];
+    if (!header || !collect) {
+      res.writeHead(402, { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, error: "payment required", resource, accepts: [accepted] }) });
+      return res.end("{}");
+    }
+    const payload = decodePaymentSignatureHeader(header as string);
+    const verify = await facilitator.verify(payload, accepted);
+    const settle = verify.isValid ? await facilitator.settle(payload, accepted) : undefined;
+    res.writeHead(settle?.success ? 200 : 402, settle ? { "PAYMENT-RESPONSE": encodePaymentResponseHeader(settle) } : {});
+    res.end(JSON.stringify({ hello: "paid" }));
+  });
+  await new Promise<void>((r) => seller.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(seller.address() as { port: number }).port}/`;
+
+  const holder: Address = "0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010";
+  await f.test.impersonateAccount({ address: holder });
+  await f.test.setBalance({ address: holder, value: parseEther("1") });
+  const transfer = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [vault, 10n ** 6n] });
+  await f.client.waitForTransactionReceipt({ hash: await f.test.sendUnsignedTransaction({ from: holder, to: USDG, data: transfer }) });
+  await ownerOp(vault, ownerKey, { kind: "execute", calls: [gate.setAdapterAccess(agent.address, mortise.x402Payer, true), gate.setCap(agent.address, USDG, 10n ** 6n, DAY)] });
+  const usdg = (who: Address) => f.client.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [who] });
+
+  const keyDir = join(dir, "payers");
+  const env = { MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent7.key", agentKey, 0o600), MORTISE_RPC_URL: f.url };
+  const without = await connect(env);
+  try {
+    const refused = await call(without, "mortise_pay_x402", { url, maxValue: "100000", payer: "key" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /MORTISE_X402_KEY_DIR.*nothing was sent/);
+  } finally {
+    await without.close();
+  }
+
+  const client = await connect({ ...env, MORTISE_X402_KEY_DIR: keyDir });
+  try {
+    const unlisted = await call(client, "mortise_pay_x402", { url, maxValue: "100000", payer: "key" });
+    assert.equal(unlisted.isError, true);
+    assert.match(unlisted.text, /not listed.*nothing was sent/);
+    assert.deepEqual(readdirSync(keyDir), [], "no key is kept for a payment that was never signed");
+
+    await ownerOp(vault, ownerKey, { kind: "execute", calls: [gate.setMarket(mortise.x402Payer, markets.x402PayerLimit(payee, 50_000n), true)] });
+    const before = await usdg(payee);
+    const paid = await call(client, "mortise_pay_x402", { url, maxValue: "100000", payer: "key" });
+    assert.equal(paid.isError, false, paid.text);
+    assert.equal(paid.value.status, "confirmed");
+    assert.deepEqual(paid.value.executed.map((e: { adapter: string }) => e.adapter), ["x402Payer"]);
+    assert.equal(paid.value.payment.status, 200, paid.text);
+    assert.equal(paid.value.payment.collected, true);
+    assert.equal((await usdg(payee)) - before, 20_000n);
+    const payer = paid.value.refund.payer as Address;
+    assert.deepEqual(readdirSync(keyDir).sort(), [`${payer}.key`, `${payer}.last`]);
+    assert.equal(statSync(join(keyDir, `${payer}.key`)).mode & 0o777, 0o600);
+    assert.equal(statSync(join(keyDir, `${payer}.last`)).mode & 0o777, 0o600);
+    assert.doesNotMatch(paid.text, new RegExp(readFileSync(join(keyDir, `${payer}.key`), "utf8").slice(2)), "the key never leaves its file");
+
+    // The seller stops collecting: the same key pays, the payment stays with it, and the refund brings it back.
+    collect = false;
+    const held = await call(client, "mortise_pay_x402", { url, maxValue: "100000", payer: "key", payerAddress: payer });
+    assert.equal(held.isError, false, held.text);
+    assert.equal(held.value.refund.payer, payer);
+    assert.equal(held.value.payment.collected, false);
+    assert.equal(await usdg(payer), 20_000n);
+    const busy = await call(client, "mortise_pay_x402", { url, maxValue: "100000", payer: "key", payerAddress: payer });
+    assert.match(busy.text, /can still be collected.*nothing was sent/);
+    assert.equal(existsSync(join(keyDir, `${payer}.busy`)), false, "a refused payment lets go of the key");
+    const early = await call(client, "mortise_x402_refund", { payer });
+    assert.equal(early.isError, true);
+    assert.match(early.text, /can still be used.*nothing was sent/);
+
+    await f.test.increaseTime({ seconds: 200 });
+    await f.test.mine({ blocks: 1 });
+    // A key held by another payment or refund, here or in another server sharing the directory, is refused.
+    writeFileSync(join(keyDir, `${payer}.busy`), "");
+    const held2 = await call(client, "mortise_x402_refund", { payer });
+    assert.match(held2.text, /in use by another payment or refund.*nothing was sent/);
+    const heldPay = await call(client, "mortise_pay_x402", { url, maxValue: "100000", payer: "key", payerAddress: payer });
+    assert.match(heldPay.text, /in use by another payment or refund.*nothing was sent/);
+    const listed = await call(client, "mortise_x402_keys");
+    assert.equal(listed.value[0].busy, true);
+    rmSync(join(keyDir, `${payer}.busy`));
+    const vaultBefore = await usdg(vault);
+    const refund = await call(client, "mortise_x402_refund", { payer });
+    assert.equal(refund.isError, false, refund.text);
+    assert.equal(refund.value.status, "confirmed");
+    assert.equal(refund.value.refunded.value, "20000");
+    assert.notEqual(JSON.parse(readFileSync(join(keyDir, `${payer}.last`), "utf8")).nonce, held.value.refund.nonce, "the refund is the key's last authorization now");
+    assert.equal((await usdg(vault)) - vaultBefore, 20_000n);
+    assert.equal((await call(client, "mortise_x402_refund", { payer })).value.status, "nothing to refund");
+    const unknown = await call(client, "mortise_x402_refund", { payer: privateKeyToAccount(generatePrivateKey()).address });
+    assert.match(unknown.text, /no payer key/);
+    const keys = await call(client, "mortise_x402_keys");
+    assert.equal(keys.isError, false, keys.text);
+    assert.equal(keys.value.length, 1);
+    assert.equal(keys.value[0].payer, payer);
+    assert.equal(keys.value[0].balance, "0");
+    assert.equal(keys.value[0].lastPayment.open, false, "the refund was collected");
+    assert.equal(keys.value[0].busy, undefined);
+  } finally {
+    await client.close();
+    seller.close();
+  }
+});
+
+test("mortise_quantum_signal reads the Bellwether ladder and this vault's level", async () => {
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent8.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    const s = await call(client, "mortise_quantum_signal");
+    assert.equal(s.isError, false, s.text);
+    assert.ok(s.value.signal >= 0 && s.value.signal <= 3);
+    assert.match(s.value.meaning, new RegExp(`^Level ${s.value.signal}:`));
+    assert.equal(s.value.vault.address, vault);
+    assert.equal(s.value.vault.level, 0);
+  } finally {
+    await client.close();
   }
 });
 

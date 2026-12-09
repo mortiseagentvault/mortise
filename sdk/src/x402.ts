@@ -1,7 +1,23 @@
-import { bytesToHex, getAddress, type Account, type Address, type Chain, type Hex, type PublicClient, type Transport, type WalletClient } from "viem";
+import {
+  bytesToHex,
+  encodeAbiParameters,
+  encodeFunctionData,
+  encodePacked,
+  getAddress,
+  keccak256,
+  toHex,
+  type Account,
+  type Address,
+  type Chain,
+  type Hex,
+  type PublicClient,
+  type Transport,
+  type WalletClient,
+} from "viem";
+import { privateKeyToAccount, sign } from "viem/accounts";
 import { gateAbi } from "./abis.ts";
-import { actions, markets, x402Payment } from "./actions.ts";
-import { mortise } from "./addresses.ts";
+import { actions, markets, x402Payment, x402PayerPayload, type X402PayerPayment } from "./actions.ts";
+import { mortise, x402PayerDeployBlock } from "./addresses.ts";
 import { actionReceipt, sendActions, type ActionReceipt, type SendOptions } from "./agent.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
@@ -66,7 +82,11 @@ export function x402Terms(r: X402Requirement, chainNow: bigint) {
 
 /** The request header that carries a payment funded in the escrow: PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). */
 export function x402Header(required: X402Required, r: X402Requirement, terms: ReturnType<typeof x402Terms>): Record<string, string> {
-  const payload = x402Payment(terms);
+  return x402HeaderFor(required, r, x402Payment(terms));
+}
+
+/** The request header for any exact-scheme payload: PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). */
+export function x402HeaderFor(required: X402Required, r: X402Requirement, payload: unknown): Record<string, string> {
   if (required.x402Version === 1) return { "X-PAYMENT": toBase64(JSON.stringify({ x402Version: 1, scheme: "exact", network: r.network, payload })) };
   const body = { x402Version: required.x402Version, payload, resource: required.resource, accepted: r, ...(required.extensions ? { extensions: required.extensions } : {}) };
   return { "PAYMENT-SIGNATURE": toBase64(JSON.stringify(body)) };
@@ -151,4 +171,291 @@ export async function payX402(
   } catch (err) {
     throw new X402PaymentError(`the payment was funded but sending it failed: ${(err as Error).message}`, terms, err);
   }
+}
+
+/*//////////////////////////////////////////////////////////////
+                         ONE-TIME PAYER KEYS
+//////////////////////////////////////////////////////////////*/
+
+const TRANSFER_WITH_AUTHORIZATION_TYPEHASH = keccak256(
+  toHex("TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"),
+);
+
+const usdg3009Abi = [
+  { type: "function", name: "DOMAIN_SEPARATOR", inputs: [], outputs: [{ type: "bytes32" }], stateMutability: "view" },
+  { type: "function", name: "balanceOf", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "authorizationState", inputs: [{ type: "address" }, { type: "bytes32" }], outputs: [{ type: "bool" }], stateMutability: "view" },
+  {
+    type: "function",
+    name: "transferWithAuthorization",
+    inputs: [
+      { name: "from", type: "address" },
+      { name: "to", type: "address" },
+      { name: "value", type: "uint256" },
+      { name: "validAfter", type: "uint256" },
+      { name: "validBefore", type: "uint256" },
+      { name: "nonce", type: "bytes32" },
+      { name: "signature", type: "bytes" },
+    ],
+    outputs: [],
+    stateMutability: "nonpayable",
+  },
+] as const;
+
+interface Authorization {
+  from: Address;
+  to: Address;
+  value: bigint;
+  validAfter: bigint;
+  validBefore: bigint;
+  nonce: Hex;
+}
+
+/** Signs a USDG TransferWithAuthorization with `key`, under the token's own EIP-712 domain read from the chain. */
+export async function signUsdgAuthorization(client: PublicClient, key: Hex, a: Authorization): Promise<Hex> {
+  const domain = await client.readContract({ address: USDG, abi: usdg3009Abi, functionName: "DOMAIN_SEPARATOR" });
+  const structHash = keccak256(
+    encodeAbiParameters(
+      [{ type: "bytes32" }, { type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "bytes32" }],
+      [TRANSFER_WITH_AUTHORIZATION_TYPEHASH, a.from, a.to, a.value, a.validAfter, a.validBefore, a.nonce],
+    ),
+  );
+  return sign({ hash: keccak256(encodePacked(["bytes2", "bytes32", "bytes32"], ["0x1901", domain, structHash])), privateKey: key, to: "hex" });
+}
+
+/** The USDG a payer key holds and whether a nonce of it was used. */
+export async function x402PayerState(client: PublicClient, payer: Address, nonce?: Hex) {
+  const balance = await client.readContract({ address: USDG, abi: usdg3009Abi, functionName: "balanceOf", args: [payer] });
+  const used = nonce ? await client.readContract({ address: USDG, abi: usdg3009Abi, functionName: "authorizationState", args: [payer, nonce] }) : false;
+  return { balance, used };
+}
+
+/** What x402PayerLimits has read of the vault's listings, kept between calls so each call reads only new blocks. */
+export interface X402PayerScan {
+  scannedTo: bigint;
+  markets: Set<Hex>;
+}
+
+/**
+ * The payees the owner listed for one-time payer payments, with the limit per payment of each, as listed now. Pass
+ * the same `scan` object to later calls to read only the blocks after the last call.
+ */
+export async function x402PayerLimits(client: PublicClient, vault: Address, scan?: X402PayerScan): Promise<{ payee: Address; limit: bigint }[]> {
+  const event = gateAbi.find((e) => e.type === "event" && e.name === "MarketSet") as Extract<(typeof gateAbi)[number], { type: "event"; name: "MarketSet" }>;
+  const head = await client.getBlockNumber({ cacheTime: 0 });
+  const found = new Set(scan?.markets ?? []);
+  // In chunks the RPC accepts.
+  let step = 500_000n;
+  // A later call reads the last 1000 blocks again, in case a node answered behind the head the first time.
+  const from = scan ? scan.scannedTo + 1n - 1000n : x402PayerDeployBlock;
+  for (let start = from < x402PayerDeployBlock ? x402PayerDeployBlock : from; start <= head; ) {
+    const end = start + step - 1n > head ? head : start + step - 1n;
+    try {
+      const logs = await client.getLogs({ address: mortise.gate, event, args: { vault, adapter: mortise.x402Payer }, fromBlock: start, toBlock: end });
+      for (const l of logs) found.add(l.args.market as Hex);
+      start = end + 1n;
+    } catch (err) {
+      if (step <= 1_000n) throw err;
+      step /= 4n;
+    }
+  }
+  // Kept only once the whole range was read.
+  if (scan) {
+    scan.markets = found;
+    scan.scannedTo = head;
+  }
+  const seen = [...found];
+  const listed = await Promise.all(
+    seen.map((m) => client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "isMarket", args: [vault, mortise.x402Payer, m] })),
+  );
+  return seen.filter((_, i) => listed[i]).map((m) => ({ payee: getAddress(`0x${m.slice(-40)}`), limit: BigInt(m) >> 160n }));
+}
+
+/** The smallest limit per payment the owner listed for the payee that covers the price. */
+export async function x402PayerLimitFor(client: PublicClient, vault: Address, terms: { to: Address; value: bigint }, scan?: X402PayerScan): Promise<bigint> {
+  const limits = (await x402PayerLimits(client, vault, scan)).filter((l) => l.payee === getAddress(terms.to) && l.limit >= terms.value);
+  if (limits.length === 0) {
+    throw new Error(`the payee ${terms.to} is not listed for ${terms.value}: the owner lists it with gate.setMarket(mortise.x402Payer, markets.x402PayerLimit(payee, limit), true)`);
+  }
+  return limits.reduce((a, b) => (b.limit < a.limit ? b : a)).limit;
+}
+
+/** The last payment a payer key signed. Until it is collected or its validBefore passes, a server may still collect it. */
+export interface X402PayerLast {
+  nonce: Hex;
+  validBefore: bigint;
+}
+
+/**
+ * Whether a key's last payment can no longer be collected: the server collected it, or its validBefore passed. An
+ * authorization stays valid whatever the key holds, so a key whose last payment is open must not be funded again or
+ * refunded: the open authorization could collect the new funding, or fail the server's collection.
+ */
+export async function x402PayerClosed(client: PublicClient, payer: Address, last: X402PayerLast): Promise<boolean> {
+  const [{ used }, now] = await Promise.all([x402PayerState(client, payer, last.nonce), client.getBlock().then((b) => b.timestamp)]);
+  return used || now >= last.validBefore;
+}
+
+/**
+ * Checks a payment can go through X402PayerAdapter and signs it with `payerKey`: the owner listed the payee with a
+ * limit at or above the price (by default the smallest such limit; `limit` names one, checked as listed), the key
+ * holds no USDG, and its `last` payment is closed. `last` is null only for a key that never signed a payment. Sends
+ * nothing. Record the returned payment's nonce and validBefore as the key's `last` before the vault funds the key.
+ */
+export async function prepareX402Payer(
+  client: PublicClient,
+  vault: Address,
+  terms: ReturnType<typeof x402Terms>,
+  payerKey: Hex,
+  last: X402PayerLast | null,
+  limit?: bigint,
+): Promise<X402PayerPayment> {
+  if (limit === undefined) {
+    limit = await x402PayerLimitFor(client, vault, terms);
+  } else if (
+    limit < terms.value ||
+    !(await client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "isMarket", args: [vault, mortise.x402Payer, markets.x402PayerLimit(terms.to, limit)] }))
+  ) {
+    throw new Error(`the payee ${terms.to} is not listed for ${terms.value} with the limit ${limit}`);
+  }
+  const payer = privateKeyToAccount(payerKey).address;
+  if (last && !(await x402PayerClosed(client, payer, last))) {
+    throw new Error(`the last payment of the payer key ${payer} can still be collected until ${last.validBefore}: reuse the key after then, or use another key`);
+  }
+  if ((await x402PayerState(client, payer)).balance !== 0n) throw new Error(`the payer key ${payer} still holds USDG: refund it first, or use another key`);
+  const signature = await signUsdgAuthorization(client, payerKey, { from: payer, ...terms });
+  return { payer, limit, signature, ...terms };
+}
+
+/** A failure once the payment was signed: `last` is the key's record from then on, funded or not. */
+export class X402PayerError extends Error {
+  readonly payment: X402PayerPayment;
+  readonly last: X402PayerLast;
+  constructor(message: string, payment: X402PayerPayment, cause: unknown) {
+    super(message, { cause });
+    this.name = "X402PayerError";
+    this.payment = payment;
+    this.last = { nonce: payment.nonce, validBefore: payment.validBefore };
+  }
+}
+
+export interface X402PayerResult {
+  status: number;
+  body: string;
+  /** Whether the server collected the payment; if not, x402Refund sends it back to the vault after its validBefore. */
+  collected: boolean;
+  settlement?: Record<string, unknown>;
+  funding: ActionReceipt;
+  payment: X402PayerPayment;
+  /** What a later payment or refund from this key needs. */
+  last: X402PayerLast;
+}
+
+/**
+ * Pays an x402 resource from the vault through a one-time payer key, as the agent, for servers that accept only a
+ * plain key as the payer: reads the 402 answer, signs the server's authorization with the key, has the vault fund
+ * exactly that value at the key, and asks again with the payment. The owner must have listed the payee with
+ * gate.setMarket(mortise.x402Payer, markets.x402PayerLimit(payee, limit), true) and given the agent access to
+ * mortise.x402Payer. Refuses a price above `maxValue` (USDG raw units).
+ *
+ * Store `payerKey` (from generatePrivateKey) before calling: a payment the server does not collect stays with the key,
+ * and a lost key loses it. `last` is the key's last payment, null for a key that never signed one; the key is reused
+ * once that payment is closed and the key holds nothing, as sellers that tie credits and rented machines to the key
+ * (Texel) need. `onSigned` receives the new record before the vault funds the key: store it there, replacing the old
+ * one, so a refund or the next payment never relies on a record older than an open payment. Run one payment per key
+ * at a time.
+ */
+export async function payX402WithKey(
+  client: PublicClient,
+  wallet: Wallet,
+  vault: Address,
+  url: string,
+  o: {
+    init?: RequestInit;
+    maxValue: bigint;
+    payerKey: Hex;
+    last: X402PayerLast | null;
+    onSigned: (last: X402PayerLast) => void | Promise<void>;
+    /** The same object across calls, so each payment reads only the owner's listings since the last one. */
+    scan?: X402PayerScan;
+    send?: SendOptions;
+  },
+): Promise<X402PayerResult> {
+  const first = await fetch(url, o.init);
+  if (first.status !== 402) throw new Error(`expected a 402 answer from ${url}, got ${first.status}`);
+  let body: unknown;
+  try {
+    body = await first.json();
+  } catch {
+    body = undefined;
+  }
+  const required = x402Required(first.headers, body);
+  const r = robinhoodUsdg(required);
+  const terms = x402Terms(r, (await client.getBlock()).timestamp);
+  if (terms.value > o.maxValue) throw new Error(`the price ${terms.value} is above the ${o.maxValue} USDG raw units allowed`);
+  const payment = await prepareX402Payer(client, vault, terms, o.payerKey, o.last, await x402PayerLimitFor(client, vault, terms, o.scan));
+  const last = { nonce: payment.nonce, validBefore: payment.validBefore };
+  await o.onSigned(last);
+  const payer = payment.payer;
+  let funding: ActionReceipt;
+  try {
+    funding = await actionReceipt(client, await sendActions(client, wallet, vault, [actions.x402Payer(payment)], o.send));
+  } catch (err) {
+    throw new X402PayerError(`funding the payment failed or was not confirmed: ${(err as Error).message}`, payment, err);
+  }
+  try {
+    const paid = await fetch(url, { ...o.init, headers: { ...Object.fromEntries(new Headers(o.init?.headers).entries()), ...x402HeaderFor(required, r, x402PayerPayload(payment)) } });
+    const { used } = await x402PayerState(client, payer, terms.nonce);
+    return { status: paid.status, body: await paid.text(), collected: used, settlement: x402Settlement(paid.headers), funding, payment, last };
+  } catch (err) {
+    throw new X402PayerError(`the payment was funded but sending it failed: ${(err as Error).message}`, payment, err);
+  }
+}
+
+/**
+ * Sends everything a payer key holds back to the vault, with a TransferWithAuthorization the key signs and `wallet`
+ * submits (and pays the gas for), once the key's `last` payment is closed (null for a key that never signed one).
+ * The refund is itself an authorization of the key: `onSigned` receives it as the key's new `last` before it is sent;
+ * store it there. Returns undefined when the key holds nothing.
+ */
+export async function x402Refund(
+  client: PublicClient,
+  wallet: Wallet,
+  vault: Address,
+  payerKey: Hex,
+  last: X402PayerLast | null,
+  onSigned: (last: X402PayerLast) => void | Promise<void>,
+) {
+  const call = await x402RefundCall(client, vault, payerKey, last);
+  if (!call) return undefined;
+  await onSigned(call.last);
+  await client.call({ account: wallet.account, to: call.to, data: call.data });
+  const hash = await wallet.sendTransaction({ to: call.to, data: call.data });
+  const receipt = await client.waitForTransactionReceipt({ hash, timeout: 180_000 });
+  if (receipt.status !== "success") throw new Error(`the refund ${hash} reverted`);
+  return { transactionHash: hash, payer: call.payer, value: call.value, last: call.last };
+}
+
+/**
+ * The USDG call that sends everything a payer key holds back to the vault: a TransferWithAuthorization the key signs,
+ * valid for ten minutes, which any account may send, with that authorization as the key's new `last`. Undefined when
+ * the key holds nothing. Refused while the key's `last` payment can still be collected: that authorization would stay
+ * valid after the refund.
+ */
+export async function x402RefundCall(client: PublicClient, vault: Address, payerKey: Hex, last: X402PayerLast | null) {
+  const payer = privateKeyToAccount(payerKey).address;
+  const { balance } = await x402PayerState(client, payer);
+  if (balance === 0n) return undefined;
+  if (last && !(await x402PayerClosed(client, payer, last))) {
+    throw new Error(`the last payment of the payer key ${payer} can still be collected until ${last.validBefore}: refund it after then`);
+  }
+  const now = (await client.getBlock()).timestamp;
+  const auth = { from: payer, to: vault, value: balance, validAfter: now - 600n, validBefore: now + 600n, nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(32))) };
+  const signature = await signUsdgAuthorization(client, payerKey, auth);
+  const data = encodeFunctionData({
+    abi: usdg3009Abi,
+    functionName: "transferWithAuthorization",
+    args: [auth.from, auth.to, auth.value, auth.validAfter, auth.validBefore, auth.nonce, signature],
+  });
+  return { to: USDG, data, payer, value: balance, last: { nonce: auth.nonce, validBefore: auth.validBefore } };
 }
