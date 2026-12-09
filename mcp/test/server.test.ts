@@ -473,10 +473,19 @@ test("mortise_pay_x402 with a one-time key pays a seller that takes only a plain
   const facilitator = new ExactEvmScheme(toFacilitatorEvmSigner(signer));
   const accepted = { scheme: "exact", network: "eip155:4663", amount: "20000", asset: USDG, payTo: payee, maxTimeoutSeconds: 120, extra: { name: "Global Dollar", version: "1" } } as const;
   const resource = { url: "http://127.0.0.1/", description: "test", mimeType: "application/json" };
-  // Answers 402 to every request while `collect` is false, as a seller that never settles.
+  // Answers 402 to every request while `collect` is false, as a seller that never settles, and to the next `refuse`
+  // paid requests, as a seller whose node does not see the funding yet.
   let collect = true;
+  let refuse = 0;
+  let paidRequests = 0;
   const seller: Server = createServer(async (req, res) => {
     const header = req.headers["payment-signature"];
+    if (header) paidRequests++;
+    if (header && refuse > 0) {
+      refuse--;
+      res.writeHead(402);
+      return res.end(JSON.stringify({ error: "invalid_exact_evm_insufficient_balance" }));
+    }
     if (!header || !collect) {
       res.writeHead(402, { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, error: "payment required", resource, accepts: [accepted] }) });
       return res.end("{}");
@@ -518,8 +527,10 @@ test("mortise_pay_x402 with a one-time key pays a seller that takes only a plain
 
     await ownerOp(vault, ownerKey, { kind: "execute", calls: [gate.setMarket(mortise.x402Payer, markets.x402PayerLimit(payee, 50_000n), true)] });
     const before = await usdg(payee);
+    refuse = 1;
     const paid = await call(client, "mortise_pay_x402", { url, maxValue: "100000", payer: "key" });
     assert.equal(paid.isError, false, paid.text);
+    assert.equal(paidRequests, 2, "refused once, then the same payment collected");
     assert.equal(paid.value.status, "confirmed");
     assert.deepEqual(paid.value.executed.map((e: { adapter: string }) => e.adapter), ["x402Payer"]);
     assert.equal(paid.value.payment.status, 200, paid.text);

@@ -81,11 +81,19 @@ async function seller(payTo: Address) {
   const facilitator = new ExactEvmScheme(toFacilitatorEvmSigner(signer));
   const accepted = { scheme: "exact", network: "eip155:4663", amount: PRICE.toString(), asset: USDG, payTo, maxTimeoutSeconds: 120, extra: { name: "Global Dollar", version: "1" } } as const;
   const resource = { url: "http://127.0.0.1/", description: "test", mimeType: "application/json" };
+  // Paid requests to answer 402 before verifying, as a facilitator whose node does not see the funding yet.
+  const state = { refuse: 0, paidRequests: 0 };
   const server = createServer(async (req, res) => {
     const header = req.headers["payment-signature"];
     if (!header) {
       res.writeHead(402, { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, error: "payment required", resource, accepts: [accepted] }) });
       return res.end("{}");
+    }
+    state.paidRequests++;
+    if (state.refuse > 0) {
+      state.refuse--;
+      res.writeHead(402);
+      return res.end(JSON.stringify({ error: "invalid_exact_evm_insufficient_balance" }));
     }
     const payload = decodePaymentSignatureHeader(header as string);
     const verify = await facilitator.verify(payload, accepted);
@@ -94,7 +102,7 @@ async function seller(payTo: Address) {
     res.end(JSON.stringify({ verify }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, close: () => server.close() };
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, state, close: () => server.close() };
 }
 
 test("the payee and limit market matches the adapter's", async () => {
@@ -149,10 +157,14 @@ test("payX402WithKey pays a seller that takes only a plain key, from a key the v
     assert.equal((await x402PayerState(f.client, paid.payment.payer)).balance, 0n, "the key is empty again");
 
     // The same key pays again once its last payment was collected, as a seller that ties credits to the paying key
-    // needs.
+    // needs. The seller refuses the first two paid requests, as one whose node is behind: the same payment is sent again.
+    s.state.refuse = 2;
+    const requestsBefore = s.state.paidRequests;
     const again = await pay();
     assert.equal(again.payment.payer, paid.payment.payer);
     assert.equal(again.collected, true);
+    assert.equal(again.status, 200);
+    assert.equal(s.state.paidRequests - requestsBefore, 3, "two refusals, then the same payment collected");
     assert.deepEqual(record, again.last);
 
     // Dust from anyone blocks the key until it is swept back to the vault, which a collected payment allows at once.

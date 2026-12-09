@@ -30,7 +30,8 @@ borrowing under a listed ceiling), Aave v3, Lista Lending, ERC-4626, Beefy, Pend
 Across, LayerZero and Chainlink CCIP; Lighter margin; the vault's ERC-8004 identity; WETH, listed transfers
 and family transfers. Amounts are integer strings in the token's smallest unit.
 
-`mortise_pay_x402` refuses a price above the `maxValue` the agent gives. By default it pays through the escrow,
+`mortise_pay_x402` refuses a price above the `maxValue` the agent gives. While the seller still answers 402 and
+the payment is open, the same payment is sent again after 1, 2 and 4 seconds; it settles at most once. By default it pays through the escrow,
 for sellers whose x402 facilitator accepts a contract payer (ERC-1271), as the official x402 facilitator does.
 With `payer: "key"` it pays from a one-time key that the vault funds with exactly the price, for sellers that
 settle only payments signed by a plain key. The owner lists such a seller with a limit per payment

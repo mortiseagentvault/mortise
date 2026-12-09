@@ -113,6 +113,34 @@ export function x402Collected(client: PublicClient, nonce: Hex): Promise<boolean
   });
 }
 
+/**
+ * Sends a paid request. While the server answers 402 and the payment is still open (not collected, its validBefore
+ * more than 10 seconds away), sends the same request again after 1, 2 and 4 seconds: a facilitator whose node is a few
+ * blocks behind may not see the funding yet. The authorization settles at most once, so a repeat cannot pay twice.
+ * `init.body`, if any, must be a string, so it can be sent again. `o.until` (milliseconds, as Date.now) is when the
+ * caller stops waiting: no request is sent again after it.
+ */
+export async function x402SendPaid(
+  url: string,
+  init: RequestInit,
+  collected: () => Promise<boolean>,
+  validBefore: bigint,
+  o: { delaysMs?: number[]; until?: number } = {},
+) {
+  const delaysMs = o.delaysMs ?? [1_000, 2_000, 4_000];
+  for (let i = 0; ; i++) {
+    const response = await fetch(url, init);
+    const body = await response.text();
+    const done = await collected();
+    const wait = delaysMs[i];
+    const at = wait === undefined ? 0 : Date.now() + wait;
+    if (response.status !== 402 || done || wait === undefined || BigInt(Math.floor(at / 1000)) + 10n >= validBefore || (o.until !== undefined && at >= o.until)) {
+      return { response, body, collected: done, attempts: i + 1 };
+    }
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
+
 /** A failure after the payment's terms were fixed: `terms.nonce` is what x402Escrow.reclaim needs if it was funded. */
 export class X402PaymentError extends Error {
   readonly terms: ReturnType<typeof x402Terms>;
@@ -166,8 +194,9 @@ export async function payX402(
     throw new X402PaymentError(`funding the payment failed or was not confirmed: ${(err as Error).message}`, terms, err);
   }
   try {
-    const paid = await fetch(url, { ...o.init, headers: { ...Object.fromEntries(new Headers(o.init?.headers).entries()), ...x402Header(required, r, terms) } });
-    return { status: paid.status, body: await paid.text(), collected: await x402Collected(client, terms.nonce), settlement: x402Settlement(paid.headers), funding, terms };
+    const init = { ...o.init, headers: { ...Object.fromEntries(new Headers(o.init?.headers).entries()), ...x402Header(required, r, terms) } };
+    const paid = await x402SendPaid(url, init, () => x402Collected(client, terms.nonce), terms.validBefore);
+    return { status: paid.response.status, body: paid.body, collected: paid.collected, settlement: x402Settlement(paid.response.headers), funding, terms };
   } catch (err) {
     throw new X402PaymentError(`the payment was funded but sending it failed: ${(err as Error).message}`, terms, err);
   }
@@ -404,9 +433,9 @@ export async function payX402WithKey(
     throw new X402PayerError(`funding the payment failed or was not confirmed: ${(err as Error).message}`, payment, err);
   }
   try {
-    const paid = await fetch(url, { ...o.init, headers: { ...Object.fromEntries(new Headers(o.init?.headers).entries()), ...x402HeaderFor(required, r, x402PayerPayload(payment)) } });
-    const { used } = await x402PayerState(client, payer, terms.nonce);
-    return { status: paid.status, body: await paid.text(), collected: used, settlement: x402Settlement(paid.headers), funding, payment, last };
+    const init = { ...o.init, headers: { ...Object.fromEntries(new Headers(o.init?.headers).entries()), ...x402HeaderFor(required, r, x402PayerPayload(payment)) } };
+    const paid = await x402SendPaid(url, init, async () => (await x402PayerState(client, payer, payment.nonce)).used, payment.validBefore);
+    return { status: paid.response.status, body: paid.body, collected: paid.collected, settlement: x402Settlement(paid.response.headers), funding, payment, last };
   } catch (err) {
     throw new X402PayerError(`the payment was funded but sending it failed: ${(err as Error).message}`, payment, err);
   }

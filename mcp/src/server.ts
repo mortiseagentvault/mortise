@@ -34,6 +34,7 @@ import {
   x402PayerState,
   x402RefundCall,
   x402Required,
+  x402SendPaid,
   x402Settlement,
   x402Terms,
   prepareX402Payer,
@@ -93,6 +94,8 @@ const SEND_DEADLINE_MS = 30_000;
 const MIN_SEND_MS = 10_000;
 // An x402 price is read before the write starts, inside the same budget.
 const QUOTE_DEADLINE_MS = 10_000;
+// An x402 payment is not sent again after this, so the answer the host gets is from the last request sent.
+const resendUntil = (arrived: number) => arrived + WRITE_BUDGET_MS - 8_000;
 
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const actionList = z.array(actionSchema).min(1).max(16);
@@ -488,10 +491,9 @@ export function createServer(c: Connection, hide: (s: string) => string) {
           extra.signal,
           async () => {
             const p = payment!;
-            const paid = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...x402HeaderFor(required, r, x402PayerPayload(p)) } });
-            const text = await paid.text();
-            const { used } = await x402PayerState(c.client, p.payer, p.nonce);
-            return { payment: { status: paid.status, body: text.slice(0, 4000), collected: used, settlement: x402Settlement(paid.headers) } };
+            const headers = { ...(init.headers as Record<string, string> | undefined), ...x402HeaderFor(required, r, x402PayerPayload(p)) };
+            const paid = await x402SendPaid(url, { ...init, headers }, async () => (await x402PayerState(c.client, p.payer, p.nonce)).used, p.validBefore, { until: resendUntil(arrived) });
+            return { payment: { status: paid.response.status, body: paid.body.slice(0, 4000), collected: paid.collected, settlement: x402Settlement(paid.response.headers) } };
           },
           { refund },
           arrived,
@@ -502,9 +504,9 @@ export function createServer(c: Connection, hide: (s: string) => string) {
         (o) => sendGate({ kind: "execute", vault: c.vault, actions: [sdkActions.x402(terms)] }, o),
         extra.signal,
         async () => {
-          const paid = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...x402Header(required, r, terms) } });
-          const text = await paid.text();
-          return { payment: { status: paid.status, body: text.slice(0, 4000), collected: await x402Collected(c.client, terms.nonce), settlement: x402Settlement(paid.headers) } };
+          const headers = { ...(init.headers as Record<string, string> | undefined), ...x402Header(required, r, terms) };
+          const paid = await x402SendPaid(url, { ...init, headers }, () => x402Collected(c.client, terms.nonce), terms.validBefore, { until: resendUntil(arrived) });
+          return { payment: { status: paid.response.status, body: paid.body.slice(0, 4000), collected: paid.collected, settlement: x402Settlement(paid.response.headers) } };
         },
         { reclaim },
         arrived,
