@@ -52,10 +52,12 @@ contract MortiseFeeBurnForkTest is Test {
     address internal constant LIVE_VAULT = 0x63dE6BE34BffaE67d1b7CabAE5817Da3F9E74066;
     // The deployment's owner and research vault, as approved: the operator wallet and a born-locked vault.
     address internal constant FEE_OWNER = 0x3479aD05eA7f405859F0835ACba7016DeEEbBb64;
-    // The owner now: the operator wallet handed both contracts over, in two steps, to this vault, born locked.
-    address internal constant ADMIN_VAULT = 0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4;
+    // The owner now: the operator wallet handed both contracts over, in two steps, to a vault born on the first
+    // lock, which handed them, in two steps, to this vault, born on Lock v2 with HSS and SLH-DSA.
+    address internal constant ADMIN_VAULT = 0xf2c7a012FC08f1643B238D3B26FbE3EA7F5dA50C;
     address internal constant RESEARCH_VAULT = 0x3f24f8f94e051f329fCaaA8435C28232003a73bB;
     address internal constant QUANTUM_CHECK = 0x92d006B925556335FfF36A5169B254E8E8692941;
+    address internal constant LOCK_V2_CHECK = 0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0;
 
     MortiseFeeSplitter internal splitter;
     MortiseBuybackBurner internal burner;
@@ -407,7 +409,7 @@ contract MortiseFeeBurnForkTest is Test {
         uint256 ethHeld = address(liveBurner).balance;
         vm.recordLogs();
         assertEq(liveBurner.owner(), ADMIN_VAULT, "the burner belongs to the admin vault");
-        assertTrue(IQuantumCheck(QUANTUM_CHECK).isLocked(ADMIN_VAULT), "the admin vault is locked");
+        assertTrue(IQuantumCheck(LOCK_V2_CHECK).isLocked(ADMIN_VAULT), "the admin vault is locked");
         vm.prank(FEE_OWNER);
         vm.expectRevert(MortiseBuybackBurner.NotOwner.selector);
         liveBurner.buyAndBurn(ethHeld, 1);

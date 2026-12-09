@@ -411,12 +411,13 @@ blocks 131087713 to 131087750, Lock v2 with its SLH-DSA verifier, check and tank
 132903213 to 132903221, all by the same script. The deposit router's fees go to the fee
 splitter `0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`. The router was deployed to
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and the fee splitter and buyback burner to
-`0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three have since been handed over, in two steps, to the admin
-vault `0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4`, born locked, so every owner command needs its wallet key and
-its post-quantum key. The router was deployed with the fee recipient `0x3c631944b878276B21971bDc6533511138dC3070`,
-which is part of its address, so the script still takes that value. Run again with the router owner and fee
-recipient the router was deployed with, the script deploys nothing; with any other values it stops before sending
-anything:
+`0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three were handed over, in two steps, to a first admin vault
+born locked, and on 9 December 2026, again in two steps, to the admin vault
+`0xf2c7a012FC08f1643B238D3B26FbE3EA7F5dA50C`, born on Lock v2 with both HSS and SLH-DSA, so every owner command
+needs its wallet key and both post-quantum keys. The router was deployed with the fee recipient
+`0x3c631944b878276B21971bDc6533511138dC3070`, which is part of its address, so the script still takes that value.
+Run again with the router owner and fee recipient the router was deployed with, the script deploys nothing; with any
+other values it stops before sending anything:
 
 ```bash
 MORTISE_ROUTER_OWNER=<owner> MORTISE_FEE_RECIPIENT=<recipient> \

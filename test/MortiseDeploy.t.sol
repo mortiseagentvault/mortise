@@ -44,9 +44,12 @@ interface IGateOf {
 /// the others, Safe7579 at its canonical address, a vault created through the deployed factory, and a second run
 /// that changes nothing.
 contract MortiseDeployForkTest is Test {
-    // The live burner and splitter were deployed to the operator wallet, which handed them over, in two steps, to
-    // this vault, born locked. Here the burner is the live one; the splitter is a new one tied to this test's router.
-    address internal constant ADMIN_VAULT = 0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4;
+    // The live burner and splitter were deployed to the operator wallet, which handed them over, in two steps, to a
+    // vault born on the first lock, and that vault handed them, in two steps, to this one, born on Lock v2 with HSS
+    // and SLH-DSA. Here the burner is the live one; the splitter is a new one tied to this test's router.
+    address internal constant ADMIN_VAULT = 0xf2c7a012FC08f1643B238D3B26FbE3EA7F5dA50C;
+    // The first admin vault, still locked on the first lock.
+    address internal constant FIRST_LOCK_VAULT = 0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4;
 
     MortiseDeploy internal script;
     address internal owner;
@@ -196,7 +199,7 @@ contract MortiseDeployForkTest is Test {
         );
         assertEq(liveSplitter.owner(), ADMIN_VAULT, "live splitter owner");
         assertEq(liveSplitter.pendingOwner(), address(0), "live splitter handover done");
-        assertTrue(check.isLocked(ADMIN_VAULT), "the owner is a locked vault");
+        assertTrue(MortiseQuantumCheckV2(d.lockV2Check).isLocked(ADMIN_VAULT), "the owner is a locked vault");
     }
 
     /// @dev Stage 11: agent leases, exit tanks, co-signed quantum agents and the restore counter, wired to the
@@ -220,7 +223,7 @@ contract MortiseDeployForkTest is Test {
     }
 
     /// @dev Lock v2 next to the first lock: its verifier, Setup, Factory, check and tanks, a vault born on it, and the
-    /// live admin vault (first lock) accepted as its guardian through the first check.
+    /// first admin vault (first lock) accepted as its guardian through the first check.
     function test_DeploysLockV2Wired() public {
         MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
         assertEq(SlhDsaVerifier(d.slhDsa128s).SIGNATURE_BYTES(), 7856, "SLH-DSA-SHA2-128s");
@@ -249,9 +252,9 @@ contract MortiseDeployForkTest is Test {
         address vault = MortiseFactory(d.lockV2Factory).createVault(abi.encode(members, uint256(1), pq), 1);
         assertTrue(check.isLocked(vault), "born locked on lock v2");
 
-        assertTrue(MortiseQuantumCheck(d.quantumCheck).isLocked(ADMIN_VAULT), "the admin vault, first lock");
+        assertTrue(MortiseQuantumCheck(d.quantumCheck).isLocked(FIRST_LOCK_VAULT), "the first admin vault, first lock");
         address[] memory guardians = new address[](1);
-        guardians[0] = ADMIN_VAULT;
+        guardians[0] = FIRST_LOCK_VAULT;
         vm.prank(vault);
         lockV2.setGuardians(guardians, 1, 7 days);
         assertTrue(check.isLocked(vault), "guarded by a first-lock vault");
