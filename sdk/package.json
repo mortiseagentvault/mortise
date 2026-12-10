@@ -1,6 +1,6 @@
 {
   "name": "@mortiseagentvault/sdk",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "TypeScript SDK for Mortise, the non-custodial vault for AI agents on Robinhood Chain.",
   "license": "MIT",
   "keywords": [

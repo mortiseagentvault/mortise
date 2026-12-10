@@ -102,7 +102,7 @@ const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
 export function createServer(c: Connection, hide: (s: string) => string) {
-  const server = new McpServer({ name: "mortise", version: "0.6.0" });
+  const server = new McpServer({ name: "mortise", version: "0.6.1" });
 
   // An ECDSA agent sends from its own key, through its lease when it has one. A quantum agent signs with its
   // hash-based key and its relayer sends.

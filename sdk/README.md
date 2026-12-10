@@ -163,6 +163,10 @@ console.log(paid.status, paid.collected, paid.settlement);
 While the seller still answers 402 and the payment is open, as a facilitator whose node does not see the
 funding yet would, the same payment is sent again after 1, 2 and 4 seconds (`x402SendPaid`, also used by
 `payX402WithKey`); it settles at most once.
+A payment stays valid until the seller's `maxTimeoutSeconds`, at most an hour. A seller that collects only
+once its work is verified names `extra.minValidSeconds`; its payment then stays valid for its
+`maxTimeoutSeconds` and at least five minutes past its `minValidSeconds`, up to the day the contracts allow.
+A seller whose minValidSeconds does not fit in that day is refused before anything is paid.
 The seller's facilitator must accept a contract payer, as the official `@x402/evm` facilitator does. A
 payment the seller never collects goes back to the vault after its deadline with `x402Escrow.reclaim(nonce)`,
 which anyone may send. A failure after the payment's terms are fixed throws an `X402PaymentError` whose
