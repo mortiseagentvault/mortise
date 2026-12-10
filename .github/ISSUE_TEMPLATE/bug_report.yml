@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in the contracts, the SDK, the MCP server or the app does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Security issues go through a private security advisory, not this form.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Contracts
+        - SDK (@mortiseagentvault/sdk)
+        - MCP server (@mortiseagentvault/mcp)
+        - App
+        - Docs
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or address
+      description: Package version, or the contract and vault addresses involved.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Include the transaction hash or the error message, if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What was expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of calls or commands that shows the problem.
+    validations:
+      required: true

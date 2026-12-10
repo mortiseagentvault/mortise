@@ -1,0 +1,22 @@
+name: Feature request
+description: A module, an integration or a change to the SDK or the MCP server.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What an agent or an owner needs to do
+      description: The task, and why the current modules and tools do not cover it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Contracts, protocols or tools involved, with addresses on Robinhood Chain where they exist.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
