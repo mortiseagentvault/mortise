@@ -16,6 +16,7 @@ import {AaveV3Adapter} from "../src/adapters/AaveV3Adapter.sol";
 import {LayerZeroOftAdapter} from "../src/adapters/LayerZeroOftAdapter.sol";
 import {X402Adapter} from "../src/adapters/X402Adapter.sol";
 import {X402PayerAdapter} from "../src/adapters/X402PayerAdapter.sol";
+import {MortiseCallAdapter, MortiseCallAdapterFactory, CallSpec} from "../src/adapters/MortiseCallAdapter.sol";
 import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
 import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
@@ -288,6 +289,23 @@ contract MortiseDeployForkTest is Test {
         assertEq(payer.TOKEN(), script.USDG(), "payer token");
         assertEq(payer.rules().length, 1, "one rule");
         assertEq(payer.rules()[0].target, script.USDG(), "rule target");
+    }
+
+    /// @dev The call adapter factory reads the deployed Gate, and every adapter it creates holds that Gate.
+    function test_DeploysCallAdapterFactoryWired() public {
+        MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
+        MortiseCallAdapterFactory adapters = MortiseCallAdapterFactory(d.callAdapters);
+        // The live Gate keeps its address, so the factory lands at the same address on every run.
+        assertEq(d.callAdapters, 0x10cB6863B1D882076eA14D936500e9308074F5f5, "the factory's address");
+        assertEq(adapters.GATE(), d.gate, "factory gate");
+        CallSpec[] memory specs = new CallSpec[](1);
+        specs[0].target = script.USDG();
+        specs[0].selector = bytes4(keccak256("decimals()"));
+        address predicted = adapters.predict(specs, new address[](0), bytes32("deploy test"));
+        address adapter = adapters.create(specs, new address[](0), bytes32("deploy test"));
+        assertEq(adapter, predicted, "created where predicted");
+        assertTrue(adapters.isAdapter(adapter), "marked as the factory's");
+        assertEq(MortiseCallAdapter(adapter).GATE(), d.gate, "adapter gate");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault

@@ -52,6 +52,7 @@ import {MorphoBorrowAdapter} from "../src/adapters/MorphoBorrowAdapter.sol";
 import {Erc8004Adapter} from "../src/adapters/Erc8004Adapter.sol";
 import {X402Adapter} from "../src/adapters/X402Adapter.sol";
 import {X402PayerAdapter} from "../src/adapters/X402PayerAdapter.sol";
+import {MortiseCallAdapterFactory} from "../src/adapters/MortiseCallAdapter.sol";
 import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
 import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
@@ -176,6 +177,7 @@ contract MortiseDeploy is Script {
         address creatorFeeSplitter;
         address bellwetherGuard;
         address x402Payer;
+        address callAdapters;
     }
 
     error DeployFailed(address expected);
@@ -233,6 +235,8 @@ contract MortiseDeploy is Script {
         _deployBellwether(d);
         // x402 for servers that accept only a plain key as the payer.
         d.x402Payer = _create2(abi.encodePacked(type(X402PayerAdapter).creationCode, abi.encode(d.gate, USDG)));
+        // Call adapters: a fixed list of functions a protocol's keeper may call, one instance per list.
+        d.callAdapters = _create2(abi.encodePacked(type(MortiseCallAdapterFactory).creationCode, abi.encode(d.gate)));
     }
 
     /// @dev Mortise Bellwether: the ladder (its pot), the splitter that becomes the creator fee recipient of MORTISE
