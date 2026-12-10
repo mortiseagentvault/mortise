@@ -81,7 +81,8 @@
     "bellwetherLadder": "0x3cb48f8712f0b2D3f764D3938Cf0B799207b1574",
     "creatorFeeSplitter": "0x51d018309F52f19a026E53B02e69E3f031Eb1635",
     "bellwetherGuard": "0x62DE43077C5Fb42a373Fe1a46d725012a914E29A",
-    "x402Payer": "0x5560b2792462523aa8574E896437Da5EbEd20A1C"
+    "x402Payer": "0x5560b2792462523aa8574E896437Da5EbEd20A1C",
+    "callAdapters": "0x10cB6863B1D882076eA14D936500e9308074F5f5"
   },
   "added": [
     {
@@ -186,6 +187,14 @@
       "lastBlock": 133440185,
       "contracts": [
         "x402Payer"
+      ]
+    },
+    {
+      "commit": "ce9700e",
+      "firstBlock": 134520342,
+      "lastBlock": 134520342,
+      "contracts": [
+        "callAdapters"
       ]
     }
   ]
