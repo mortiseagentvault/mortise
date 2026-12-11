@@ -53,6 +53,8 @@ import {Erc8004Adapter} from "../src/adapters/Erc8004Adapter.sol";
 import {X402Adapter} from "../src/adapters/X402Adapter.sol";
 import {X402PayerAdapter} from "../src/adapters/X402PayerAdapter.sol";
 import {MortiseCallAdapterFactory} from "../src/adapters/MortiseCallAdapter.sol";
+import {MortiseCallAdapterFactoryV2} from "../src/adapters/MortiseCallAdapterV2.sol";
+import {OneInchAdapterV2} from "../src/adapters/OneInchAdapterV2.sol";
 import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
 import {MortiseQuantumAgentFactory} from "../src/MortiseQuantumAgent.sol";
@@ -60,6 +62,7 @@ import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
 import {MortiseFeeSplitter} from "../src/MortiseFeeSplitter.sol";
 import {MortiseBuybackBurner} from "../src/MortiseBuybackBurner.sol";
 import {MortiseAgentLeaseFactory} from "../src/MortiseAgentLease.sol";
+import {MortiseAgentLeaseFactoryV2} from "../src/MortiseAgentLeaseV2.sol";
 import {MortiseExitTanks} from "../src/MortiseExitTanks.sol";
 import {MortiseCosignedAgentFactory} from "../src/MortiseCosignedAgent.sol";
 import {MortiseRestoreCounter} from "../src/MortiseRestoreCounter.sol";
@@ -178,6 +181,9 @@ contract MortiseDeploy is Script {
         address bellwetherGuard;
         address x402Payer;
         address callAdapters;
+        address oneInchV2;
+        address agentLeasesV2;
+        address callAdaptersV2;
     }
 
     error DeployFailed(address expected);
@@ -237,6 +243,38 @@ contract MortiseDeploy is Script {
         d.x402Payer = _create2(abi.encodePacked(type(X402PayerAdapter).creationCode, abi.encode(d.gate, USDG)));
         // Call adapters: a fixed list of functions a protocol's keeper may call, one instance per list.
         d.callAdapters = _create2(abi.encodePacked(type(MortiseCallAdapterFactory).creationCode, abi.encode(d.gate)));
+        _deployReviewFixes(d);
+    }
+
+    /// @dev From the internal review of 11 Dec 2026: 1inch through swap() only, leases whose trigger also needs the
+    /// Gate to name them, and call adapters that refuse the Mortise contracts above as targets.
+    function _deployReviewFixes(Deployment memory d) internal {
+        d.oneInchV2 = _create2(abi.encodePacked(type(OneInchAdapterV2).creationCode, abi.encode(d.gate)));
+        d.agentLeasesV2 = _create2(abi.encodePacked(type(MortiseAgentLeaseFactoryV2).creationCode, abi.encode(d.gate)));
+        d.callAdaptersV2 = _create2(
+            abi.encodePacked(type(MortiseCallAdapterFactoryV2).creationCode, abi.encode(d.gate, _mortiseContracts(d)))
+        );
+    }
+
+    /// @dev Every address set in `d` so far, in field order, except the buyback burner and the fee splitter: a vault
+    /// that owns them may run their keeper calls through a call adapter, and their ownership handover is refused by
+    /// selector. The struct holds only addresses, one word each.
+    function _mortiseContracts(Deployment memory d) internal pure returns (address[] memory list) {
+        bytes memory fields = abi.encode(d);
+        uint256 n = fields.length / 32;
+        list = new address[](n);
+        uint256 k = 0;
+        for (uint256 i; i < n; ++i) {
+            bytes32 word;
+            assembly ("memory-safe") {
+                word := mload(add(add(fields, 32), mul(i, 32)))
+            }
+            address a = address(uint160(uint256(word)));
+            if (a != address(0) && a != d.burner && a != d.feeSplitter) list[k++] = a;
+        }
+        assembly ("memory-safe") {
+            mstore(list, k)
+        }
     }
 
     /// @dev Mortise Bellwether: the ladder (its pot), the splitter that becomes the creator fee recipient of MORTISE

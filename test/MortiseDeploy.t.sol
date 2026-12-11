@@ -17,6 +17,8 @@ import {LayerZeroOftAdapter} from "../src/adapters/LayerZeroOftAdapter.sol";
 import {X402Adapter} from "../src/adapters/X402Adapter.sol";
 import {X402PayerAdapter} from "../src/adapters/X402PayerAdapter.sol";
 import {MortiseCallAdapter, MortiseCallAdapterFactory, CallSpec} from "../src/adapters/MortiseCallAdapter.sol";
+import {MortiseCallAdapterV2, MortiseCallAdapterFactoryV2} from "../src/adapters/MortiseCallAdapterV2.sol";
+import {OneInchAdapterV2} from "../src/adapters/OneInchAdapterV2.sol";
 import {MortiseX402Escrow} from "../src/MortiseX402Escrow.sol";
 import {MortiseQuantumLock} from "../src/MortiseQuantumLock.sol";
 import {MortiseQuantumCheck} from "../src/MortiseQuantumCheck.sol";
@@ -25,6 +27,7 @@ import {MortiseGasTanks} from "../src/MortiseGasTanks.sol";
 import {MortiseFeeSplitter} from "../src/MortiseFeeSplitter.sol";
 import {MortiseBuybackBurner} from "../src/MortiseBuybackBurner.sol";
 import {MortiseAgentLeaseFactory} from "../src/MortiseAgentLease.sol";
+import {MortiseAgentLeaseFactoryV2} from "../src/MortiseAgentLeaseV2.sol";
 import {MortiseExitTanks} from "../src/MortiseExitTanks.sol";
 import {MortiseCosignedAgentFactory} from "../src/MortiseCosignedAgent.sol";
 import {MortiseRestoreCounter} from "../src/MortiseRestoreCounter.sol";
@@ -306,6 +309,85 @@ contract MortiseDeployForkTest is Test {
         assertEq(adapter, predicted, "created where predicted");
         assertTrue(adapters.isAdapter(adapter), "marked as the factory's");
         assertEq(MortiseCallAdapter(adapter).GATE(), d.gate, "adapter gate");
+    }
+
+    /// @dev From the internal review of 11 Dec 2026: the second 1inch adapter, lease factory and call adapter
+    /// factory, wired to the Gate, with every contract deployed before the call adapter factory reserved but the
+    /// buyback burner and the fee splitter, whose keeper calls a vault that owns them may run through an adapter.
+    function test_DeploysReviewFixesWired() public {
+        MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
+        assertEq(OneInchAdapterV2(d.oneInchV2).GATE(), d.gate, "1inch gate");
+        assertGt(OneInchAdapterV2(d.oneInchV2).ROUTER().code.length, 0, "1inch router live");
+        assertEq(MortiseAgentLeaseFactoryV2(d.agentLeasesV2).GATE(), d.gate, "lease factory gate");
+
+        MortiseCallAdapterFactoryV2 adapters = MortiseCallAdapterFactoryV2(d.callAdaptersV2);
+        assertEq(adapters.GATE(), d.gate, "call adapter factory gate");
+        address[] memory reserved = adapters.reservedTargets();
+        bytes memory fields = abi.encode(d);
+        uint256 n = fields.length / 32;
+        assertEq(reserved.length, n - 3, "every field but the burner, the fee splitter and the factory itself");
+        uint256 k;
+        for (uint256 i; i < n - 1; ++i) {
+            bytes32 word;
+            assembly ("memory-safe") {
+                word := mload(add(add(fields, 32), mul(i, 32)))
+            }
+            address a = address(uint160(uint256(word)));
+            assertTrue(a != address(0), "every field is set");
+            if (a == d.burner || a == d.feeSplitter) {
+                assertFalse(adapters.isReserved(a), "left out on purpose");
+                continue;
+            }
+            assertEq(reserved[k++], a, "in field order");
+            assertTrue(adapters.isReserved(a), "marked reserved");
+        }
+        assertEq(k, reserved.length, "nothing else listed");
+        assertEq(reserved[k - 1], d.agentLeasesV2, "the last one is the new lease factory");
+        assertTrue(adapters.isReserved(d.router), "the deposit router stays reserved");
+        assertFalse(adapters.isReserved(d.callAdaptersV2), "the factory itself is not listed");
+
+        CallSpec[] memory specs = new CallSpec[](1);
+        specs[0].target = script.USDG();
+        specs[0].selector = bytes4(keccak256("decimals()"));
+        address adapter = adapters.create(specs, new address[](0), bytes32("deploy test"));
+        assertTrue(adapters.isAdapter(adapter), "marked as the factory's");
+        assertEq(MortiseCallAdapterV2(adapter).GATE(), d.gate, "adapter gate");
+
+        // A keeper of the burner: the owner-only buyback can be listed, the ownership handover cannot.
+        specs[0].target = d.burner;
+        specs[0].selector = MortiseBuybackBurner.buyAndBurn.selector;
+        specs[0].words = 2;
+        address keeper = adapters.create(specs, new address[](0), bytes32("burner keeper"));
+        assertTrue(adapters.isAdapter(keeper), "burner keeper created");
+        specs[0].selector = MortiseBuybackBurner.transferOwnership.selector;
+        specs[0].words = 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MortiseCallAdapterV2.RefusedSelector.selector, MortiseBuybackBurner.transferOwnership.selector
+            )
+        );
+        adapters.create(specs, new address[](0), bytes32("burner keeper"));
+        specs[0].words = 0;
+        specs[0].selector = bytes4(keccak256("decimals()"));
+
+        // Instances made for one vault by the live factories: a lease naming the Gate, and tanks whose factory is
+        // reserved.
+        address probe = makeAddr("probe vault");
+        address lease = MortiseAgentLeaseFactory(d.agentLeases)
+            .create(probe, makeAddr("operator"), 1, 1 days, 7 days, keccak256("anchor"), 0);
+        address[6] memory refused = [
+            d.gate,
+            d.x402Escrow,
+            d.oneInchV2,
+            lease,
+            MortiseGasTanks(d.gasTanksV2).createTank(probe),
+            MortiseExitTanks(d.exitTanksV2).createTank(probe)
+        ];
+        for (uint256 i; i < refused.length; ++i) {
+            specs[0].target = refused[i];
+            vm.expectRevert(abi.encodeWithSelector(MortiseCallAdapterV2.ReservedTarget.selector, refused[i]));
+            adapters.create(specs, new address[](0), bytes32("deploy test"));
+        }
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault
