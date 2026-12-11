@@ -85,7 +85,8 @@
     "callAdapters": "0x10cB6863B1D882076eA14D936500e9308074F5f5",
     "oneInchV2": "0x5acEF57eE53aeb5Ba8C74CfdC2897Fe5d8dF2096",
     "agentLeasesV2": "0xbA4441168557a3feA0897b897A00A8F0333791C8",
-    "callAdaptersV2": "0xaeBed45522ed82333Def55E4eB530948039391F5"
+    "callAdaptersV2": "0xaeBed45522ed82333Def55E4eB530948039391F5",
+    "lockV2CheckV2": "0x7E10Eb55c35FA565A0aDE2F0D88592358e9E9ecc"
   },
   "added": [
     {
@@ -208,6 +209,14 @@
         "oneInchV2",
         "agentLeasesV2",
         "callAdaptersV2"
+      ]
+    },
+    {
+      "commit": "842d700",
+      "firstBlock": 135640344,
+      "lastBlock": 135640344,
+      "contracts": [
+        "lockV2CheckV2"
       ]
     }
   ]

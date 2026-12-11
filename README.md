@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
-  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-76%20contracts%20verified-5E5CE6" alt="76 contracts verified on Sourcify"></a>
+  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-77%20contracts%20verified-5E5CE6" alt="77 contracts verified on Sourcify"></a>
   <a href="#the-post-quantum-lock"><img src="https://img.shields.io/badge/post--quantum-HSS%20%2B%20SLH--DSA-5E5CE6" alt="Post-quantum: HSS (NIST SP 800-208) and SLH-DSA (FIPS 205)"></a>
   <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-10142E" alt="ERC-7579"></a>
   <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-131%20checks%20passing-5E5CE6" alt="Halmos: 131 checks passing"></a>
@@ -56,7 +56,7 @@ A Lock v2 vault can change its scheme later without moving the funds.
 - **Built for agents.** An agent acts through the MCP server or the TypeScript SDK with its own key and never
   holds the owner's. One policy engine, the Mortise Gate, checks every action it takes against the owner's
   settings and limits, and anything outside them fails as a whole.
-- **Deployed once.** 76 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
+- **Deployed once.** 77 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
   contract sits behind a proxy or has an upgrade path, and no admin key can reach a vault.
 
 ## How it works
@@ -138,7 +138,7 @@ change it later in place.
 | SLH-DSA | The stateless hash-based scheme of [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final), parameter set SLH-DSA-SHA2-128s (NIST security category 1), 7,856 bytes per signature. It keeps no index, so any device holding the phrase can sign, with no record of past signatures to keep. `SlhDsaVerifier` checks it on chain and passes the NIST ACVP test vectors for this parameter set |
 | Changing the scheme | The vault proposes the new keys in a root operation, and each new key signs a proof that its holder has it. Anyone applies the change from 3 days later, within 14 days; until then the current keys keep signing, and the root or any guardian can cancel it until it is applied. When no change is pending, the HSS key can also rotate at once to the phrase's next HSS key |
 | Keys used once | No key, HSS or SLH-DSA, is ever installed twice on the same vault |
-| Proof on chain | `MortiseQuantumCheckV2.isLocked(vault)` applies every rule of the first check, and also requires every SLH-DSA verifier the vault uses, or would use after a pending change, to have a code hash the check approves. A vault of the first lock can be a guardian of a Lock v2 vault |
+| Proof on chain | `MortiseQuantumCheckV2.isLocked(vault)` applies every rule of the first check, and also requires every SLH-DSA verifier the vault uses, or would use after a pending change, to have a code hash the check approves. Its first instance also counts a first-lock vault as a guardian of a Lock v2 vault; the second counts only Lock v2 vaults |
 | Gas | Lock v2 vaults have their own gas tank and exit tank registries, wired to Lock v2 |
 | Getting there | A vault is born on Lock v2 from the [app](https://app.mortiseagentvault.xyz), which offers the three schemes, or from the SDK |
 
@@ -393,7 +393,7 @@ of each one, Safe7579 included, is verified on [Sourcify](https://sourcify.dev).
 | MortiseFactory (Lock v2) | Creates vaults born on Lock v2 | [`0x03bb03E3bdA48f9442370D5C53a3239632Dae862`](https://robinhoodchain.blockscout.com/address/0x03bb03E3bdA48f9442370D5C53a3239632Dae862) |
 | MortiseSigner (Lock v2) | ERC-1271 for Lock v2 vaults, for digests approved on chain | [`0x649c2D38ED72c5e60aB70252b46f8466DE254E23`](https://robinhoodchain.blockscout.com/address/0x649c2D38ED72c5e60aB70252b46f8466DE254E23) |
 | MortiseTimelock (Lock v2) | The timelock of Lock v2 vaults | [`0x79082D2ACe03204cb6C5A25e7EBBec116AD2e324`](https://robinhoodchain.blockscout.com/address/0x79082D2ACe03204cb6C5A25e7EBBec116AD2e324) |
-| MortiseQuantumCheckV2 | Answers on chain whether a Lock v2 vault is locked | [`0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0`](https://robinhoodchain.blockscout.com/address/0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0) |
+| MortiseQuantumCheckV2 | Answers on chain whether a Lock v2 vault is locked, also counting first-lock vaults as guardians | [`0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0`](https://robinhoodchain.blockscout.com/address/0x6bB2d82480dE43d9F84BD4a90a9bd7343e6f1Ae0) |
 | MortiseGasTanks (Lock v2) | One gas tank paymaster per Lock v2 vault | [`0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990`](https://robinhoodchain.blockscout.com/address/0xbdEDb9e0E4c5ba27aD6C6813d0c88F8F11A5d990) |
 | MortiseExitTanks (Lock v2) | One exit tank paymaster per Lock v2 vault, paying only the owner's way out | [`0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748`](https://robinhoodchain.blockscout.com/address/0xbb0bDBF6Db97Bb0fC123FFb6687854D5C63D0748) |
 | BellwetherLadder | The 20 ECDLP challenges, the speed tests, the reward pot and the signal | [`0x3cb48f8712f0b2D3f764D3938Cf0B799207b1574`](https://robinhoodchain.blockscout.com/address/0x3cb48f8712f0b2D3f764D3938Cf0B799207b1574) |
@@ -402,6 +402,7 @@ of each one, Safe7579 included, is verified on [Sourcify](https://sourcify.dev).
 | OneInchAdapterV2 | Swaps through 1inch's `swap`, paid from the router's own balance | [`0x5acEF57eE53aeb5Ba8C74CfdC2897Fe5d8dF2096`](https://robinhoodchain.blockscout.com/address/0x5acEF57eE53aeb5Ba8C74CfdC2897Fe5d8dF2096) |
 | MortiseAgentLeaseFactoryV2 | Creates agent leases whose module triggers also need the Gate to name them | [`0xbA4441168557a3feA0897b897A00A8F0333791C8`](https://robinhoodchain.blockscout.com/address/0xbA4441168557a3feA0897b897A00A8F0333791C8) |
 | MortiseCallAdapterFactoryV2 | Creates call adapters that refuse the Gate, its adapters and the other Mortise contracts on its list as targets | [`0xaeBed45522ed82333Def55E4eB530948039391F5`](https://robinhoodchain.blockscout.com/address/0xaeBed45522ed82333Def55E4eB530948039391F5) |
+| MortiseQuantumCheckV2 (second instance) | Answers on chain whether a Lock v2 vault is locked, counting only Lock v2 guardians | [`0x7E10Eb55c35FA565A0aDE2F0D88592358e9E9ecc`](https://robinhoodchain.blockscout.com/address/0x7E10Eb55c35FA565A0aDE2F0D88592358e9E9ecc) |
 
 `script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every Mortise contract, through the Safe singleton
 factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its constructor
@@ -415,8 +416,9 @@ commit `5fbb21f` in blocks 127492191 to 127492427, the 21 added since from commi
 blocks 131087713 to 131087750, Lock v2 with its SLH-DSA verifier, check and tanks from commit `56fb1fa` in blocks
 132182618 to 132182658, Bellwether's ladder, creator fee splitter and guard from commit `b76cbfd` in blocks
 132903213 to 132903221, the x402 payer from commit `4fb286e` in block 133440185, the call adapter factory from
-commit `ce9700e` in block 134520342, and the second 1inch adapter, agent lease factory and call adapter factory
-from commit `e010b17` in blocks 135363448 to 135363505, all by the same script. The deposit router's
+commit `ce9700e` in block 134520342, the second 1inch adapter, agent lease factory and call adapter factory from
+commit `e010b17` in blocks 135363448 to 135363505, and the second instance of Lock v2's check from commit `842d700`
+in block 135640344, all by the same script. The deposit router's
 fees go to the fee splitter `0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`. The router was deployed to
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and the fee splitter and buyback burner to
 `0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three were handed over, in two steps, to a first admin vault
@@ -543,7 +545,7 @@ certoraRun certora/confs/MortiseGate.conf
 | `MortiseSubVaults.t.sol` | Sub-vaults created at their predicted address and linked, set up and funded in one root operation, run only by their parent, out of reach of the parent's agents, never able to change their own modules (multi-type installs included), only real sub-vaults marked, merged back by sweeping, and the parent's timelock letting sweeps, tightening and positions coming back run at once while every widening waits |
 | `MortiseSigner.t.sol` | ERC-1271 with ERC-7739: the vault's domain served through the vault, PersonalSign and TypedDataSign valid only for the vault they name, multisig roots with their threshold, no signing without the module or by a sub-vault, never a user operation, the same verdict as Solady's ERC-7739 implementation, and digests checked against the ERC-7739 text |
 | `MortiseAutomation.t.sol` | Transfers only to listed recipients, wrapping and unwrapping, Across deposits only on listed routes and at their rate, deposits and withdrawals on a Morpho vault, a Uniswap v3 position opened, increased, reduced, collected and burned inside the price band, recurring transfers on schedule, take-profit and stop-loss cancelling each other, price conditions with stale and broken feeds, auto-compounding above a reserve, tasks sharing the balance and the module's limit, rebalancing back to target with an oracle minimum and within the limit |
-| `MortiseDeploy.t.sol` | The deployment script: every contract at its CREATE2 address and wired to the others, Safe7579 at its canonical address, Bellwether's ladder, splitter and guard wired to each other and to the live pause guard, the x402 payer wired to the Gate and USDG, the call adapter factory reading the Gate and creating an adapter at its predicted address, the second 1inch adapter, lease factory and call adapter factory wired to the Gate, that factory's reserved targets in the order of the Deployment struct with the buyback burner and fee splitter left out, a keeper for the burner created and real leases and tanks refused as targets, a working vault from the deployed factory, a second run that changes nothing, every contract of the mainnet deployment found at the address its current code gives (by CREATE2, or through the quantum lock that creates it), so its code is unchanged, a run with other router values stopped before a second router, no vault or sub-vault left behind if created before Safe7579 exists, and vaults created straight through the Safe proxy factory still recognised |
+| `MortiseDeploy.t.sol` | The deployment script: every contract at its CREATE2 address and wired to the others, Safe7579 at its canonical address, Bellwether's ladder, splitter and guard wired to each other and to the live pause guard, the x402 payer wired to the Gate and USDG, the call adapter factory reading the Gate and creating an adapter at its predicted address, the second 1inch adapter, lease factory and call adapter factory wired to the Gate, that factory's reserved targets in the order of the Deployment struct with the buyback burner and fee splitter left out, a keeper for the burner created and real leases and tanks refused as targets, a working vault from the deployed factory, Lock v2's second check wired with no first check, counting a Lock v2 guardian and not a first-lock one, a second run that changes nothing, every contract of the mainnet deployment found at the address its current code gives (by CREATE2, or through the quantum lock that creates it), so its code is unchanged, a run with other router values stopped before a second router, no vault or sub-vault left behind if created before Safe7579 exists, and vaults created straight through the Safe proxy factory still recognised |
 | `MortiseUniswapV2.t.sol` | Uniswap v2 swaps from ETH to USDG and back on the WETH/USDG pair, paid to the vault within the limit and the swap rate, no allowance left, a swap below the rate refused |
 | `MortisePancakeV3.t.sol` | PancakeSwap v3 swaps from ETH to USDG and back, no ETH left in the router, no allowance left, a swap below the rate refused |
 | `MortisePancakeInfinity.t.sol` | PancakeSwap Infinity swaps from WETH to USDG and back on a CL pool, no allowance left, a swap below the rate stopped inside the router |
@@ -817,7 +819,9 @@ npm run check:packages
 - `MortiseQuantumCheckV2`: `isLocked(vault)` for Lock v2 vaults, by every rule of `MortiseQuantumCheck` for vaults
   the Lock v2 factory created, plus one: every stateless verifier the vault uses, and the one a pending key change
   names, must have a runtime code hash the check approves: the deployed `SlhDsaVerifier`'s. A new
-  scheme needs a new check, not a new lock. A guardian may be a vault locked by this check or by the first one.
+  scheme needs a new check, not a new lock. A guardian counts when this check reports it locked, or, when a first check
+  is wired in, when that one does. The second deployed instance has none wired in, so its guardians must be Lock v2
+  vaults.
 - `SlhDsaVerifier`: verifies SLH-DSA signatures (FIPS 205) for the SHA2 parameter sets of security category 1. Its
   tweakable hashes go through the SHA-256 precompile, and it reads no storage, so a validator can call it while
   validating a user operation. The deployed instance runs SLH-DSA-SHA2-128s: 7,856-byte signatures and 32-byte
