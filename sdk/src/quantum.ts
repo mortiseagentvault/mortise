@@ -1,5 +1,6 @@
 import {
   concat,
+  decodeAbiParameters,
   decodeFunctionData,
   encodeAbiParameters,
   encodeFunctionData,
@@ -234,6 +235,62 @@ export function isLockRotation(c: RootCall, hook: Address): boolean {
   }
 }
 
+const LOCK_ROOT = [
+  { type: "tuple[]", components: [{ name: "keyType", type: "uint8" }, { name: "signer", type: "address" }, { name: "x", type: "bytes32" }, { name: "y", type: "bytes32" }] },
+  { type: "uint256" },
+  { type: "bytes16" },
+  { type: "bytes32" },
+] as const;
+const EXECUTIONS = [{ type: "tuple[]", components: [{ name: "target", type: "address" }, { name: "value", type: "uint256" }, { name: "callData", type: "bytes" }] }] as const;
+
+/**
+ * The HSS keys a root call gives the first lock: setQuantumKey and setRootKey calls, sent directly, in a batch, or
+ * scheduled on the vault's hook.
+ */
+function lockKeysSet(c: RootCall, hook: Address): Hex[] {
+  const out: Hex[] = [];
+  const visit = (to: Address, data: Hex | undefined, depth: number) => {
+    if (!data) return;
+    if (depth > 2) throw new Error("the call nests schedules more than two deep, so a key rotation in it cannot be checked; it is not signed");
+    const sel = selector(data);
+    if (same(to, mortise.quantumLock)) {
+      if (sel === SEL.setQuantumKey) out.push((decodeFunctionData({ abi: quantumLockAbi, data }).args as readonly [Hex, Hex])[0]);
+      if (sel === SEL.setRootKey) out.push(decodeAbiParameters(LOCK_ROOT, (decodeFunctionData({ abi: quantumLockAbi, data }).args as readonly [Hex])[0])[2]);
+      return;
+    }
+    if (hook === zeroAddress || !same(to, hook) || sel !== SEL.schedule) return;
+    // Anything scheduled that cannot be read is refused before signing: a rotation inside it would go unchecked.
+    let d: ReturnType<typeof decodeFunctionData<typeof accountAbi>>;
+    let inner: Hex;
+    try {
+      inner = decodeFunctionData({ abi: [{ type: "function", name: "schedule", inputs: [{ type: "bytes" }], outputs: [], stateMutability: "nonpayable" }], data }).args[0] as Hex;
+      d = decodeFunctionData({ abi: accountAbi, data: inner });
+    } catch {
+      throw new Error("the call schedules data that is not a vault call this SDK reads, so a key rotation in it cannot be checked; it is not signed");
+    }
+    if (d.functionName !== "execute") return;
+    const mode = d.args[0] as Hex;
+    const packed = d.args[1] as Hex;
+    const callType = mode.slice(2, 4);
+    if (callType === "00") {
+      if (packed.length < 106) throw new Error("the scheduled single call is shorter than a target and a value; it is not signed");
+      visit(`0x${packed.slice(2, 42)}`, `0x${packed.slice(106)}`, depth + 1);
+    } else if (callType === "01") {
+      let list: readonly { target: Address; callData: Hex }[];
+      try {
+        list = decodeAbiParameters(EXECUTIONS, packed)[0];
+      } catch {
+        throw new Error("the scheduled batch does not decode, so a key rotation in it cannot be checked; it is not signed");
+      }
+      for (const e of list) visit(e.target, e.callData, depth + 1);
+    } else {
+      throw new Error(`the call schedules an execute of call type 0x${callType}, which this SDK does not read for key rotations; schedule a single call or a batch`);
+    }
+  };
+  for (const call of c.kind === "single" ? [c.call] : c.kind === "execute" ? c.calls : []) visit(call.to, call.data, 0);
+  return out;
+}
+
 /** The lock's record of a vault's HSS key (at `blockNumber`, or the latest block): the key and the lowest leaf index its next userOp may use. */
 export async function lockKeyOf(client: PublicClient, vault: Address, blockNumber?: bigint) {
   const [quantumId, quantumRoot, nextIndex] = await client.readContract({ address: mortise.quantumLock, abi: quantumLockAbi, functionName: "quantumKeyOf", args: [vault], blockNumber });
@@ -266,6 +323,8 @@ export async function buildLockedRootOp(client: PublicClient, vault: Address, ca
   if (!same(key.quantumId, mine.quantumId) || !same(key.quantumRoot, mine.quantumRoot)) throw new Error("this HSS key is not the vault's current key");
   const hook = await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" });
   const rotation = isLockRotation(call, hook);
+  // A new HSS key must never have signed for another contract, a Lock v2 vault included.
+  for (const id of lockKeysSet(call, hook)) if (!same(id, key.quantumId)) await assertKeyFree(client, id, vault);
   const callData = encodeRootCall(call);
   const callGas = o.gas?.callGasLimit ?? ((await simulateRootCall(client, vault, callData)) * 13n) / 10n + 50_000n;
   const indices = o.signers.map((s) => s.index);

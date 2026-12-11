@@ -1,4 +1,4 @@
-// Agent lease chains, agentCalls and the hex quantum key against the built MortiseAgentLeaseFactory on a local anvil chain (no fork). The renewal and kill
+// Agent lease chains, agentCalls and the hex quantum key against the built MortiseAgentLeaseFactoryV2 on a local anvil chain (no fork). The renewal and kill
 // hashes, the addresses and every renewal come from the real contracts. The Gate is a stand-in that answers every read
 // with zero (no agent, not paused): renewals and kills never call it, and acting through the real Gate is covered by the
 // fork tests and the live test.
@@ -14,8 +14,8 @@ import {
   LEASE_CHAIN_SPAN,
   NEVER,
   agentCalls,
-  agentLeaseAbi,
-  agentLeaseFactoryAbi,
+  agentLeaseV2Abi,
+  agentLeaseFactoryV2Abi,
   checkLease,
   generateLeaseSecret,
   gate,
@@ -73,8 +73,8 @@ before(async () => {
   for (const a of accounts) await testClient.setBalance({ address: a.address, value: parseEther("10") });
   // PUSH1 32, PUSH1 0, RETURN: 32 zero bytes for any call.
   await testClient.setCode({ address: STAND_IN_GATE, bytecode: "0x60206000f3" });
-  const artifact = JSON.parse(readFileSync(new URL("../../out/MortiseAgentLease.sol/MortiseAgentLeaseFactory.json", import.meta.url), "utf8"));
-  const hash = await walletOf(0).deployContract({ abi: agentLeaseFactoryAbi, bytecode: artifact.bytecode.object as Hex, args: [STAND_IN_GATE], account: accounts[0]!, chain: robinhood });
+  const artifact = JSON.parse(readFileSync(new URL("../../out/MortiseAgentLeaseV2.sol/MortiseAgentLeaseFactoryV2.json", import.meta.url), "utf8"));
+  const hash = await walletOf(0).deployContract({ abi: agentLeaseFactoryV2Abi, bytecode: artifact.bytecode.object as Hex, args: [STAND_IN_GATE], account: accounts[0]!, chain: robinhood });
   factory = (await client.waitForTransactionReceipt({ hash })).contractAddress!;
 });
 
@@ -101,11 +101,11 @@ test("the SDK's chain is the contract's: terms, kill hash, address and every ren
   await checkLease(client, lease, c);
   assert.equal(await isMortiseLease(client, lease, { factory, fromBlock: 0n }), true);
   assert.equal(await isMortiseLease(client, vault, { factory, fromBlock: 0n }), false);
-  const renewHash = (x: Hex) => client.readContract({ address: lease, abi: agentLeaseAbi, functionName: "renewHash", args: [x] });
+  const renewHash = (x: Hex) => client.readContract({ address: lease, abi: agentLeaseV2Abi, functionName: "renewHash", args: [x] });
   const [first, second] = c.links(c.anchor, 2);
   assert.equal(await renewHash(first!), c.anchor);
   assert.equal(await renewHash(second!), first);
-  const killHash = await client.readContract({ address: lease, abi: agentLeaseAbi, functionName: "killHash", args: [c.killValue!] });
+  const killHash = await client.readContract({ address: lease, abi: agentLeaseV2Abi, functionName: "killHash", args: [c.killValue!] });
   assert.equal(killHash, c.killHash);
   // Fixed for good: the same secret and terms always give the same lease, and a phrase gives the same secret.
   assert.equal(chainOf(secret, terms()).anchor, c.anchor);
@@ -131,7 +131,7 @@ test("any change of terms gives a chain of its own, and a value of one lease nev
   const other = await create(variants[0]!);
   // The other lease's first value is refused here, and a tip from another chain is never taken for this one.
   await assert.rejects(
-    client.simulateContract({ account: accounts[0]!, address: lease, abi: agentLeaseAbi, functionName: "renew", args: [variants[0]!.links(variants[0]!.anchor, 1)] }),
+    client.simulateContract({ account: accounts[0]!, address: lease, abi: agentLeaseV2Abi, functionName: "renew", args: [variants[0]!.links(variants[0]!.anchor, 1)] }),
     (e) => mortiseErrorName(e) === "BadLink",
   );
   assert.throws(() => base.links(variants[0]!.anchor, 1), /not on this chain/);
@@ -155,6 +155,13 @@ test("a lease starts expired, runs one step per value revealed, never past maxAh
   assert.equal(s.renewalsLeft, c.length - 1);
   assert.equal(s.named, false);
   assert.equal(s.canAct, false);
+  // Made by a factory that is not one of Mortise's live ones.
+  assert.equal(s.version, undefined);
+  // Live, but the Gate does not name it: a V2 lease refuses to trigger a module before the Gate is asked.
+  await assert.rejects(
+    client.simulateContract({ account: operator.address, address: lease, abi: agentLeaseV2Abi, functionName: "trigger", args: [vault] }),
+    (e) => mortiseErrorName(e) === "NotAgent",
+  );
   await assert.rejects(simulateActions(client, accounts[1]!.address, vault, wrap, lease), (e) => mortiseErrorName(e) === "NotOperator");
   // Ten more values add at most maxAhead from now; all ten are used up.
   const ten = await renewLease(client, walletOf(1), lease, await leaseLinks(client, lease, c, 10));

@@ -628,12 +628,19 @@ test("an operator acts through its agent lease only while the owner renews it", 
   assert.match(wrongKey.out, /not the lease's operator/);
   const notLease = startAndFail({ ...env, MORTISE_LEASE: vault });
   assert.notEqual(notLease.code, 0);
-  assert.match(notLease.out, /not created by the Mortise lease factory/);
+  assert.match(notLease.out, /not created by a Mortise lease factory/);
+  // A mixed-case address with a wrong checksum is named as such, not as a wrong lease.
+  const at = [...lease].findIndex((ch, i) => i > 1 && /[a-fA-F]/.test(ch));
+  const flipped = lease.slice(0, at) + (lease[at] === lease[at]!.toLowerCase() ? lease[at]!.toUpperCase() : lease[at]!.toLowerCase()) + lease.slice(at + 1);
+  const badSum = startAndFail({ ...env, MORTISE_LEASE: flipped });
+  assert.notEqual(badSum.code, 0);
+  assert.match(badSum.out, /EIP-55 checksum/);
 
   const client = await connect(env);
   try {
     assert.ok((await client.listTools()).tools.some((t) => t.name === "mortise_lease"));
     const before = await call(client, "mortise_lease");
+    assert.equal(before.value.version, 2);
     assert.equal(before.value.namedByGate, true);
     assert.equal(before.value.canAct, false);
     const wrap = { actions: [{ kind: "weth", wrap: true, amount: parseEther("0.0001").toString() }] };
@@ -711,7 +718,7 @@ test("an agent runs a call adapter's listed functions by signature, and nothing 
     assert.match(noFn.text, /lists 3 functions; there is no function 7/);
     const notAdapter = await call(client, "mortise_simulate", { actions: [{ kind: "call", adapter: mortise.weth, steps: [{ spec: 0, args: "0x" }] }] });
     assert.equal(notAdapter.isError, true);
-    assert.match(notAdapter.text, /not created by the Mortise call adapter factory/);
+    assert.match(notAdapter.text, /not created by a Mortise call adapter factory/);
     const both = await call(client, "mortise_simulate", { actions: [{ kind: "call", adapter, steps: [{ spec: 1, signature: "withdraw(uint256)", values: ["1"], args: "0x" }] }] });
     assert.equal(both.isError, true);
     assert.match(both.text, /give signature and values, or args, not both/);

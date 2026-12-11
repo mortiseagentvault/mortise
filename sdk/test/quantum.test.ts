@@ -305,6 +305,19 @@ test("the gas tank pays a locked vault's operation, within its caps, and stops w
   assert.equal(u2.res.success, true);
 });
 
+test("a rotation to an HSS key another contract holds is refused before anything is signed", async () => {
+  // Key 5 of the phrase becomes another vault's key; the vault above may not take it, by either call.
+  const taken = new HssSigner(hssKeyFromPhrase(runPhrase, 5));
+  await createLockedVault(f.client, f.wallets[0]!, { root: singleKeyRoot(owner().address), ...taken.publicKey() }, 2n);
+  const index = (await lockKeyOf(f.client, vault)).nextIndex;
+  const stored = (await vaultStore.update(async (x) => ({ result: x })))!.next;
+  await assert.rejects(lockedOp(lock.setQuantumKey(taken.publicKey().quantumId, taken.publicKey().quantumRoot)), /already belongs to/);
+  await assert.rejects(lockedOp({ kind: "execute", calls: [lock.setRootKey({ ...lockRoot, ...taken.publicKey() })] }), /already belongs to/);
+  // Nothing signed: the lock's index and this device's index record are both where they were.
+  assert.equal((await lockKeyOf(f.client, vault)).nextIndex, index);
+  assert.equal((await vaultStore.update(async (x) => ({ result: x })))!.next, stored);
+});
+
 test("the HSS key rotates to the phrase's next key, which then signs", async () => {
   const next = new HssSigner(hssKeyFromPhrase(runPhrase, 1));
   const r = await lockedOp(lock.setQuantumKey(next.publicKey().quantumId, next.publicKey().quantumRoot));
@@ -514,6 +527,17 @@ test("the exit tank pays the owner's way out while the vault is paused and its g
   assert.equal(await exitDestinationInSync(f.client, vault, dest, mortise.quantumTimelock), false);
   await syncExitDestination(f.client, f.wallets[2]!, vault, dest);
   assert.equal(await exitDestinationInSync(f.client, vault, dest, mortise.quantumTimelock), true);
+
+  // A rotation scheduled on the timelock is read too, as a single call and inside a batch: key 5 of the phrase
+  // belongs to another vault, so neither is signed.
+  const taken = new HssSigner(hssKeyFromPhrase(runPhrase, 5)).publicKey();
+  const idx = (await lockKeyOf(f.client, vault)).nextIndex;
+  const stored = (await vaultStore.update(async (x) => ({ result: x })))!.next;
+  const scheduled = (later: RootCall) => lockedOp({ kind: "execute", calls: [quantumTimelock.schedule(later)] }, { paymaster: tankPaymaster(f.client, vault) });
+  await assert.rejects(scheduled(lock.setQuantumKey(taken.quantumId, taken.quantumRoot)), /already belongs to/);
+  await assert.rejects(scheduled({ kind: "execute", calls: [gate.setPauser(dest), lock.setRootKey({ ...lockRoot, ...taken })] }), /already belongs to/);
+  assert.equal((await lockKeyOf(f.client, vault)).nextIndex, idx);
+  assert.equal((await vaultStore.update(async (x) => ({ result: x })))!.next, stored);
 
   // What it pays for, as the tank itself decides.
   const toDest = { kind: "single" as const, call: { to: dest, value: 1n, data: "0x" as const } };

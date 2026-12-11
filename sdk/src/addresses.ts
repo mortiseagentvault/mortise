@@ -84,6 +84,9 @@ export const mortise = {
   bellwetherGuard: "0x62DE43077C5Fb42a373Fe1a46d725012a914E29A",
   x402Payer: "0x5560b2792462523aa8574E896437Da5EbEd20A1C",
   callAdapters: "0x10cB6863B1D882076eA14D936500e9308074F5f5",
+  oneInchV2: "0x5acEF57eE53aeb5Ba8C74CfdC2897Fe5d8dF2096",
+  agentLeasesV2: "0xbA4441168557a3feA0897b897A00A8F0333791C8",
+  callAdaptersV2: "0xaeBed45522ed82333Def55E4eB530948039391F5",
 } as const satisfies Record<string, Address>;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
@@ -140,6 +143,19 @@ export const x402PayerDeployBlock = 133440185n;
 
 /** The block of MortiseCallAdapterFactory's deployment, where queries for call adapter access can start. */
 export const callAdaptersDeployBlock = 134520342n;
+
+/** The block of MortiseAgentLeaseFactoryV2's deployment, where queries for its leases can start. */
+export const leaseFactoryV2DeployBlock = 135363485n;
+
+/** The block of MortiseCallAdapterFactoryV2's deployment. */
+export const callAdaptersV2DeployBlock = 135363505n;
+
+/**
+ * Adapters the app and the MCP server no longer offer: the Sushi adapter, and the first 1inch adapter, whose
+ * unoswap path oneInchV2 leaves out. A vault that still lets an actor use one can take that access away with
+ * retiredAccess.
+ */
+export const retiredAdapters = { sushi: mortise.sushi, oneInch: mortise.oneInch } as const;
 
 /** Contracts Mortise builds on. */
 export const external = {

@@ -22,3 +22,4 @@ export * from "./agentSetup.ts";
 export * from "./tanks.ts";
 export * from "./exitTanks.ts";
 export * from "./callAdapter.ts";
+export * from "./review.ts";

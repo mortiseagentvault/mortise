@@ -54,7 +54,7 @@ import {
   type X402PayerScan,
 } from "@mortiseagentvault/sdk";
 import { generatePrivateKey } from "viem/accounts";
-import { actionSchema, callStepOf, toAction, type ActionInput } from "./actions.ts";
+import { actionSchema, address, callStepOf, toAction, type ActionInput } from "./actions.ts";
 import type { Connection } from "./config.ts";
 
 const adapters = {
@@ -74,8 +74,7 @@ const adapters = {
   pancakeV3: mortise.pancakeV3,
   pancakeInfinity: mortise.pancakeInfinity,
   aeroSlipstream: mortise.aeroSlipstream,
-  oneInch: mortise.oneInch,
-  sushi: mortise.sushi,
+  oneInch: mortise.oneInchV2,
   listaLending: mortise.listaLending,
   aaveV3: mortise.aaveV3,
   priors: mortise.priors,
@@ -104,7 +103,6 @@ const QUOTE_DEADLINE_MS = 10_000;
 // An x402 payment is not sent again after this, so the answer the host gets is from the last request sent.
 const resendUntil = (arrived: number) => arrived + WRITE_BUDGET_MS - 8_000;
 
-const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
@@ -323,6 +321,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
           const l = await leaseStatus(c.client, lease);
           return {
             lease: l.lease,
+            version: l.version,
             vault: l.vault,
             operator: l.operator,
             number: l.number,

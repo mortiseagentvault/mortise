@@ -18,8 +18,8 @@ import {
   type Transport,
   type WalletClient,
 } from "viem";
-import { agentLeaseAbi, agentLeaseFactoryAbi, gateAbi } from "./abis.ts";
-import { mortise, leaseFactoryDeployBlock } from "./addresses.ts";
+import { agentLeaseV2Abi as agentLeaseAbi, agentLeaseFactoryV2Abi as agentLeaseFactoryAbi, gateAbi } from "./abis.ts";
+import { mortise, leaseFactoryDeployBlock, leaseFactoryV2DeployBlock } from "./addresses.ts";
 import type { Call } from "./userop.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
@@ -83,26 +83,39 @@ function checkTerms(t: LeaseTerms) {
   if (t.number < 0n) throw new Error("a lease number cannot be negative");
 }
 
+/** Where a Mortise lease factory's LeaseCreated events start; 0 for any other factory. */
+function factoryBlock(factory: Address): bigint {
+  if (getAddress(factory) === getAddress(mortise.agentLeasesV2)) return leaseFactoryV2DeployBlock;
+  if (getAddress(factory) === getAddress(mortise.agentLeases)) return leaseFactoryDeployBlock;
+  return 0n;
+}
+
+/** The TERMS hash a lease of these terms made by `factory` stores. */
+function termsHashOf(factory: Address, gate: Address, vault: Address, operator: Address, number: bigint, step: bigint, maxAhead: bigint): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [{ type: "address" }, { type: "address" }, { type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint64" }, { type: "uint64" }],
+      [factory, gate, vault, operator, number, step, maxAhead],
+    ),
+  );
+}
+
 /**
  * The hash chain of a lease, derived from the owner's secret (generateLeaseSecret or leaseSecretFromPhrase) and every
  * one of the lease's terms, so no two leases share a value. Value 0 is the chain's seed, each next value is the
  * contract's renewHash of the one before, and the last is the anchor; renewals reveal them from the anchor down. The
  * chain's length follows from the step (LEASE_CHAIN_SPAN), so the same secret and terms always give the same lease.
+ * The factory is MortiseAgentLeaseFactoryV2 unless `o.factory` names another (the first factory, for its leases).
  */
 export function leaseChain(secret: Hex, terms: LeaseTerms, o: { chainId: number; factory?: Address; gate?: Address }): LeaseChain {
   checkTerms(terms);
   const key = hexToBytes(secret);
   if (key.length !== 32) throw new Error("the lease secret must be 32 bytes");
-  const factory = getAddress(o.factory ?? mortise.agentLeases);
+  const factory = getAddress(o.factory ?? mortise.agentLeasesV2);
   const gateAddress = getAddress(o.gate ?? mortise.gate);
   const vault = getAddress(terms.vault);
   const operator = getAddress(terms.operator);
-  const termsHash = keccak256(
-    encodeAbiParameters(
-      [{ type: "address" }, { type: "address" }, { type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint64" }, { type: "uint64" }],
-      [factory, gateAddress, vault, operator, terms.number, terms.step, terms.maxAhead],
-    ),
-  );
+  const termsHash = termsHashOf(factory, gateAddress, vault, operator, terms.number, terms.step, terms.maxAhead);
   const info = hexToBytes(
     encodeAbiParameters([{ type: "uint256" }, { type: "bytes32" }, { type: "bool" }], [BigInt(o.chainId), termsHash, terms.kill]),
   );
@@ -157,9 +170,9 @@ export function leaseChain(secret: Hex, terms: LeaseTerms, o: { chainId: number;
   return chain;
 }
 
-/** The lease's chain on the client's chain, for the live factory and Gate. */
-export async function leaseChainFor(client: PublicClient, secret: Hex, terms: LeaseTerms): Promise<LeaseChain> {
-  return leaseChain(secret, terms, { chainId: await client.getChainId() });
+/** The lease's chain on the client's chain, for the V2 factory (or `o.factory`) and the live Gate. */
+export async function leaseChainFor(client: PublicClient, secret: Hex, terms: LeaseTerms, o: { factory?: Address } = {}): Promise<LeaseChain> {
+  return leaseChain(secret, terms, { chainId: await client.getChainId(), factory: o.factory });
 }
 
 const createArgs = (c: LeaseChain) => [c.terms.vault, c.terms.operator, c.terms.number, c.terms.step, c.terms.maxAhead, c.anchor, c.killHash] as const;
@@ -188,10 +201,15 @@ async function leaseLogs(client: PublicClient, factory: Address, args: { lease?:
   return out;
 }
 
-/** Whether the live factory (or `o.factory`) created the lease at `lease`: a contract that only looks like one is not. */
+/**
+ * Whether a Mortise lease factory (or `o.factory`) created the lease at `lease`: a contract that only looks like one is
+ * not. Without `o.factory`, both factories count.
+ */
 export async function isMortiseLease(client: PublicClient, lease: Address, o: { factory?: Address; fromBlock?: bigint } = {}): Promise<boolean> {
-  const logs = await leaseLogs(client, o.factory ?? mortise.agentLeases, { lease }, o.fromBlock ?? (o.factory ? 0n : leaseFactoryDeployBlock));
-  return logs.length > 0;
+  for (const factory of o.factory ? [o.factory] : [mortise.agentLeasesV2, mortise.agentLeases]) {
+    if ((await leaseLogs(client, factory, { lease }, o.fromBlock ?? factoryBlock(factory))).length > 0) return true;
+  }
+  return false;
 }
 
 /**
@@ -199,7 +217,8 @@ export async function isMortiseLease(client: PublicClient, lease: Address, o: { 
  * first free number is taken rather than one above the highest: a lease with a huge number cannot push it out of reach.
  */
 export async function nextLeaseNumber(client: PublicClient, vault: Address, operator: Address, o: { factory?: Address; fromBlock?: bigint } = {}): Promise<bigint> {
-  const logs = await leaseLogs(client, o.factory ?? mortise.agentLeases, { vault, operator }, o.fromBlock ?? (o.factory ? 0n : leaseFactoryDeployBlock));
+  const factory = o.factory ?? mortise.agentLeasesV2;
+  const logs = await leaseLogs(client, factory, { vault, operator }, o.fromBlock ?? factoryBlock(factory));
   const used = new Set(logs.map((l) => l.args.number).filter((n): n is bigint => n !== undefined));
   let next = 1n;
   while (used.has(next)) next++;
@@ -219,7 +238,7 @@ export async function leaseSetup(client: PublicClient, c: LeaseChain, until: big
   if (code && code !== "0x" && (await client.readContract({ address: lease, abi: agentLeaseAbi, functionName: "ended" }))) {
     throw new Error(`the lease at ${lease} has ended and never runs again; take nextLeaseNumber for a new one`);
   }
-  const used = await leaseLogs(client, c.factory, { vault: c.terms.vault, operator: c.terms.operator }, o.fromBlock ?? (c.factory === getAddress(mortise.agentLeases) ? leaseFactoryDeployBlock : 0n));
+  const used = await leaseLogs(client, c.factory, { vault: c.terms.vault, operator: c.terms.operator }, o.fromBlock ?? factoryBlock(c.factory));
   for (const l of used) {
     if (l.args.number !== c.terms.number || !l.args.lease || l.args.lease.toLowerCase() === lease.toLowerCase()) continue;
     const named = await client.readContract({ address: c.gate, abi: gateAbi, functionName: "isAgent", args: [c.terms.vault, l.args.lease] });
@@ -240,11 +259,20 @@ export async function checkLease(client: PublicClient, lease: Address, c: LeaseC
   const r = (functionName: "TERMS" | "KILL" | "VAULT" | "OPERATOR" | "GATE") => client.readContract({ address: lease, abi: agentLeaseAbi, functionName });
   const [terms, kill, vault, operator, gateOf] = await Promise.all([r("TERMS"), r("KILL"), r("VAULT"), r("OPERATOR"), r("GATE")]);
   if (terms !== c.termsHash || kill !== c.killHash || getAddress(vault) !== c.terms.vault || getAddress(operator) !== c.terms.operator || getAddress(gateOf) !== c.gate) {
+    // The same terms under the other Mortise factory: the chain was made for the wrong factory.
+    const other = [mortise.agentLeasesV2, mortise.agentLeases].find((f) => getAddress(f) !== c.factory);
+    if (other && terms === termsHashOf(getAddress(other), c.gate, c.terms.vault, c.terms.operator, c.terms.number, c.terms.step, c.terms.maxAhead)) {
+      throw new Error(`the lease at ${lease} was made by ${getAddress(other)}; make its chain with leaseChain(secret, terms, { chainId, factory: "${getAddress(other)}" })`);
+    }
     throw new Error(`the lease at ${lease} has other terms than this chain`);
   }
 }
 
-/** The values a renewal of `count` steps reveals now, read from the lease's tip: hand them to whoever sends renewals. */
+/**
+ * The values a renewal of `count` steps reveals now, read from the lease's tip. Send them at once with renewLease, from
+ * the owner's own account: the lease takes a revealed value from any sender, and every lease the SDK sets up carries a
+ * kill value.
+ */
 export async function leaseLinks(client: PublicClient, lease: Address, c: LeaseChain, count = 1): Promise<Hex[]> {
   await checkLease(client, lease, c);
   const tip = await client.readContract({ address: lease, abi: agentLeaseAbi, functionName: "tip", blockTag: "latest" });
@@ -252,8 +280,9 @@ export async function leaseLinks(client: PublicClient, lease: Address, c: LeaseC
 }
 
 /**
- * Sends a renewal with values from leaseLinks (any account may send it; the values are all it needs). Values the lease
- * already took are skipped by the contract. Returns the transaction hash and the new end of the lease.
+ * Sends a renewal with values from leaseLinks (any account may send it; the values are all it needs, so keep them to
+ * yourself until they are sent). Values the lease already took are skipped by the contract. Returns the transaction
+ * hash and the new end of the lease.
  */
 export async function renewLease(client: PublicClient, wallet: Wallet, lease: Address, links: Hex[]): Promise<{ hash: Hex; leaseUntil: bigint }> {
   const { request } = await client.simulateContract({ account: wallet.account, address: lease, abi: agentLeaseAbi, functionName: "renew", args: [links] });
@@ -282,7 +311,12 @@ export async function killLease(client: PublicClient, wallet: Wallet, lease: Add
 /** The vault's call that ends the lease for good. Under a timelock it waits for the delay; gate.setAgent(lease, 0) does not. */
 export const leaseEnd = (lease: Address): Call => ({ to: lease, value: 0n, data: encodeFunctionData({ abi: agentLeaseAbi, functionName: "end" }) });
 
-/** A lease's state, and whether its operator can act through it now (the lease and the Gate both decide). */
+/**
+ * A lease's state, and whether its operator can act through it now (the lease and the Gate both decide). `version` is
+ * the factory whose terms hash the contract reports: 2 for MortiseAgentLeaseFactoryV2, 1 for the first factory,
+ * undefined for neither. It is read from the contract itself, so check isMortiseLease before trusting it. To remove a
+ * lease with everything it reaches, use agentCutOff.
+ */
 export async function leaseStatus(client: PublicClient, lease: Address, c?: LeaseChain) {
   const block = await client.getBlock({ blockTag: "latest" });
   const r = <F extends "VAULT" | "OPERATOR" | "NUMBER" | "STEP" | "MAX_AHEAD" | "KILL" | "tip" | "leaseUntil" | "ended" | "GATE">(functionName: F) =>
@@ -305,10 +339,14 @@ export async function leaseStatus(client: PublicClient, lease: Address, c?: Leas
     client.readContract({ ...g, functionName: "agentUntil", args: [vault, lease] }),
     client.readContract({ ...g, functionName: "isPaused", args: [vault] }),
   ]);
+  const terms = await client.readContract({ address: lease, abi: agentLeaseAbi, functionName: "TERMS", blockNumber: block.number });
+  const made = (factory: Address) => terms === termsHashOf(factory, gateOf, vault, operator, number, step, maxAhead);
+  const version = made(mortise.agentLeasesV2) ? 2 : made(mortise.agentLeases) ? 1 : undefined;
   const live = !ended && block.timestamp < leaseUntil;
   const revealed = c?.revealed(tip);
   return {
     lease,
+    version,
     vault,
     operator,
     number,

@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encodeAbiParameters } from "viem";
-import { callStepOf } from "../src/actions.ts";
+import { mortise } from "@mortiseagentvault/sdk";
+import { actionSchema, address, callStepOf, toAction } from "../src/actions.ts";
 
 test("call steps by signature encode each type, and refuse values that do not fit it exactly", () => {
   const step = callStepOf({ spec: 3, value: "5", signature: "f(uint8,int16,bool,address,bytes4)", values: ["255", "-300", "true", "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", "0x12345678"] });
@@ -36,4 +37,23 @@ test("call steps by signature encode each type, and refuse values that do not fi
   assert.throws(() => callStepOf({ spec: 0, signature: "f()", values: [], args: "0x" }), /not both/);
   assert.throws(() => callStepOf({ spec: 0, values: ["1"] }), /need the signature/);
   assert.throws(() => callStepOf({ spec: 0 }), /give signature and values, or args/);
+});
+
+test("1inch goes through OneInchAdapterV2 with a swap call only, and Sushi is no longer an action", () => {
+  const usdg = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
+  const swap = actionSchema.parse({ kind: "oneInch", tokenOut: usdg, ethIn: "0", routerCalldata: "0x07ed2379" + "00".repeat(64) });
+  assert.equal(toAction(swap).adapter, mortise.oneInchV2);
+  const unoswap = actionSchema.parse({ kind: "oneInch", tokenOut: usdg, ethIn: "0", routerCalldata: "0x83800a8e" + "00".repeat(64) });
+  assert.throws(() => toAction(unoswap), /must be swap/);
+  assert.equal(actionSchema.safeParse({ kind: "sushi", snwapCalldata: "0x" }).success, false);
+});
+
+test("a tool-input address in the wrong letter case is refused by name, and lowercase is taken", () => {
+  const usdg = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
+  const flipped = usdg.replace("D0400", "d0400");
+  const bad = actionSchema.safeParse({ kind: "oneInch", tokenOut: flipped, ethIn: "0", routerCalldata: "0x07ed2379" });
+  assert.equal(bad.success, false);
+  assert.match(JSON.stringify(bad.error?.issues), /EIP-55 checksum case/);
+  assert.equal(actionSchema.safeParse({ kind: "oneInch", tokenOut: usdg.toLowerCase(), ethIn: "0", routerCalldata: "0x07ed2379" }).success, true);
+  assert.equal(address.safeParse(usdg.toUpperCase().replace("0X", "0x")).success, false);
 });

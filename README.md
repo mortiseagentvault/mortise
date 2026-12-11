@@ -42,7 +42,7 @@ and the funds never move. A vault can also be born locked: every owner command t
 hash-based post-quantum signature, from HSS, SLH-DSA or both, so breaking ECDSA is no longer enough to sign for it.
 A Lock v2 vault can change its scheme later without moving the funds.
 
-- **Modular.** 46 modules are live on mainnet: swaps on Uniswap, PancakeSwap, Aero, Sushi and 1inch, launch curves, lending, borrowing, fixed
+- **Modular.** 46 modules are live on mainnet: swaps on Uniswap, PancakeSwap, Aero and 1inch, launch curves, lending, borrowing, fixed
   yield, liquidity, yield vaults, bridges, x402 payments, perps margin, DCA, scheduled tasks, rebalancing,
   auto-compounding, keeper calls to a protocol's own contracts, sub-vaults and the controls that keep the vault
   the owner's. Each one plugs into any vault and comes out the same way.
@@ -188,7 +188,7 @@ protocol; strategy modules propose actions on their own, through the same Gate.
 
 | Job | Module | Venues | What it does |
 |---|---|---|---|
-| Trade | Swaps | Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero, Sushi, 1inch | Never below the owner's swap rate |
+| Trade | Swaps | Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero, 1inch | Never below the owner's swap rate |
 | | Launch curves | Pons, Flap | Bonding curve buys and sells |
 | | Wrap ETH | | Inside the vault only |
 | Earn | Lend | Morpho Blue, Kaskad (Aave v3), Lista, Priors | In markets the owner allows |
@@ -290,7 +290,7 @@ was involved.
 | Agents | Which addresses may act for the vault, and until when. Revoked or expired agents stop at once. |
 | Agent leases | Optional, per agent. The vault names a lease as the agent instead of the operator's key, and the operator acts through it only while the owner keeps renewing it with values only the owner can produce. When the renewals stop, the agent stops, with no transaction to revoke it. |
 | Adapters | Which protocol connectors each agent or module may use. |
-| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch or Sushi, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Morpho Blue market to borrow on with its loan-to-value ceiling, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, the vault's Lighter account, the ERC-8004 identity registry, an ERC-4626 vault, a recipient for each token, an x402 payee, an x402 payee with a limit per payment for one-time keys, an Across route (destination chain, recipient, tokens and lowest rate), a LayerZero route (destination, recipient, lowest rate and highest fee), a CCIP route (destination chain, recipient, token and highest fee), a listed function of a call adapter, and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
+| Markets | Which pools, curves and lending markets each adapter may use: a Uniswap v3 pool, a Uniswap v4 pool by its full key (hook included), a Uniswap v2 pair, a PancakeSwap v3 pool, a PancakeSwap Infinity pool by its full key (hooks included), an Aero pool, a token pair by direction for 1inch, a Pons V2 curve, a Flap pair, a Morpho Blue market, a Morpho Blue market to borrow on with its loan-to-value ceiling, a Lista Lending market, an asset of the Aave v3 pool, Priors lending or borrowing on one agent identity, a Beefy CLM or vault, a Pendle market, the vault's Lighter account, the ERC-8004 identity registry, an ERC-4626 vault, a recipient for each token, an x402 payee, an x402 payee with a limit per payment for one-time keys, an Across route (destination chain, recipient, tokens and lowest rate), a LayerZero route (destination, recipient, lowest rate and highest fee), a CCIP route (destination chain, recipient, token and highest fee), a listed function of a call adapter, and which tokens may move between family vaults. A listed market is open to every agent and module allowed that adapter; each keeps its own limits. |
 | Open trading | Optional, per agent and per adapter. Open markets let the agent use any market the adapter accepts, such as any pool of the official Uniswap v3 factory or any Pons V2 curve, without listing each one; an open floor lets it swap pairs the owner never priced in either direction. Limits always apply, and so does every swap rate the owner set. Meant for a sub-vault funded for trading, with each limit sized to its budget. |
 | Limits | How much of each token each agent or module may spend per period. |
 | Swap rates | The lowest output accepted per unit of input, per token pair, in raw units per 1e36 raw units of input, fine enough for a token worth a trillionth of a cent traded against a 6-decimal stablecoin. For Uniswap v3, Uniswap v4 and Aero liquidity, the two rates of a pair also bound the pool price at which liquidity is added or taken. |

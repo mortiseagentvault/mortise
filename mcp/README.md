@@ -26,15 +26,15 @@ Gate would refuse.
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 
 Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero
-Slipstream, 1inch, Sushi, Pons and Flap; Uniswap v3 and v4 and Aero positions; Morpho Blue (supply, and
+Slipstream, 1inch, Pons and Flap; Uniswap v3 and v4 and Aero positions; Morpho Blue (supply, and
 borrowing under a listed ceiling), Aave v3, Lista Lending, ERC-4626, Beefy, Pendle PT and the Priors pool;
 Across, LayerZero and Chainlink CCIP; Lighter margin; the vault's ERC-8004 identity; WETH, listed transfers
 and family transfers. Amounts are integer strings in the token's smallest unit.
 
-The `call` kind runs functions of a protocol's own contracts through a call adapter (`MortiseCallAdapter`) that
-the owner made for the vault: each step names a function by its index in the adapter's list and gives its
+The `call` kind runs functions of a protocol's own contracts through a call adapter (`MortiseCallAdapterV2`, or one
+the first factory made) that the owner made for the vault: each step names a function by its index in the adapter's list and gives its
 `signature` and `values`, or the raw argument words in `args`. Before anything is signed, the server reads the
-adapter's list from the chain and refuses an adapter the Mortise factory did not make, an index the list does
+adapter's list from the chain and refuses an adapter no Mortise factory made, an index the list does
 not have, a signature with another selector and a word count that does not match. The adapter and the Gate then
 check the rest: the argument rules, the most ETH per call, the time between calls, the markets the vault turned
 on and the caps.
@@ -94,11 +94,11 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
 
 ### An agent on a lease
 
-With `MORTISE_LEASE`, the key is the operator of an agent lease (`MortiseAgentLease`) and every call goes
+With `MORTISE_LEASE`, the key is the operator of an agent lease (`MortiseAgentLeaseV2`) and every call goes
 through the lease. The vault names the lease in its Gate, so the owner's limits apply to it, and the lease lets
 the operator act only while the owner keeps renewing it: when renewals stop, the agent stops by itself, with no
-transaction from the owner. The server checks at start that the lease was made by the Mortise lease factory,
-for this vault and this key; `mortise_lease` reports how long it has left.
+transaction from the owner. The server checks at start that the lease was made by a Mortise lease factory,
+for this vault and this key; `mortise_lease` reports how long it has left and which factory made it (`version`).
 
 ### A quantum agent
 

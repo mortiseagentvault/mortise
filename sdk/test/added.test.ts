@@ -127,19 +127,45 @@ test("every added adapter encoder matches the adapter's plan", async () => {
   await expect(actions.pancakeInfinitySwap({ key: infinityKey, zeroForOne: true, amountIn: 10n ** 16n, amountOutMinimum: 0n }), markets.pancakeInfinityPool(infinityKey), "pancakeInfinity");
   await expect(actions.aeroSlipstreamSwap({ tokenIn: ETH, tokenOut: USDG, tickSpacing: 50, amountIn: 10n ** 16n, amountOutMinimum: 0n }), markets.aeroPool(AERO_WETH_USDG), "aeroSlipstream");
 
+  // OneInchAdapterV2 takes the router's swap only: the router pays the vault from its own balance.
+  const swapCall = encodeFunctionData({
+    abi: [
+      {
+        type: "function",
+        name: "swap",
+        inputs: [
+          { name: "executor", type: "address" },
+          {
+            name: "desc",
+            type: "tuple",
+            components: [
+              { name: "srcToken", type: "address" },
+              { name: "dstToken", type: "address" },
+              { name: "srcReceiver", type: "address" },
+              { name: "dstReceiver", type: "address" },
+              { name: "amount", type: "uint256" },
+              { name: "minReturnAmount", type: "uint256" },
+              { name: "flags", type: "uint256" },
+            ],
+          },
+          { name: "data", type: "bytes" },
+        ],
+        outputs: [{ type: "uint256" }, { type: "uint256" }],
+        stateMutability: "payable",
+      },
+    ],
+    functionName: "swap",
+    args: [f.accounts[5]!.address, { srcToken: NATIVE, dstToken: USDG, srcReceiver: f.accounts[5]!.address, dstReceiver: vault, amount: 10n ** 16n, minReturnAmount: floorOf(10n ** 16n, ETH_USDG_RATE), flags: 0n }, "0x"],
+  });
+  await expect(actions.oneInch({ tokenOut: USDG, ethIn: 10n ** 16n, routerCalldata: swapCall }), markets.swapPair(ETH, USDG), "oneInch");
+  assert.equal(actions.oneInch({ tokenOut: USDG, ethIn: 10n ** 16n, routerCalldata: swapCall }).adapter, mortise.oneInchV2);
   const ethUnoswap = encodeFunctionData({
     abi: [{ type: "function", name: "ethUnoswap", inputs: [{ name: "minReturn", type: "uint256" }, { name: "dex", type: "uint256" }], outputs: [{ type: "uint256" }], stateMutability: "payable" }],
     functionName: "ethUnoswap",
-    // The v2 WETH/USDG pair, token0 WETH: bit 247 sells token0.
     args: [floorOf(10n ** 16n, ETH_USDG_RATE), BigInt(V2_WETH_USDG) | (1n << 247n)],
   });
-  await expect(actions.oneInch({ tokenOut: USDG, ethIn: 10n ** 16n, routerCalldata: ethUnoswap }), markets.swapPair(ETH, USDG), "oneInch");
-  const snwap = encodeFunctionData({
-    abi: [{ type: "function", name: "snwap", inputs: [{ type: "address" }, { type: "uint256" }, { type: "address" }, { type: "address" }, { type: "uint256" }, { type: "address" }, { type: "bytes" }], outputs: [{ type: "uint256" }], stateMutability: "payable" }],
-    functionName: "snwap",
-    args: [NATIVE, 10n ** 16n, vault, USDG, floorOf(10n ** 16n, ETH_USDG_RATE), f.accounts[5]!.address, "0x"],
-  });
-  await expect(actions.sushi({ snwapCalldata: snwap }), markets.swapPair(ETH, USDG), "sushi");
+  assert.throws(() => actions.oneInch({ tokenOut: USDG, ethIn: 10n ** 16n, routerCalldata: ethUnoswap }), /must be swap/);
+  assert.throws(() => actions.sushi({ snwapCalldata: "0x" }), /no longer offered/);
 
   await expect(actions.listaLending({ op: "supply", market: lista, assets: 10n ** 6n, shares: 0n }), markets.listaLending(lista), "listaLending");
   await expect(actions.aaveV3({ op: "supply", asset: USDG, amount: 10n ** 6n }), markets.aaveV3(USDG), "aaveV3");

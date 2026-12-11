@@ -1,10 +1,13 @@
 import { z } from "zod";
-import type { Address, Hex } from "viem";
+import { isAddress, type Address, type Hex } from "viem";
 import { actions, callArgs, callFunction, type Action, type CallStep } from "@mortiseagentvault/sdk";
 
 // Amounts are integer strings in the token's smallest unit (wei for ETH, 1e-6 for USDG), so no precision is lost.
 const amount = z.string().regex(/^\d+$/, "an integer string in the token's smallest unit");
-const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "a 0x-prefixed 20-byte address");
+export const address = z
+  .string()
+  .regex(/^0x[0-9a-fA-F]{40}$/, "a 0x-prefixed 20-byte address")
+  .refine((s) => !/^0x[0-9a-fA-F]{40}$/.test(s) || isAddress(s), "its letters are not in EIP-55 checksum case; copy the address again, or give it in lowercase");
 const bytes32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/, "a 0x-prefixed 32-byte value");
 const ethNote = "0x0000000000000000000000000000000000000000 is native ETH";
 
@@ -109,9 +112,8 @@ export const actionSchema = z.discriminatedUnion("kind", [
     .object({ kind: z.literal("aeroSlipstreamSwap"), tokenIn: address, tokenOut: address, tickSpacing: z.number().int(), amountIn: amount, amountOutMinimum: amount })
     .describe(`Exact-input swap on one Aero Slipstream pool, chosen by tick spacing; ${ethNote}`),
   z
-    .object({ kind: z.literal("oneInch"), tokenOut: address, ethIn: amount.describe("ETH sent with the call, 0 for an ERC-20 input"), routerCalldata: hex.describe("the 1inch v6 router call from 1inch's swap API, paying the vault") })
-    .describe(`A swap through the 1inch router; ${ethNote}`),
-  z.object({ kind: z.literal("sushi"), snwapCalldata: hex.describe("the RedSnwapper snwap call from Sushi's swap API, with the vault as recipient") }).describe("A swap through Sushi's RedSnwapper"),
+    .object({ kind: z.literal("oneInch"), tokenOut: address, ethIn: amount.describe("ETH sent with the call, 0 for an ERC-20 input"), routerCalldata: hex.describe("the 1inch v6 router swap call (not unoswap) from 1inch's swap API, paying the vault") })
+    .describe(`A swap through the 1inch router's swap; ${ethNote}`),
   z
     .object({ kind: z.literal("listaLending"), op: z.enum(["supply", "withdraw"]), market: marketParams, assets: amount, shares: amount })
     .describe("Supply or withdraw the loan token of a listed Lista Lending market; give assets or shares, the other 0"),
@@ -297,8 +299,6 @@ export function toAction(a: ActionInput): Action {
       return actions.aeroSlipstreamSwap({ tokenIn: A(a.tokenIn), tokenOut: A(a.tokenOut), tickSpacing: a.tickSpacing, amountIn: B(a.amountIn), amountOutMinimum: B(a.amountOutMinimum) });
     case "oneInch":
       return actions.oneInch({ tokenOut: A(a.tokenOut), ethIn: B(a.ethIn), routerCalldata: a.routerCalldata as Hex });
-    case "sushi":
-      return actions.sushi({ snwapCalldata: a.snwapCalldata as Hex });
     case "listaLending":
       return actions.listaLending({ op: a.op, market: market(a.market), assets: B(a.assets), shares: B(a.shares) });
     case "aaveV3":

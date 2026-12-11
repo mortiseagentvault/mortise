@@ -14,14 +14,15 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { callAdapterAbi, callAdapterFactoryAbi, gateAbi } from "./abis.ts";
+import { callAdapterAbi, callAdapterFactoryAbi, callAdapterFactoryV2Abi, gateAbi } from "./abis.ts";
 import { callAdaptersDeployBlock, mortise } from "./addresses.ts";
 import type { Call } from "./userop.ts";
 
 /**
- * MortiseCallAdapter lets an agent call a fixed list of functions on other contracts, such as the keeper function of a
- * protocol whose admin rights the vault holds. The list never changes after the factory creates the adapter; the
- * vault turns each function on with the Gate's setMarket.
+ * MortiseCallAdapterV2 lets an agent call a fixed list of functions on other contracts, such as the keeper function of
+ * a protocol whose admin rights the vault holds. The list never changes after the factory creates the adapter; the
+ * vault turns each function on with the Gate's setMarket. New adapters come from MortiseCallAdapterFactoryV2; adapters
+ * the first factory made keep working and are read the same way.
  */
 
 /** The adapter's Check enum, in its order. Two rules on one word make a range; a lower bound needs an upper one. */
@@ -66,7 +67,10 @@ export const CALL_ADAPTER_MAX_WATCHED = 16;
 /** The salt the Mortise app creates keeper adapters with, so the same list gives the same address from the SDK. */
 export const KEEPER_SALT: Hex = keccak256(toHex("mortise.keeper.v1"));
 
-/** Every selector the adapter refuses at creation, with its function: these calls stay on the vault's root path. */
+/**
+ * Every selector the V2 adapter refuses at creation, with its function: these calls stay on the vault's root path.
+ * The first adapter refused the first 55 of them.
+ */
 export const CALL_ADAPTER_REFUSED: Readonly<Record<Hex, string>> = {
   "0x095ea7b3": "approve(address,uint256)",
   "0x39509351": "increaseAllowance(address,uint256)",
@@ -123,6 +127,47 @@ export const CALL_ADAPTER_REFUSED: Readonly<Record<Hex, string>> = {
   "0x8f2a0bb0": "scheduleBatch(address[],uint256[],bytes[],bytes32,bytes32,uint256)",
   "0xda5ae288": "setVaultTokens(address[])",
   "0x6f8757a8": "markCalled(uint256)",
+  "0xd73dd623": "increaseApproval(address,uint256)",
+  "0xcae9ca51": "approveAndCall(address,uint256,bytes)",
+  "0x36c78516": "transferFrom(address,address,uint160,address)",
+  "0x2b67b570": "permit(address,((address,uint160,uint48,uint48),address,uint256),bytes)",
+  "0x2a2d80d1": "permit(address,((address,uint160,uint48,uint48)[],address,uint256),bytes)",
+  "0xe3ee160e": "transferWithAuthorization(address,address,uint256,uint256,uint256,bytes32,uint8,bytes32,bytes32)",
+  "0xcf092995": "transferWithAuthorization(address,address,uint256,uint256,uint256,bytes32,bytes)",
+  "0xef55bec6": "receiveWithAuthorization(address,address,uint256,uint256,uint256,bytes32,uint8,bytes32,bytes32)",
+  "0x88b7ab63": "receiveWithAuthorization(address,address,uint256,uint256,uint256,bytes32,bytes)",
+  "0x558a7297": "setOperator(address,bool)",
+  "0x426a8493": "approve(address,uint256,uint256)",
+  "0x095bcdb6": "transfer(address,uint256,uint256)",
+  "0xfe99049a": "transferFrom(address,address,uint256,uint256)",
+  "0xeecea000": "setAuthorization(address,bool)",
+  "0x8069218f": "setAuthorizationWithSig((address,address,bool,uint256,uint256),(uint8,bytes32,bytes32))",
+  "0xc04a8a10": "approveDelegation(address,uint256)",
+  "0x0b52d558": "delegationWithSig(address,address,uint256,uint256,uint8,bytes32,bytes32)",
+  "0x110496e5": "allow(address,bool)",
+  "0xbb24d994": "allowBySig(address,address,bool,uint256,uint256,uint8,bytes32,bytes32)",
+  "0xf04e283e": "completeOwnershipHandover(address)",
+  "0x1c10893f": "grantRoles(address,uint256)",
+  "0x4a4ee7b1": "revokeRoles(address,uint256)",
+  "0x183a4f6e": "renounceRoles(uint256)",
+  "0xd2423b51": "batch(bytes[],bool)",
+  "0xdd46508f": "modifyLiquidities(bytes,uint256)",
+  "0xf8dc5dd9": "removeOwner(address,address,uint256)",
+  "0x694e80c3": "changeThreshold(uint256)",
+  "0xe009cfde": "disableModule(address,address)",
+  "0xe068df37": "setModuleGuard(address)",
+  "0x9517e29f": "installModule(uint256,address,bytes)",
+  "0xa71763a8": "uninstallModule(uint256,address,bytes)",
+  "0xe9ae5c53": "execute(bytes32,bytes)",
+  "0xd691c964": "executeFromExecutor(bytes32,bytes)",
+  "0x34fcd5be": "executeBatch((address,uint256,bytes)[])",
+  "0x8d80ff0a": "multiSend(bytes)",
+  "0x3593564c": "execute(bytes,bytes[],uint256)",
+  "0x24856bc3": "execute(bytes,bytes[])",
+  "0x1f931c1c": "diamondCut((address,uint8,bytes4[])[],address,bytes)",
+  "0x4dd18bf5": "setPendingAdmin(address)",
+  "0x7a9e5e4b": "setAuthority(address)",
+  "0x79cc6790": "burnFrom(address,uint256)",
 };
 
 const stepsType = [
@@ -183,24 +228,56 @@ export function callWord(v: bigint | number | Address | Hex | boolean): Hex {
   throw new Error(`${v} is not a number, an address or a 32-byte value`);
 }
 
+type RuleValue = bigint | number | Address | Hex | boolean;
+
+const isDynamicType = (t: string) => t === "bytes" || t === "string" || t.endsWith("[]");
+const isElementary = (t: string) => /^(address|bool|u?int\d*|bytes([1-9]|[12]\d|3[0-2]))$/.test(t);
+
 /**
- * A spec for `signature` on `target`: the selector and the number of words come from the signature, and the rules
- * name arguments by position. Only fixed-size arguments: a dynamic one would change the call's length.
+ * A spec for `signature` on `target`: the selector and the number of words come from the signature, and `rules` name
+ * arguments by position (`arg`). A function with a dynamic argument (bytes, string, or an array of fixed-size values)
+ * needs `shape`, sample values with the lengths every call will use: the spec then fixes the call's length and pins
+ * each dynamic argument's offset and length word with Equal, so a rule on its content binds. Rule that content by
+ * its word (`word`, 0 being the first word after the selector); every later call must keep the same lengths.
  */
 export function callSpec(o: {
   target: Address;
   signature: string;
   maxValue?: bigint;
   minInterval?: number;
-  rules?: { arg: number; check: CallCheck; value?: bigint | number | Address | Hex | boolean }[];
+  shape?: readonly unknown[];
+  rules?: ({ check: CallCheck; value?: RuleValue } & ({ arg: number; word?: undefined } | { word: number; arg?: undefined }))[];
 }): CallSpec {
   const fn = callFunction(o.signature);
-  const dynamic = fn.inputs.find((p) => p.type === "bytes" || p.type === "string" || p.type.endsWith("]") || p.type === "tuple");
-  if (dynamic) throw new Error(`${fn.name} takes ${dynamic.type}; list it with raw words, as its call length depends on the value`);
-  const args = (o.rules ?? [])
-    .map((r) => ({ index: r.arg, check: r.check, value: r.check === "Vault" ? (`0x${"0".repeat(64)}` as Hex) : callWord(must(r.value, `the ${r.check} rule on argument ${r.arg}`)) }))
-    .sort((a, b) => a.index - b.index);
-  return { target: getAddress(o.target), selector: toFunctionSelector(fn), words: fn.inputs.length, maxValue: o.maxValue ?? 0n, minInterval: o.minInterval ?? 0, args };
+  const odd = fn.inputs.find((p) => !isElementary(p.type) && !(isDynamicType(p.type) && (p.type === "bytes" || p.type === "string" || isElementary(p.type.slice(0, -2)))));
+  if (odd) throw new Error(`${fn.name} takes ${odd.type}; list it with raw words and pin every offset and length word with Equal`);
+  const dynamic = fn.inputs.map((p, i) => (isDynamicType(p.type) ? i : -1)).filter((i) => i >= 0);
+  const pins: CallArgRule[] = [];
+  let words = fn.inputs.length;
+  if (dynamic.length) {
+    if (!o.shape) throw new Error(`${fn.name} takes ${fn.inputs[dynamic[0]!]!.type}: give shape, sample values with the lengths every call will use`);
+    const encoded = callArgs(o.signature, o.shape);
+    words = (encoded.length - 2) / 64;
+    const word = (i: number) => `0x${encoded.slice(2 + i * 64, 2 + (i + 1) * 64)}` as Hex;
+    for (const i of dynamic) {
+      const offset = word(i);
+      pins.push({ index: i, check: "Equal", value: offset });
+      const at = Number(BigInt(offset) / 32n);
+      pins.push({ index: at, check: "Equal", value: word(at) });
+    }
+  } else if (o.shape) throw new Error(`${fn.name} has no dynamic argument; leave shape out`);
+  const pinned = new Set(pins.map((r) => r.index));
+  const user = (o.rules ?? []).map((r) => {
+    const index = r.word ?? r.arg!;
+    const what = r.word !== undefined ? `word ${r.word}` : `argument ${r.arg}`;
+    if (r.arg !== undefined && dynamic.includes(r.arg)) throw new Error(`argument ${r.arg} is ${fn.inputs[r.arg]!.type}; rule its content by word`);
+    if (r.arg !== undefined && (r.arg < 0 || r.arg >= fn.inputs.length)) throw new Error(`${fn.name} has no argument ${r.arg}`);
+    if (pinned.has(index)) throw new Error(`${what} is an offset or length word; the spec pins it already`);
+    return { index, check: r.check, value: r.check === "Vault" ? (`0x${"0".repeat(64)}` as Hex) : callWord(must(r.value, `the ${r.check} rule on ${what}`)) };
+  });
+  const args = [...pins, ...user].sort((a, b) => a.index - b.index);
+  if (words > CALL_ADAPTER_MAX_WORDS) throw new Error(`${fn.name} with this shape takes ${words} words; an adapter takes at most ${CALL_ADAPTER_MAX_WORDS}`);
+  return { target: getAddress(o.target), selector: toFunctionSelector(fn), words, maxValue: o.maxValue ?? 0n, minInterval: o.minInterval ?? 0, args };
 }
 
 function must<T>(v: T | undefined, what: string): T {
@@ -209,9 +286,33 @@ function must<T>(v: T | undefined, what: string): T {
 }
 
 /**
- * Checks a list the way the adapter's constructor does, without the chain: the count, the watched tokens, each
- * selector against the refused list, word counts and rule order and pairing. The constructor also needs code at each
- * target and each watched token, which only the chain can say. Throws with the first problem.
+ * The Mortise contracts no adapter may list, as the V2 factory holds them (its reservedTargets, in that order): every
+ * contract deployed before it but the buyback burner and the fee splitter, whose keeper calls a vault that owns them
+ * may run. The list is fixed in the factory, so contracts deployed later are not on it.
+ */
+export const CALL_ADAPTER_V2_RESERVED: readonly Address[] = (
+  [
+    "rootValidator", "gate", "setup", "factory", "subVaults", "signer", "timelock", "router", "uniswapV3",
+    "uniswapV3Liquidity", "uniswapV4", "uniswapV4Liquidity", "ponsTrader", "pons", "flap", "morphoBlue", "erc4626",
+    "transfer", "weth", "across", "familyTransfer", "dca", "automation", "rebalance", "uniswapV2", "pancakeV3",
+    "pancakeInfinity", "aeroSlipstream", "oneInch", "sushi", "listaLending", "aaveV3", "priors", "beefy", "pendle",
+    "aeroLiquidity", "lighter", "layerZeroOft", "ccip", "morphoBorrow", "erc8004", "x402Escrow", "x402", "pauseGuard",
+    "compound", "quantumLock", "quantumSetup", "quantumFactory", "quantumSigner", "quantumTimelock", "quantumCheck",
+    "quantumAgents", "gasTanks", "agentLeases", "exitTanks", "cosignedAgents", "restoreCounter", "slhDsa128s",
+    "lockV2", "lockV2Setup", "lockV2Factory", "lockV2Signer", "lockV2Timelock", "lockV2Check", "gasTanksV2",
+    "exitTanksV2", "bellwetherLadder", "creatorFeeSplitter", "bellwetherGuard", "x402Payer", "callAdapters",
+    "oneInchV2", "agentLeasesV2",
+  ] as const satisfies readonly (keyof typeof mortise)[]
+).map((name) => mortise[name]);
+const RESERVED = new Set(CALL_ADAPTER_V2_RESERVED.map((a) => a.toLowerCase()));
+
+/**
+ * Checks a list the way the V2 adapter's constructor does, without the chain: the count, the watched tokens, each
+ * target against the Mortise contracts, each selector against the refused list, word counts and rule order and
+ * pairing. The constructor also needs code at each target and each watched token, and refuses a target that names
+ * the vault's Gate as its GATE (an adapter, a lease, an agent) or a tank of a Mortise tank factory, which only the
+ * chain can say. Raw words cannot show a dynamic argument: for one, pin its offset and length words with Equal, as
+ * callSpec does with a shape. Throws with the first problem.
  */
 export function checkCallSpecs(specs: CallSpec[], watched: Address[] = []): void {
   if (specs.length === 0) throw new Error("list at least one function");
@@ -224,6 +325,7 @@ export function checkCallSpecs(specs: CallSpec[], watched: Address[] = []): void
   specs.forEach((s, i) => {
     const at = `function ${i}`;
     if (BigInt(s.target) <= 1n) throw new Error(`${at}: addresses 0 and 1 are reserved by the Gate`);
+    if (RESERVED.has(s.target.toLowerCase())) throw new Error(`${at}: ${s.target} is a Mortise contract; it stays on the root path`);
     const sel = s.selector.toLowerCase() as Hex;
     if (!/^0x[0-9a-f]{8}$/.test(sel)) throw new Error(`${at}: the selector must be 4 bytes`);
     const refused = CALL_ADAPTER_REFUSED[sel];
@@ -238,7 +340,7 @@ export function checkCallSpecs(specs: CallSpec[], watched: Address[] = []): void
       if (!Number.isInteger(r.index) || r.index < 0 || r.index >= s.words) throw new Error(`${at}, rule ${j}: argument ${r.index} is past the function's ${s.words} words`);
       if (j > 0 && r.index < s.args[j - 1]!.index) throw new Error(`${at}, rule ${j}: rules must be in increasing argument order`);
       if (r.check === "Vault" && BigInt(r.value) !== 0n) throw new Error(`${at}, rule ${j}: a Vault rule takes value zero`);
-      const pair = r.check === "AtLeast" ? "AtMost" : r.check === "SignedAtLeast" ? "SignedAtMost" : undefined;
+      const pair = r.check === "AtLeast" ? "AtMost" : r.check === "SignedAtLeast" ? "SignedAtMost" : r.check === "SignedAtMost" ? "SignedAtLeast" : undefined;
       if (pair && !s.args.some((x) => x.index === r.index && x.check === pair)) throw new Error(`${at}, rule ${j}: ${r.check} needs ${pair} on the same argument`);
     });
   });
@@ -247,16 +349,31 @@ export function checkCallSpecs(specs: CallSpec[], watched: Address[] = []): void
 const specArgs = (specs: CallSpec[]) =>
   specs.map((s) => ({ target: s.target, selector: s.selector, words: s.words, maxValue: s.maxValue, minInterval: s.minInterval, args: s.args.map((r) => ({ index: r.index, check: CALL_CHECK[r.check], value: r.value })) }));
 
-/** The adapter's address for this list, watched tokens and salt, from the factory. */
+/** The adapter's address for this list, watched tokens and salt, from MortiseCallAdapterFactoryV2. */
 export function predictCallAdapter(client: PublicClient, specs: CallSpec[], watched: Address[] = [], salt: Hex = KEEPER_SALT): Promise<Address> {
   checkCallSpecs(specs, watched);
-  return client.readContract({ address: mortise.callAdapters, abi: callAdapterFactoryAbi, functionName: "predict", args: [specArgs(specs), watched, salt] });
+  return client.readContract({ address: mortise.callAdaptersV2, abi: callAdapterFactoryV2Abi, functionName: "predict", args: [specArgs(specs), watched, salt] });
 }
 
-/** The call that creates the adapter (anyone may send it; it returns the existing one when it is already there). */
+/**
+ * The call that creates the adapter through MortiseCallAdapterFactoryV2 (anyone may send it; it returns the existing
+ * one when it is already there).
+ */
 export function createCallAdapter(specs: CallSpec[], watched: Address[] = [], salt: Hex = KEEPER_SALT): Call {
   checkCallSpecs(specs, watched);
-  return { to: mortise.callAdapters, value: 0n, data: encodeFunctionData({ abi: callAdapterFactoryAbi, functionName: "create", args: [specArgs(specs), watched, salt] }) };
+  return { to: mortise.callAdaptersV2, value: 0n, data: encodeFunctionData({ abi: callAdapterFactoryV2Abi, functionName: "create", args: [specArgs(specs), watched, salt] }) };
+}
+
+/**
+ * Which Mortise factory made `adapter`: 2 for MortiseCallAdapterFactoryV2, 1 for the first factory, undefined for any
+ * other contract. A first-factory adapter keeps working; its creation checks refused fewer functions and targets.
+ */
+export async function callAdapterVersion(client: PublicClient, adapter: Address): Promise<1 | 2 | undefined> {
+  const [v2, v1] = await Promise.all([
+    client.readContract({ address: mortise.callAdaptersV2, abi: callAdapterFactoryV2Abi, functionName: "isAdapter", args: [adapter] }),
+    client.readContract({ address: mortise.callAdapters, abi: callAdapterFactoryAbi, functionName: "isAdapter", args: [adapter] }),
+  ]);
+  return v2 ? 2 : v1 ? 1 : undefined;
 }
 
 /**
@@ -295,8 +412,8 @@ export interface CallAdapterFunction extends CallSpec {
 export async function callAdapterInfo(client: PublicClient, adapter: Address, vault?: Address) {
   const a = { address: adapter, abi: callAdapterAbi } as const;
   // Checked first: any other contract fails the reads below with an error that names neither it nor the cause.
-  const fromFactory = await client.readContract({ address: mortise.callAdapters, abi: callAdapterFactoryAbi, functionName: "isAdapter", args: [adapter] });
-  if (!fromFactory) throw new Error(`${adapter} was not created by the Mortise call adapter factory`);
+  const version = await callAdapterVersion(client, adapter);
+  if (!version) throw new Error(`${adapter} was not created by a Mortise call adapter factory`);
   const [gate, count, watched, vaultTokens] = await Promise.all([
     client.readContract({ ...a, functionName: "GATE" }),
     client.readContract({ ...a, functionName: "specCount" }),
@@ -324,7 +441,7 @@ export async function callAdapterInfo(client: PublicClient, adapter: Address, va
       return { ...spec, enabled, lastCall, readyAt: lastCall === 0n ? 0n : lastCall + BigInt(s.minInterval) };
     }),
   );
-  return { adapter, gate, watched, vaultTokens, functions };
+  return { adapter, version, gate, watched, vaultTokens, functions };
 }
 
 /** What callAdaptersOf has read of one vault and actor's access, kept between calls so each call reads only new blocks. */
@@ -335,7 +452,7 @@ export interface CallAdapterScan {
 
 /**
  * The call adapters `actor` may use in `vault` now: every adapter the vault ever gave it access to, kept when the Gate
- * still allows it and the factory made it. Pass the same `scan` object (for the same vault and actor) to later calls
+ * still allows it and a Mortise factory made it. Pass the same `scan` object (for the same vault and actor) to later calls
  * to read only the blocks after the last call.
  */
 export async function callAdaptersOf(client: PublicClient, vault: Address, actor: Address, o: { fromBlock?: bigint; scan?: CallAdapterScan } = {}): Promise<Address[]> {
@@ -365,10 +482,7 @@ export async function callAdaptersOf(client: PublicClient, vault: Address, actor
   }
   const out: Address[] = [];
   for (const adapter of seen.values()) {
-    const [can, made] = await Promise.all([
-      client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "canUse", args: [vault, actor, adapter] }),
-      client.readContract({ address: mortise.callAdapters, abi: callAdapterFactoryAbi, functionName: "isAdapter", args: [adapter] }),
-    ]);
+    const [can, made] = await Promise.all([client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "canUse", args: [vault, actor, adapter] }), callAdapterVersion(client, adapter)]);
     if (can && made) out.push(adapter);
   }
   return out;

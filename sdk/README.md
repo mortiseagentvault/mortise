@@ -99,20 +99,24 @@ gives the market id the owner allows for it:
 
 | Kind | Adapters |
 |---|---|
-| Swaps | Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero Slipstream, 1inch, Sushi, Pons, Flap |
+| Swaps | Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero Slipstream, 1inch, Pons, Flap |
 | Liquidity | Uniswap v3 and v4 positions, Aero CL positions, Beefy CLM and vaults |
 | Lending and yield | Morpho Blue (supply, and borrowing under a listed loan-to-value ceiling), Aave v3, Lista Lending, ERC-4626, Pendle PT, the Priors credit pool |
 | Bridges | Across, LayerZero (USDG OFT), Chainlink CCIP |
 | Payments and identity | x402 through `MortiseX402Escrow` or a one-time payer key, the vault's ERC-8004 identity |
 | Venues and moves | Lighter perps margin, WETH, listed transfers, family transfers |
 
-1inch and Sushi take the router calldata from their own swap APIs: the adapters check it (output to the
-vault, the exact amount, a floor on the pair) before the vault signs anything.
+1inch takes the router's `swap` call from 1inch's swap API, through `OneInchAdapterV2`: the adapter checks it
+(output to the vault, the exact amount, a floor on the pair) before the vault signs anything, and the router pays
+the vault at least the call's minimum from its own balance. Gate access and markets belong to one adapter, so a
+vault set up for the first 1inch adapter (`retiredAdapters.oneInch`) gives `OneInchAdapterV2` access and lists its
+pairs again before `actions.oneInch` runs, and takes the first adapter's access away (`retiredAccess` below).
 
 ## Agent leases
 
-An agent lease (`MortiseAgentLease`) is an agent for one ordinary key, its operator, that acts only while the
-owner keeps the lease alive. The vault names the lease in its Gate, so every limit set there applies. The owner
+An agent lease (`MortiseAgentLeaseV2`) is an agent for one ordinary key, its operator, that acts only while the
+owner keeps the lease alive. The vault names the lease in its Gate, so the agent limits set there apply to what it
+executes; a module it triggers as keeper runs under the module's own limits. The owner
 renews it by revealing the next values of a hash chain only the owner's secret produces: each value adds one
 step (1 hour to 7 days), never further than `maxAhead` (up to 30 days) from now. When renewals stop, the lease
 stops the operator by itself; nothing needs to be sent to revoke it.
@@ -130,17 +134,20 @@ const { lease, calls } = await leaseSetup(client, chain, GATE_UNTIL);
 // The vault's root operation: create and name the lease, then its adapters and caps, as for any agent.
 const ownerCalls = [...calls, gate.setAdapterAccess(lease, mortise.weth, true), gate.setCap(lease, ETH, CAP, 86_400n)];
 
-// Renewing: the values are all a renewal needs, so anyone may send them, such as a scheduled job given a few.
-await renewLease(client, anyWallet, lease, await leaseLinks(client, lease, chain, 24));
+// Renewing: read the values and send them at once. They are all a renewal needs, so the owner keeps them until
+// they are sent.
+await renewLease(client, ownerWallet, lease, await leaseLinks(client, lease, chain, 24));
 
 // The operator acts through the lease; its errors (LeaseExpired, NotOperator) come with the Gate's.
 await executeActions(client, operatorWallet, vault, [actions.weth({ wrap: true, amount })], { lease });
-const s = await leaseStatus(client, lease, chain); // leaseUntil, live, named, canAct, renewalsLeft
+const s = await leaseStatus(client, lease, chain); // version, leaseUntil, live, named, canAct, renewalsLeft
 ```
 
 Each lease's chain and kill value come from the secret and every one of its terms, so a value revealed for one
 lease never renews another. `killLease` ends a lease at once with its kill value, from any account;
-`leaseEnd(lease)` is the vault's own call, and `gate.setAgent(lease, 0n)` stops it at once as for any agent. A
+`leaseEnd(lease)` is the vault's own call, and `gate.setAgent(lease, 0n)` stops it at once, both what it
+executes and, for a `MortiseAgentLeaseV2`, the modules it triggers. For a lease of the first factory (`version` 1)
+or any other agent, `agentCutOff` below gives every call that cuts it off. A
 chain lasts two years of steps; then the owner makes a lease with the next number. `nextLeaseNumber` gives the
 lowest number no lease of the vault and operator uses, and `leaseSetup` refuses a number another lease holds while
 the Gate names it, and a lease that has ended. Keep the chain object as `leaseChain` returns it: its kill value is
@@ -148,15 +155,16 @@ not copied by spreading or cloning it.
 
 ## Call adapters
 
-A call adapter (`MortiseCallAdapter`) lets an agent call a fixed list of functions on other contracts, for
+A call adapter (`MortiseCallAdapterV2`, made by `MortiseCallAdapterFactoryV2`) lets an agent call a fixed list of functions on other contracts, for
 example a protocol's keeper functions. Each listed function has a target, a selector, a number of 32-byte
 argument words, the most ETH per call, the shortest time between two calls and rules on its arguments (equal,
 at most, at least, signed bounds, or the vault's own address). The list never changes once the factory makes the
 adapter; the vault turns each function on as a market, and the tokens in `watched` are measured around every
 action so their outflow counts against the agent's caps. Common functions that move, approve or hand over
-assets, ownership, roles or upgrades, and common call wrappers, are refused when the adapter is made
-(`CALL_ADAPTER_REFUSED`). That list is a safety net, not a proof: the owner who lists a function decides that its
-free arguments cannot hurt the vault or the contract it administers.
+assets, votes, ownership, roles or upgrades, and common call wrappers, are refused when the adapter is made
+(`CALL_ADAPTER_REFUSED`), and so are Mortise's own contracts and the instances its factories make for a vault. That
+list is a safety net, not a proof: the owner who lists a function decides that its free arguments cannot hurt the
+vault or the contract it administers.
 
 ```ts
 import {
@@ -183,12 +191,41 @@ const step = callStepFor(info.functions[0], { signature: "report(uint256)", valu
 await executeActions(client, agentWallet, vault, [actions.call(found, [step])]);
 ```
 
+A function with a dynamic argument (bytes, string, or an array of fixed-size values) takes `shape`, sample values
+with the lengths every call will use. `callSpec` then fixes the call's length and pins each dynamic argument's
+offset and length words with `Equal`, so a rule on its content binds; such a rule names its word:
+
+```ts
+callSpec({ target: PROTOCOL, signature: "setRoute(address[])", shape: [[TOKEN_A, TOKEN_B]], rules: [{ word: 2, check: "Equal", value: TOKEN_A }] });
+```
+
+A list given as raw words is checked word by word only: its author pins each dynamic argument's offset and length
+word with an `Equal` rule, since `checkCallSpecs` cannot tell a raw word from an offset. `callAdapterInfo` and `callAdaptersOf` read adapters of
+either factory; `version` tells which one made it.
+
 `callStepFor` refuses a signature whose selector differs from the listed one and a wrong number of words, since
 the adapter puts the listed selector in front of whatever words it gets. `takeover.propose` and
 `takeover.accept` build the two calls of a two-step ownership handover of a contract to the vault, and
 `contractControl` reads, at one block, whether the vault holds each contract: its owner, pending owner and
 EIP-1967 admin or beacon. Roles and upgrade rights that do not follow the owner are not read and need their own
 check.
+
+## Owner checks
+
+Calls that only take access away, so under the timelock they run at once:
+
+- `agentCutOff(client, vault, agent)` gives every call that cuts an agent off: it removes the agent, takes away
+  its adapter access and open floor, and turns off each module it keeps as keeper (`modulesOff`), since a module
+  runs for the keepers its own state lists. A `MortiseAgentLeaseV2` of the vault keeps its modules on: it triggers
+  only while the Gate names it. Modules whose state the SDK cannot read are listed in `unread`.
+- `retiredAccess(client, vault)` lists the actors that may still use an adapter Mortise no longer offers
+  (`retiredAdapters`: the Sushi adapter and the first 1inch adapter), with the calls that take that access away.
+
+And two checks before a change is sent: `recoveryDelayRisk(recoveryDelay, timelockDelay, notice?)` (a recovery delay must
+cover the timelock's delay plus `notice`, one day unless given, so the owner can see a request and the scheduled
+`cancelRecovery` runs first), and
+`capChangeWarning(current, next)` (a cap set with another period starts a fresh window; to tighten a cap, lower
+the limit and keep the period).
 
 ## x402 payments
 

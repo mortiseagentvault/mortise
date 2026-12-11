@@ -48,7 +48,7 @@ export interface Config {
   keyFile: string;
   rpcUrl: string;
   quantum: QuantumConfig | undefined;
-  /** An agent lease (MortiseAgentLease) the key acts through as its operator; the lease is the vault's agent. */
+  /** An agent lease (MortiseAgentLeaseV2, or one of the first factory) the key acts through as its operator; the lease is the vault's agent. */
   lease: Address | undefined;
   /** Where one-time x402 payer keys are kept; without it, x402 pays through the escrow only. */
   x402KeyDir: string | undefined;
@@ -75,9 +75,16 @@ export interface Config {
  *                                continue past operations that will never land): numbers the restore on chain (the
  *                                relayer pays a little gas) and starts past anything signed elsewhere
  */
+/** An address from the environment; a mixed-case one must carry a correct EIP-55 checksum, and the error says so. */
+function envAddress(name: string, value: string, what: string): Address {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(value)) throw new Error(`${name} must be ${what}`);
+  if (!isAddress(value)) throw new Error(`${name}: its letters are not in EIP-55 checksum case; copy the address again, or give it in lowercase`);
+  return value as Address;
+}
+
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
-  const vault = env.MORTISE_VAULT;
-  if (!vault || !isAddress(vault)) throw new Error("MORTISE_VAULT must be the vault's address");
+  if (!env.MORTISE_VAULT) throw new Error("MORTISE_VAULT must be the vault's address");
+  const vault = envAddress("MORTISE_VAULT", env.MORTISE_VAULT, "the vault's address");
   let quantum: QuantumConfig | undefined;
   if (env.MORTISE_QUANTUM_PHRASE_FILE) {
     if (env.MORTISE_AGENT_KEY_FILE) throw new Error("set MORTISE_AGENT_KEY_FILE for an ECDSA agent or MORTISE_QUANTUM_PHRASE_FILE for a quantum agent, not both");
@@ -85,14 +92,12 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
     if (!env.MORTISE_QUANTUM_STATE_DIR) throw new Error("a quantum agent needs MORTISE_QUANTUM_STATE_DIR, where its used key indices are recorded");
     const keyNumber = Number(env.MORTISE_QUANTUM_KEY_NUMBER ?? "0");
     if (!Number.isInteger(keyNumber) || keyNumber < 0 || keyNumber > 0xffff) throw new Error("MORTISE_QUANTUM_KEY_NUMBER must be 0 to 65535");
-    const agent = env.MORTISE_QUANTUM_AGENT;
-    if (agent !== undefined && !isAddress(agent)) throw new Error("MORTISE_QUANTUM_AGENT must be an address");
+    const agent = env.MORTISE_QUANTUM_AGENT === undefined ? undefined : envAddress("MORTISE_QUANTUM_AGENT", env.MORTISE_QUANTUM_AGENT, "an address");
     quantum = { phraseFile: env.MORTISE_QUANTUM_PHRASE_FILE, keyNumber, stateDir: env.MORTISE_QUANTUM_STATE_DIR, agent, restore: env.MORTISE_QUANTUM_RESTORE === "1" };
   }
   const keyFile = quantum ? env.MORTISE_RELAYER_KEY_FILE! : env.MORTISE_AGENT_KEY_FILE;
   if (!keyFile) throw new Error("MORTISE_AGENT_KEY_FILE must point to a file holding the agent's private key");
-  const lease = env.MORTISE_LEASE;
-  if (lease !== undefined && !isAddress(lease)) throw new Error("MORTISE_LEASE must be the lease's address");
+  const lease = env.MORTISE_LEASE === undefined ? undefined : envAddress("MORTISE_LEASE", env.MORTISE_LEASE, "the lease's address");
   if (lease && quantum) throw new Error("MORTISE_LEASE is for an ECDSA operator key, not a quantum agent");
   const x402KeyDir = env.MORTISE_X402_KEY_DIR?.trim() || undefined;
   return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum, lease, x402KeyDir };
@@ -171,7 +176,7 @@ export async function connect(cfg: Config) {
 async function checkLeaseOf(client: PublicClient, lease: Address, vault: Address, operator: Address) {
   const code = await client.getCode({ address: lease });
   if (!code || code === "0x") throw new Error(`no agent lease is deployed at ${lease}`);
-  if (!(await isMortiseLease(client, lease))) throw new Error(`${lease} was not created by the Mortise lease factory`);
+  if (!(await isMortiseLease(client, lease))) throw new Error(`${lease} was not created by a Mortise lease factory`);
   const read = (functionName: "VAULT" | "OPERATOR" | "GATE") => client.readContract({ address: lease, abi: agentLeaseAbi, functionName });
   const [v, o, g] = await Promise.all([read("VAULT"), read("OPERATOR"), read("GATE")]).catch(() => {
     throw new Error(`${lease} is not an agent lease`);

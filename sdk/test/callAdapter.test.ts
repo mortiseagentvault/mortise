@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import { encodeAbiParameters, encodeFunctionData, parseAbi, parseEther, toFunctionSelector, type Address, type Hex } from "viem";
 import {
   CALL_ADAPTER_REFUSED,
+  CALL_ADAPTER_V2_RESERVED,
   CALL_CHECK,
   ETH,
   KEEPER_SALT,
@@ -15,6 +16,7 @@ import {
   buildRootOp,
   callAdapterAbi,
   callAdapterFactoryAbi,
+  callAdapterFactoryV2Abi,
   callAdapterInfo,
   callAdapterSetup,
   callAdaptersOf,
@@ -64,12 +66,19 @@ const G6_BOT: Address = "0x0db681df063cDb67dA3dc0FEeCC37cc48de44D88";
 const WETH = external.weth;
 const DAY = 86_400n;
 
-test("the SDK's refused list is the contract's, and each selector is its signature's", () => {
-  const src = readFileSync(new URL("../../src/adapters/MortiseCallAdapter.sol", import.meta.url), "utf8");
-  const body = src.slice(src.indexOf("function _isRefused"), src.indexOf("for (uint256 i; i < refused.length"));
-  const inContract = [...body.matchAll(/(0x[0-9a-f]{8})\)?,? \/\/ (\w+\([^)]*\))/g)].map((m) => [m[1]!, m[2]!] as const);
-  assert.equal(inContract.length, 55);
-  assert.deepEqual(new Set(inContract.map(([s]) => s)), new Set(Object.keys(CALL_ADAPTER_REFUSED)));
+test("the SDK's refused list is the V2 contract's, and each selector is its signature's", () => {
+  const refusedIn = (file: string) => {
+    const src = readFileSync(new URL(`../../src/adapters/${file}`, import.meta.url), "utf8");
+    const body = src.slice(src.indexOf("function _isRefused"), src.indexOf("for (uint256 i; i < refused.length"));
+    return [...body.matchAll(/(0x[0-9a-f]{8})\)?,? \/\/ (\w+\([^)]*\))/g)].map((m) => [m[1]!, m[2]!] as const);
+  };
+  const v2 = refusedIn("MortiseCallAdapterV2.sol");
+  assert.equal(v2.length, 96);
+  assert.deepEqual(new Set(v2.map(([s]) => s)), new Set(Object.keys(CALL_ADAPTER_REFUSED)));
+  // The first adapter refused a part of the same list.
+  const v1 = refusedIn("MortiseCallAdapter.sol");
+  assert.equal(v1.length, 55);
+  for (const [sel] of v1) assert.ok(CALL_ADAPTER_REFUSED[sel as Hex], sel);
   for (const [sel, sig] of Object.entries(CALL_ADAPTER_REFUSED)) assert.equal(toFunctionSelector(`function ${sig}`), sel, sig);
 });
 
@@ -85,11 +94,44 @@ test("call steps, words and specs encode as the adapter decodes them", () => {
   assert.throws(() => encodeCallSteps([]), /at least one/);
   const s = callSpec({ target: PROTOCOL, signature: "report(uint256)", rules: [{ arg: 0, check: "AtMost", value: 100_000n }] });
   assert.deepEqual(s, { target: PROTOCOL, selector: toFunctionSelector("function report(uint256)"), words: 1, maxValue: 0n, minInterval: 0, args: [{ index: 0, check: "AtMost", value: encodeAbiParameters([{ type: "uint256" }], [100_000n]) }] });
-  assert.throws(() => callSpec({ target: PROTOCOL, signature: "setName(string)" }), /raw words/);
+  assert.throws(() => callSpec({ target: PROTOCOL, signature: "setName(string)" }), /give shape/);
+  assert.throws(() => callSpec({ target: PROTOCOL, signature: "setPair((uint256,uint256))" }), /raw words/);
   const fn = { index: 0, selector: s.selector, words: 1 };
   assert.deepEqual(callStepFor(fn, { signature: "report(uint256)", values: [7n] }), { spec: 0, value: 0n, args: encodeAbiParameters([{ type: "uint256" }], [7n]) });
   assert.throws(() => callStepFor(fn, { signature: "setFee(uint256)", values: [7n] }), /not setFee/);
   assert.throws(() => callStepFor(fn, { args: "0x" }), /takes 1 words/);
+});
+
+const callWordOf = (a: Address) => encodeAbiParameters([{ type: "address" }], [a]);
+
+test("a dynamic argument's offset and length words are pinned, so a rule on its content binds", () => {
+  const word = (n: bigint) => encodeAbiParameters([{ type: "uint256" }], [n]);
+  // setName("abc"): offset 0x20 at word 0, length 3 at word 1, the content at word 2.
+  const name = callSpec({ target: PROTOCOL, signature: "setName(string)", shape: ["abc"] });
+  assert.equal(name.words, 3);
+  assert.deepEqual(name.args, [{ index: 0, check: "Equal", value: word(32n) }, { index: 1, check: "Equal", value: word(3n) }]);
+  // Two dynamic arguments around a fixed one, with a rule on the fixed one and on the first array element.
+  const s = callSpec({
+    target: PROTOCOL,
+    signature: "setList(bytes,uint256,address[])",
+    shape: ["0x1234", 7n, [PROTOCOL, PROTOCOL]],
+    rules: [{ arg: 1, check: "AtMost", value: 10n }, { word: 6, check: "Equal", value: PROTOCOL }],
+  });
+  const encoded = callArgs("setList(bytes,uint256,address[])", ["0x1234", 7n, [PROTOCOL, PROTOCOL]]);
+  assert.equal(s.words, (encoded.length - 2) / 64);
+  const at = (i: number) => `0x${encoded.slice(2 + i * 64, 2 + (i + 1) * 64)}`;
+  // bytes: offset at word 0 pointing to word 3 (its length); address[]: offset at word 2 pointing to word 5.
+  assert.deepEqual(
+    s.args.map((r) => [r.index, r.check, r.value]),
+    [[0, "Equal", at(0)], [1, "AtMost", word(10n)], [2, "Equal", at(2)], [3, "Equal", at(3)], [5, "Equal", at(5)], [6, "Equal", callWordOf(PROTOCOL)]],
+  );
+  checkCallSpecs([s]);
+  // The same lengths fit the spec; other lengths do not.
+  callStepFor({ index: 0, selector: s.selector, words: s.words }, { signature: "setList(bytes,uint256,address[])", values: ["0xabcd", 9n, [WETH, PROTOCOL]] });
+  assert.throws(() => callStepFor({ index: 0, selector: s.selector, words: s.words }, { signature: "setList(bytes,uint256,address[])", values: ["0xabcd", 9n, [WETH]] }), /takes/);
+  assert.throws(() => callSpec({ target: PROTOCOL, signature: "setName(string)", shape: ["abc"], rules: [{ arg: 0, check: "Equal", value: 1n }] }), /rule its content by word/);
+  assert.throws(() => callSpec({ target: PROTOCOL, signature: "setName(string)", shape: ["abc"], rules: [{ word: 1, check: "AtMost", value: 9n }] }), /pins it already/);
+  assert.throws(() => callSpec({ target: PROTOCOL, signature: "report(uint256)", shape: [1n] }), /leave shape out/);
 });
 
 // Specs that break exactly one creation rule each, with the error the adapter's constructor gives.
@@ -105,6 +147,12 @@ const badSpecs: [Partial<CallSpec>, RegExp, string][] = [
   [{ args: [{ index: 0, check: "Vault", value: w(1n) }] }, /value zero/, "BadArgRule"],
   [{ args: [{ index: 0, check: "AtLeast", value: w(1n) }] }, /needs AtMost/, "BadArgRule"],
   [{ args: [{ index: 0, check: "SignedAtLeast", value: w(1n) }, { index: 0, check: "AtMost", value: w(9n) }] }, /needs SignedAtMost/, "BadArgRule"],
+  [{ args: [{ index: 0, check: "SignedAtMost", value: w(9n) }] }, /needs SignedAtLeast/, "BadArgRule"],
+  [{ target: mortise.gate }, /is a Mortise contract/, "ReservedTarget"],
+  [{ target: mortise.router }, /is a Mortise contract/, "ReservedTarget"],
+  [{ target: mortise.agentLeasesV2 }, /is a Mortise contract/, "ReservedTarget"],
+  [{ selector: "0xd505accf" }, /permit\(/, "RefusedSelector"],
+  [{ selector: "0x5c19a95c" }, /delegate\(address\) is refused/, "RefusedSelector"],
 ];
 const manyTokens = Array.from({ length: 17 }, (_, i) => `0x${(i + 2).toString(16).padStart(40, "0")}` as Address);
 const badLists: [CallSpec[], Address[], RegExp, string][] = [
@@ -115,6 +163,8 @@ const badLists: [CallSpec[], Address[], RegExp, string][] = [
   [[base], ["0x0000000000000000000000000000000000000000"], /address zero/, "ZeroAddress"],
 ];
 const goodSpec: CallSpec = { ...base, args: [{ index: 0, check: "AtLeast", value: w(1n) }, { index: 0, check: "AtMost", value: w(9n) }, { index: 1, check: "Vault", value: w(0n) }] };
+// A signed range, and the buyback burner and fee splitter, which a vault that owns them may keep.
+const signedSpec: CallSpec = { ...base, args: [{ index: 0, check: "SignedAtMost", value: w(9n) }, { index: 0, check: "SignedAtLeast", value: w(1n) }] };
 const show = (x: unknown) => JSON.stringify(x, (_, v) => (typeof v === "bigint" ? `${v}` : v));
 
 test("checkCallSpecs refuses what the adapter's constructor refuses", () => {
@@ -122,6 +172,8 @@ test("checkCallSpecs refuses what the adapter's constructor refuses", () => {
   for (const [specs, watched, why] of badLists) assert.throws(() => checkCallSpecs(specs, watched), why);
   assert.throws(() => checkCallSpecs([{ ...base, args: [{ index: 0, check: "toString" as never, value: w(1n) }] }]), /unknown check/);
   checkCallSpecs([goodSpec], [WETH]);
+  checkCallSpecs([signedSpec]);
+  checkCallSpecs([{ ...base, target: mortise.burner }, { ...base, target: mortise.feeSplitter, selector: "0x12345679" }]);
 });
 
 let f: Awaited<ReturnType<typeof startFork>>;
@@ -130,14 +182,20 @@ before(async () => {
 });
 after(() => f?.stop());
 
+test("the SDK's reserved targets are the live V2 factory's, in its order", async () => {
+  const live = await f.client.readContract({ address: mortise.callAdaptersV2, abi: callAdapterFactoryV2Abi, functionName: "reservedTargets" });
+  assert.deepEqual(live, CALL_ADAPTER_V2_RESERVED);
+  assert.equal(live.length, 73);
+});
+
 test("the factory refuses each of those lists with the constructor's own error, and creates the good one", async () => {
   // Encoded by hand: createCallAdapter runs checkCallSpecs first and would refuse them before the chain sees them.
   const create = (specs: CallSpec[], watched: Address[]) =>
     f.client.call({
       account: f.accounts[0]!.address,
-      to: mortise.callAdapters,
+      to: mortise.callAdaptersV2,
       data: encodeFunctionData({
-        abi: callAdapterFactoryAbi,
+        abi: callAdapterFactoryV2Abi,
         functionName: "create",
         args: [specs.map((x) => ({ ...x, args: x.args.map((r) => ({ index: r.index, check: CALL_CHECK[r.check], value: r.value })) })), watched, KEEPER_SALT],
       }),
@@ -152,12 +210,14 @@ test("the factory refuses each of those lists with the constructor's own error, 
   };
   for (const [change, , name] of badSpecs) assert.equal(await refusal([{ ...base, ...change }], []), name, show(change));
   for (const [specs, watched, , name] of badLists) assert.equal(await refusal(specs, watched), name, `${specs.length} specs, ${watched.length} watched`);
+  assert.equal(await refusal([signedSpec], []), "created");
   const made = await create([goodSpec], [WETH]);
   assert.equal(made.data && `0x${made.data.slice(-40)}`.toLowerCase(), (await predictCallAdapter(f.client, [goodSpec], [WETH])).toLowerCase());
 });
 
-test("the live keeper adapter reads back as listed, at the address the SDK predicts", async () => {
+test("the live keeper adapter, from the first factory, reads back as listed", async () => {
   const info = await callAdapterInfo(f.client, G6_ADAPTER, G6_VAULT);
+  assert.equal(info.version, 1);
   assert.equal(info.gate, mortise.gate);
   assert.deepEqual(info.watched, []);
   assert.equal(info.functions.length, 1);
@@ -167,11 +227,13 @@ test("the live keeper adapter reads back as listed, at the address the SDK predi
   assert.equal(fn.enabled, true);
   assert.equal(fn.market, markets.callAdapter(0, PROTOCOL, spec.selector));
   assert.equal(fn.market, callMarket(0, PROTOCOL, spec.selector));
-  // The app made it with the keeper salt: the same list gives the same address from the SDK.
-  assert.equal(await predictCallAdapter(f.client, [spec]), G6_ADAPTER);
+  // The app made it with the keeper salt on the first factory; the same list now makes a V2 adapter.
+  const v1 = await f.client.readContract({ address: mortise.callAdapters, abi: callAdapterFactoryAbi, functionName: "predict", args: [[{ ...spec, args: spec.args.map((r) => ({ index: r.index, check: CALL_CHECK[r.check], value: r.value })) }], [], KEEPER_SALT] });
+  assert.equal(v1, G6_ADAPTER);
+  assert.notEqual(await predictCallAdapter(f.client, [spec]), G6_ADAPTER);
   assert.deepEqual(await callAdaptersOf(f.client, G6_VAULT, G6_LEASE), [G6_ADAPTER]);
   assert.deepEqual(await callAdaptersOf(f.client, G6_VAULT, G6_BOT), []);
-  await assert.rejects(callAdapterInfo(f.client, mortise.weth, G6_VAULT), /not created by the Mortise call adapter factory/);
+  await assert.rejects(callAdapterInfo(f.client, mortise.weth, G6_VAULT), /not created by a Mortise call adapter factory/);
   // WETH has no owner(): its fallback answers with no data, which reads as no owner rather than an error.
   const weth = (await contractControl(f.client, G6_VAULT, [WETH])).contracts[0]!;
   assert.equal(weth.owner, undefined);
@@ -231,6 +293,7 @@ test("an owner lists a keeper, an agent runs it inside every limit, and the adap
     ],
   });
   const info = await callAdapterInfo(f.client, adapter, vault);
+  assert.equal(info.version, 2);
   assert.deepEqual(info.functions.map((x) => x.enabled), [true, true, false]);
   assert.deepEqual(await callAdaptersOf(f.client, vault, agent, { fromBlock: (await f.client.getBlockNumber()) - 5n }), [adapter]);
 

@@ -36,6 +36,9 @@ export interface InfinityPoolKey {
   parameters: Hex;
 }
 
+/** The selector of the 1inch v6 router's swap(address,(address,address,address,address,uint256,uint256,uint256),bytes). */
+const ONE_INCH_SWAP = "0x07ed2379";
+
 const poolKeyType = {
   type: "tuple",
   components: [
@@ -270,15 +273,24 @@ export const actions = {
     data: encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "int24" }, { type: "uint128" }, { type: "uint128" }], [a.tokenIn, a.tokenOut, a.tickSpacing, a.amountIn, a.amountOutMinimum]),
   }),
 
-  /** A 1inch v6 router call from 1inch's swap API (swap or unoswap); tokenOut is what the vault receives, ethIn the
-   * ETH sent with it (0 for an ERC-20 input). The router must pay the vault. */
-  oneInch: (a: { tokenOut: Address; ethIn: bigint; routerCalldata: Hex }): Action => ({
-    adapter: mortise.oneInch,
-    data: encodeAbiParameters([{ type: "address" }, { type: "uint256" }, { type: "bytes" }], [a.tokenOut, a.ethIn, a.routerCalldata]),
-  }),
+  /**
+   * A 1inch v6 router `swap` call from 1inch's swap API, through OneInchAdapterV2; tokenOut is what the vault
+   * receives, ethIn the ETH sent with it (0 for an ERC-20 input). The router pays the vault at least the call's
+   * minimum from its own balance. unoswap routes are not taken: a one-pool v2 route goes through uniswapV2Swap.
+   */
+  oneInch: (a: { tokenOut: Address; ethIn: bigint; routerCalldata: Hex }): Action => {
+    const sel = a.routerCalldata.slice(0, 10).toLowerCase();
+    if (sel !== ONE_INCH_SWAP) throw new Error(`the 1inch call must be swap (${ONE_INCH_SWAP}), not ${sel}: ask the 1inch API for a swap route, or use uniswapV2Swap for one pool`);
+    return {
+      adapter: mortise.oneInchV2,
+      data: encodeAbiParameters([{ type: "address" }, { type: "uint256" }, { type: "bytes" }], [a.tokenOut, a.ethIn, a.routerCalldata]),
+    };
+  },
 
-  /** A Sushi RedSnwapper snwap call from Sushi's swap API, as is. The recipient must be the vault. */
-  sushi: (a: { snwapCalldata: Hex }): Action => ({ adapter: mortise.sushi, data: a.snwapCalldata }),
+  /** @deprecated Sushi swaps are no longer offered; this throws. Swap through oneInch, uniswapV2Swap or uniswapV3Swap. */
+  sushi: (_a: { snwapCalldata: Hex }): Action => {
+    throw new Error("Sushi swaps are no longer offered; swap through oneInch, uniswapV2Swap or uniswapV3Swap");
+  },
 
   /** Supply or withdraw the loan token of a listed Lista Lending (Moolah) market; give either assets or shares, the other 0. */
   listaLending: (a: { op: "supply" | "withdraw"; market: MarketParams; assets: bigint; shares: bigint }): Action => ({
@@ -511,7 +523,7 @@ export const markets = {
   pancakeInfinityPool: (key: InfinityPoolKey) => keccak256(encodeAbiParameters([infinityPoolKeyType], [key])),
   /** The pool address from the Aero CL factory (AeroSlipstreamAdapter and AeroLiquidityAdapter). */
   aeroPool: (pool: Address) => addressMarket(pool),
-  /** The pair as traded, tokenIn first, address(0) for ETH (OneInchAdapter and SushiAdapter). */
+  /** The pair as traded, tokenIn first, address(0) for ETH (OneInchAdapterV2, and the retired OneInchAdapter and SushiAdapter). */
   swapPair: (tokenIn: Address, tokenOut: Address) => pairHash(tokenIn, tokenOut),
   listaLending: (m: MarketParams) => morphoMarketId(m),
   aaveV3: (asset: Address) => addressMarket(asset),
