@@ -1,6 +1,6 @@
 {
   "name": "@mortiseagentvault/mcp",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "MCP server that lets an AI agent act inside a Mortise vault, within the limits the vault's owner set on-chain.",
   "license": "MIT",
   "keywords": [
@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@mortiseagentvault/sdk": "0.6.1",
+    "@mortiseagentvault/sdk": "0.7.0",
     "@types/node": "22.20.7",
     "@x402/core": "2.33.0",
     "@x402/evm": "2.33.0",
