@@ -1,5 +1,8 @@
 // Starts anvil on a fork of Robinhood Chain mainnet, so tests run against the live Mortise contracts.
 import { spawn, type ChildProcess } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, http, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { robinhood } from "@mortiseagentvault/sdk";
@@ -24,25 +27,53 @@ export async function startFork() {
 async function startForkOnce() {
   const port = 8600 + Math.floor(Math.random() * 1000);
   const forkUrl = process.env.FORK_RPC ?? "https://rpc.mainnet.chain.robinhood.com";
-  const anvil: ChildProcess = spawn(
-    "anvil",
-    ["--fork-url", forkUrl, "--port", String(port), "--chain-id", "4663", "--hardfork", "osaka", "--accounts", "1", "--retries", "20", "--fork-retry-backoff", "3000", "--compute-units-per-second", "200"],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  let log = "";
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`anvil did not start: ${mask(log)}`)), 60_000);
-    const onData = (b: Buffer) => {
-      log += b.toString();
-      if (log.includes("Listening on")) {
-        clearTimeout(timer);
-        resolve();
-      }
-    };
-    anvil.stdout?.on("data", onData);
-    anvil.stderr?.on("data", onData);
-    anvil.on("exit", (code) => reject(new Error(`anvil exited ${code}: ${mask(log)}`)));
-  });
+  // anvil logs every request. Its output goes to a file, never a pipe: a test that blocks this process (spawnSync)
+  // stops a pipe from being read, and anvil then stalls on its next log line and answers no request.
+  const dir = mkdtempSync(join(tmpdir(), "mortise-anvil-"));
+  const logPath = join(dir, "anvil.log");
+  const read = () => {
+    try {
+      return readFileSync(logPath, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  let anvil: ChildProcess;
+  const out = openSync(logPath, "a", 0o600);
+  try {
+    anvil = spawn(
+      "anvil",
+      ["--fork-url", forkUrl, "--port", String(port), "--chain-id", "4663", "--hardfork", "osaka", "--accounts", "1", "--retries", "20", "--fork-retry-backoff", "3000", "--compute-units-per-second", "200"],
+      { stdio: ["ignore", out, out] },
+    );
+  } finally {
+    closeSync(out);
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + 60_000;
+      const onExit = (code: number | null) => {
+        clearInterval(poll);
+        reject(new Error(`anvil exited ${code}: ${mask(read())}`));
+      };
+      const poll = setInterval(() => {
+        if (read().includes("Listening on")) {
+          clearInterval(poll);
+          anvil.off("exit", onExit);
+          resolve();
+        } else if (Date.now() > deadline) {
+          clearInterval(poll);
+          anvil.off("exit", onExit);
+          anvil.kill("SIGTERM");
+          reject(new Error(`anvil did not start: ${mask(read())}`));
+        }
+      }, 100);
+      anvil.once("exit", onExit);
+    });
+  } finally {
+    // anvil keeps writing to the open file; removing its name leaves no copy of the RPC URL behind.
+    rmSync(dir, { recursive: true, force: true });
+  }
   const transport = http(`http://127.0.0.1:${port}`, { timeout: 120_000 });
   const client = createPublicClient({ chain: robinhood, transport });
   const test = createTestClient({ chain: robinhood, mode: "anvil", transport });

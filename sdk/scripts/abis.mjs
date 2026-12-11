@@ -66,6 +66,8 @@ const contracts = {
   slhDsaVerifier: "SlhDsaVerifier.sol/SlhDsaVerifier",
   bellwetherLadder: "BellwetherLadder.sol/BellwetherLadder",
   bellwetherGuard: "BellwetherGuard.sol/BellwetherGuard",
+  callAdapter: "MortiseCallAdapter.sol/MortiseCallAdapter",
+  callAdapterFactory: "MortiseCallAdapter.sol/MortiseCallAdapterFactory",
   account: "IERC7579Account.sol/IERC7579Account",
   entryPoint: "IEntryPoint.sol/IEntryPoint",
   erc20: "IERC20.sol/IERC20",

@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { Address, Hex } from "viem";
+import { toFunctionSelector, type Address, type Hex } from "viem";
 import {
   ETH,
   actions as sdkActions,
@@ -8,6 +8,11 @@ import {
   erc20Abi,
   gateAbi,
   actionReceipt,
+  callAdapterInfo,
+  callAdaptersDeployBlock,
+  callAdaptersOf,
+  callFunction,
+  callStepFor,
   leaseStatus,
   minRate,
   mortise,
@@ -41,13 +46,15 @@ import {
   quantumSignal,
   robinhoodUsdg,
   markets,
+  type Action,
   type ActionReceipt,
   type GateCall,
   type SendOptions,
+  type CallAdapterScan,
   type X402PayerScan,
 } from "@mortiseagentvault/sdk";
 import { generatePrivateKey } from "viem/accounts";
-import { actionSchema, toAction } from "./actions.ts";
+import { actionSchema, callStepOf, toAction, type ActionInput } from "./actions.ts";
 import type { Connection } from "./config.ts";
 
 const adapters = {
@@ -113,6 +120,29 @@ export function createServer(c: Connection, hide: (s: string) => string) {
   };
   const receiptOf = (hash: Hex, timeoutMs: number) => (c.quantum ? quantumActReceipt(c.client, c.agent, hash, timeoutMs) : actionReceipt(c.client, hash, timeoutMs));
 
+  // Call steps are checked against the adapter's own list before anything is signed: the adapter puts the listed
+  // function's selector in front of the words, so words meant for another function must never reach it.
+  const buildActions = async (inputs: ActionInput[]): Promise<Action[]> => {
+    const lists = new Map<string, Awaited<ReturnType<typeof callAdapterInfo>>>();
+    for (const a of inputs) {
+      if (a.kind !== "call") continue;
+      const key = a.adapter.toLowerCase();
+      if (!lists.has(key)) lists.set(key, await callAdapterInfo(c.client, a.adapter as Address));
+      const info = lists.get(key)!;
+      for (const st of a.steps) {
+        const fn = info.functions[st.spec];
+        if (!fn) throw new Error(`the call adapter ${a.adapter} lists ${info.functions.length} functions; there is no function ${st.spec}`);
+        if (st.signature !== undefined) {
+          const sel = toFunctionSelector(callFunction(st.signature));
+          if (sel !== fn.selector.toLowerCase()) throw new Error(`function ${st.spec} of ${a.adapter} is ${fn.selector}, not ${st.signature} (${sel})`);
+        }
+        const step = callStepOf(st);
+        callStepFor(fn, { args: step.args, value: step.value });
+      }
+    }
+    return inputs.map(toAction);
+  };
+
   // Every output passes through hide, successful ones included: a reason inside a result is still an error text.
   const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: hide(json(value)) }] });
   const fail = (err: unknown) => ({ content: [{ type: "text" as const, text: hide(explain(err)) }], isError: true });
@@ -142,6 +172,8 @@ export function createServer(c: Connection, hide: (s: string) => string) {
   let payerWork: Promise<unknown> = Promise.resolve();
   // The owner's payee listings read so far, so each payment reads only new blocks.
   const payerScan: X402PayerScan = { scannedTo: x402PayerDeployBlock - 1n, markets: new Set() };
+  // The vault's grants of call adapters to this agent, read once and then only the new blocks.
+  const callScan: CallAdapterScan = { scannedTo: callAdaptersDeployBlock - 1n, adapters: new Map() };
   const payerTurn = <T>(fn: () => Promise<T>): Promise<T> => {
     const turn = payerWork.then(fn);
     payerWork = turn.catch(() => undefined);
@@ -198,14 +230,17 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     {
       title: "Agent permissions",
       description:
-        "What this agent may do in the vault right now: whether it is live and until when (for an agent on a lease, also until when the lease runs), whether the vault is paused, which adapters it may use, and how much of each token is left under its caps in the current window.",
+        "What this agent may do in the vault right now: whether it is live and until when (for an agent on a lease, also until when the lease runs), whether the vault is paused, which adapters it may use (call adapters show as name 'call'; mortise_call_adapters lists their functions), and how much of each token is left under its caps in the current window.",
       inputSchema: { tokens: z.array(address).max(20).optional().describe("Tokens to report caps for; native ETH (address zero) is always included") },
       annotations: { readOnlyHint: true },
     },
     ({ tokens }) =>
       run(async () => {
         const list = [ETH, ...(tokens ?? []).filter((t) => t.toLowerCase() !== ETH)] as Address[];
-        const p = await permissions(c.client, c.vault, c.agent, { adapters: Object.values(adapters), tokens: list });
+        // Call adapters are made per vault, so the ones this agent may use are found from the vault's own settings.
+        const callAdapters = await callAdaptersOf(c.client, c.vault, c.agent, { scan: callScan });
+        const isCall = new Set(callAdapters.map((a) => a.toLowerCase()));
+        const p = await permissions(c.client, c.vault, c.agent, { adapters: [...Object.values(adapters), ...callAdapters], tokens: list });
         // Through a lease, the agent acts only while both the Gate names the lease and the lease is renewed.
         const lease = c.lease ? await leaseStatus(c.client, c.lease) : undefined;
         return {
@@ -218,7 +253,9 @@ export function createServer(c: Connection, hide: (s: string) => string) {
           paused: p.paused,
           gateInstalled: p.installed,
           openFloor: p.openFloor,
-          adapters: p.adapters.filter((a) => a.canUse).map((a) => ({ name: adapterName.get(a.adapter.toLowerCase()), adapter: a.adapter, anyMarket: a.openMarkets })),
+          adapters: p.adapters
+            .filter((a) => a.canUse)
+            .map((a) => ({ name: adapterName.get(a.adapter.toLowerCase()) ?? (isCall.has(a.adapter.toLowerCase()) ? "call" : undefined), adapter: a.adapter, anyMarket: isCall.has(a.adapter.toLowerCase()) ? false : a.openMarkets })),
           caps: p.caps,
         };
       }),
@@ -352,12 +389,12 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     },
     ({ actions }) =>
       run(async () => {
-        const built = actions.map(toAction);
+        const built = await buildActions(actions);
         const plans = await Promise.all(
           built.map(async (a, i) => {
             try {
               const p = await planAction(c.client, c.vault, a);
-              return { index: i, kind: actions[i]!.kind, adapter: adapterName.get(a.adapter.toLowerCase()), market: p.market };
+              return { index: i, kind: actions[i]!.kind, adapter: adapterName.get(a.adapter.toLowerCase()) ?? a.adapter, market: p.market };
             } catch (err) {
               if (!isRevert(err)) throw err;
               return { index: i, kind: actions[i]!.kind, error: explain(err) };
@@ -384,7 +421,16 @@ export function createServer(c: Connection, hide: (s: string) => string) {
       inputSchema: { actions: actionList },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    ({ actions }, extra) => act((o) => sendGate({ kind: "execute", vault: c.vault, actions: actions.map(toAction) }, o), extra.signal),
+    async ({ actions }, extra) => {
+      const arrived = Date.now();
+      let built: Action[];
+      try {
+        built = await withDeadline(buildActions(actions), QUOTE_DEADLINE_MS, "the RPC did not answer in time");
+      } catch (err) {
+        return fail(new Error(`${explain(err)}; nothing was sent`));
+      }
+      return act((o) => sendGate({ kind: "execute", vault: c.vault, actions: built }, o), extra.signal, undefined, {}, arrived);
+    },
   );
 
   server.registerTool(
@@ -396,6 +442,42 @@ export function createServer(c: Connection, hide: (s: string) => string) {
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     ({ module }, extra) => act((o) => sendGate({ kind: "trigger", vault: c.vault, module: modules[module] }, o), extra.signal),
+  );
+
+  server.registerTool(
+    "mortise_call_adapters",
+    {
+      title: "Call adapters",
+      description:
+        "The call adapters this agent may use, with every function each one lists: its index, target contract, selector, number of 32-byte argument words, the most ETH per call, the limits on its arguments, whether the vault turned it on, and when it may run next (readyAt, unix seconds, 0 for now). Run one with mortise_execute, action kind 'call', giving the index and the function's signature and values (an entry with selector 0x00000000 is a plain ETH send: give args '0x' and the value). The list of an adapter never changes; the owner turns functions on and off.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    () =>
+      run(async () => {
+        const now = (await c.client.getBlock()).timestamp;
+        const found = await callAdaptersOf(c.client, c.vault, c.agent, { scan: callScan });
+        return Promise.all(
+          found.map(async (adapter) => {
+            const info = await callAdapterInfo(c.client, adapter, c.vault);
+            return {
+              adapter,
+              watchedTokens: [...info.watched, ...(info.vaultTokens ?? [])],
+              functions: info.functions.map((f) => ({
+                index: f.index,
+                target: f.target,
+                selector: f.selector,
+                words: f.words,
+                maxEthPerCall: f.maxValue,
+                minIntervalSeconds: f.minInterval,
+                rules: f.args.map((r) => ({ word: r.index, check: r.check, value: r.value })),
+                enabled: f.enabled,
+                readyAt: f.readyAt !== undefined && f.readyAt > now ? f.readyAt : 0n,
+              })),
+            };
+          }),
+        );
+      }),
   );
 
   server.registerTool(

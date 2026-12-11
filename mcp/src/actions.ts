@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Address, Hex } from "viem";
-import { actions, type Action } from "@mortiseagentvault/sdk";
+import { actions, callArgs, callFunction, type Action, type CallStep } from "@mortiseagentvault/sdk";
 
 // Amounts are integer strings in the token's smallest unit (wei for ETH, 1e-6 for USDG), so no precision is lost.
 const amount = z.string().regex(/^\d+$/, "an integer string in the token's smallest unit");
@@ -166,6 +166,28 @@ export const actionSchema = z.discriminatedUnion("kind", [
   z
     .object({ kind: z.literal("erc8004"), op: z.enum(["register", "setUri", "setMetadata"]), agentId: amount.optional(), uri: z.string().optional(), key: z.string().optional(), value: hex.optional() })
     .describe("The vault's ERC-8004 identity: register needs uri; setUri needs agentId and uri; setMetadata needs agentId, key and value"),
+  z
+    .object({
+      kind: z.literal("call"),
+      adapter: address.describe("a call adapter the owner lets this agent use (mortise_call_adapters lists them)"),
+      steps: z
+        .array(
+          z.object({
+            spec: z.number().int().min(0).max(63).describe("the listed function's index in the adapter"),
+            value: amount.optional().describe("ETH the call carries, in wei; 0 when left out"),
+            signature: z.string().max(400).optional().describe("the listed function, such as report(uint256); checked against the adapter's selector before anything is sent"),
+            values: z
+              .array(z.union([z.string().max(200), z.boolean()]))
+              .max(32)
+              .optional()
+              .describe("with signature: the arguments in order; integers as decimal strings, addresses and fixed bytes as 0x hex, booleans as true or false"),
+            args: hex.optional().describe("instead of signature and values: the argument words as raw hex, 32 bytes each"),
+          }),
+        )
+        .min(1)
+        .max(16),
+    })
+    .describe("Calls functions the owner listed in a call adapter, such as a protocol's keeper function, in order as one batch; the adapter fixes each function's target, argument limits, ETH limit and minimum interval"),
 ]);
 
 export type ActionInput = z.infer<typeof actionSchema>;
@@ -346,7 +368,43 @@ export function toAction(a: ActionInput): Action {
       if (op === "setUri") return actions.erc8004({ op, agentId, uri: need(a.uri, "uri", "erc8004 setUri") });
       return actions.erc8004({ op, agentId, key: need(a.key, "key", "erc8004 setMetadata"), value: need(a.value, "value", "erc8004 setMetadata") as Hex });
     }
+    case "call":
+      return actions.call(A(a.adapter), a.steps.map(callStepOf));
   }
+}
+
+/** A call step's argument words: from the signature and values, or the raw words as given. */
+export function callStepOf(st: { spec: number; value?: string; signature?: string; values?: (string | boolean)[]; args?: string }): CallStep {
+  const value = st.value === undefined ? 0n : B(st.value);
+  if (st.signature !== undefined) {
+    if (st.args !== undefined) throw new Error(`call step ${st.spec}: give signature and values, or args, not both`);
+    const fn = callFunction(st.signature);
+    const values = st.values ?? [];
+    if (values.length !== fn.inputs.length) throw new Error(`${fn.name} takes ${fn.inputs.length} arguments, ${values.length} given`);
+    const typed = fn.inputs.map((p, i) => {
+      const v = values[i]!;
+      const where = `${fn.name} argument ${i + 1} (${p.type})`;
+      if (/^u?int\d*$/.test(p.type)) {
+        if (typeof v !== "string" || !/^-?\d+$/.test(v)) throw new Error(`${where}: give the integer as a decimal string`);
+        return BigInt(v);
+      }
+      if (p.type === "bool") {
+        if (typeof v === "boolean") return v;
+        if (v === "true" || v === "false") return v === "true";
+        throw new Error(`${where}: give true or false`);
+      }
+      if (p.type === "address" || /^bytes\d+$/.test(p.type)) {
+        const digits = p.type === "address" ? 40 : 2 * Number(p.type.slice(5));
+        if (typeof v !== "string" || !new RegExp(`^0x[0-9a-fA-F]{${digits}}$`).test(v)) throw new Error(`${where}: give 0x and exactly ${digits} hex digits`);
+        return v;
+      }
+      throw new Error(`${where}: only fixed-size arguments go by signature; give the raw words in args instead`);
+    });
+    return { spec: st.spec, value, args: callArgs(st.signature, typed) };
+  }
+  if (st.values !== undefined) throw new Error(`call step ${st.spec}: values need the signature they are for`);
+  if (st.args === undefined) throw new Error(`call step ${st.spec}: give signature and values, or args`);
+  return { spec: st.spec, value, args: st.args as Hex };
 }
 
 function market(m: z.infer<typeof marketParams>) {

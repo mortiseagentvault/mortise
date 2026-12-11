@@ -21,3 +21,4 @@ export * from "./quantumAgent.ts";
 export * from "./agentSetup.ts";
 export * from "./tanks.ts";
 export * from "./exitTanks.ts";
+export * from "./callAdapter.ts";

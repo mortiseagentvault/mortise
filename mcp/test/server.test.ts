@@ -16,6 +16,9 @@ import {
   ETH,
   actions,
   buildRootOp,
+  callAdapterSetup,
+  callSpec,
+  createCallAdapter,
   ecdsaRootSigner,
   erc20Abi,
   external,
@@ -28,6 +31,7 @@ import {
   markets,
   moduleState,
   nextLeaseNumber,
+  predictCallAdapter,
   renewLease,
   mortise,
   predictVault,
@@ -159,6 +163,7 @@ test("an agent works through the tools, inside its limits", async () => {
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     assert.deepEqual(names, [
       "mortise_balances",
+      "mortise_call_adapters",
       "mortise_execute",
       "mortise_min_rate",
       "mortise_pay_x402",
@@ -660,6 +665,74 @@ test("an operator acts through its agent lease only while the owner renews it", 
     const late = await call(client, "mortise_execute", wrap);
     assert.equal(late.isError, true);
     assert.match(late.text, /LeaseExpired/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("an agent runs a call adapter's listed functions by signature, and nothing the list or the vault does not allow", async () => {
+  const WETH = external.weth;
+  const specs = [
+    callSpec({ target: WETH, signature: "deposit()", maxValue: parseEther("0.001"), minInterval: 3600 }),
+    callSpec({ target: WETH, signature: "withdraw(uint256)", rules: [{ arg: 0, check: "AtMost", value: parseEther("0.0001") }] }),
+    callSpec({ target: WETH, signature: "deposit()", maxValue: parseEther("0.001") }),
+  ];
+  const adapter = await predictCallAdapter(f.client, specs, [WETH]);
+  await ownerOp(vault, ownerKey, {
+    kind: "execute",
+    calls: [createCallAdapter(specs, [WETH]), ...callAdapterSetup({ actor: agent.address, adapter, specs, enable: [0, 1], caps: [{ token: WETH, limit: parseEther("0.001"), period: DAY }] })],
+  });
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent-call.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    const p = await call(client, "mortise_permissions", { tokens: [WETH] });
+    assert.equal(p.isError, false, p.text);
+    assert.ok(p.value.adapters.some((a: { name?: string; adapter: string }) => a.name === "call" && a.adapter === adapter), p.text);
+    const list = await call(client, "mortise_call_adapters");
+    assert.equal(list.isError, false, list.text);
+    assert.equal(list.value.length, 1);
+    assert.equal(list.value[0].adapter, adapter);
+    assert.deepEqual(list.value[0].watchedTokens, [WETH]);
+    assert.deepEqual(
+      list.value[0].functions.map((x: { index: number; enabled: boolean; words: number; readyAt: string }) => [x.index, x.enabled, x.words, x.readyAt]),
+      [[0, true, 0, "0"], [1, true, 1, "0"], [2, false, 0, "0"]],
+    );
+    assert.deepEqual(list.value[0].functions[1].rules, [{ word: 0, check: "AtMost", value: "0x" + parseEther("0.0001").toString(16).padStart(64, "0") }]);
+
+    const deposit = { kind: "call", adapter, steps: [{ spec: 0, value: parseEther("0.0001").toString(), signature: "deposit()", values: [] }] };
+    const sim = await call(client, "mortise_simulate", { actions: [deposit] });
+    assert.equal(sim.value.ok, true, sim.text);
+    assert.equal(sim.value.actions[0].adapter, adapter);
+    // Words meant for another function never reach the adapter, and a step names a function the adapter lists.
+    const wrongFn = await call(client, "mortise_execute", { actions: [{ kind: "call", adapter, steps: [{ spec: 1, signature: "approve(address,uint256)", values: [vault, "1"] }] }] });
+    assert.equal(wrongFn.isError, true);
+    assert.match(wrongFn.text, /not approve\(address,uint256\).*nothing was sent/);
+    const noFn = await call(client, "mortise_simulate", { actions: [{ kind: "call", adapter, steps: [{ spec: 7, args: "0x" }] }] });
+    assert.equal(noFn.isError, true);
+    assert.match(noFn.text, /lists 3 functions; there is no function 7/);
+    const notAdapter = await call(client, "mortise_simulate", { actions: [{ kind: "call", adapter: mortise.weth, steps: [{ spec: 0, args: "0x" }] }] });
+    assert.equal(notAdapter.isError, true);
+    assert.match(notAdapter.text, /not created by the Mortise call adapter factory/);
+    const both = await call(client, "mortise_simulate", { actions: [{ kind: "call", adapter, steps: [{ spec: 1, signature: "withdraw(uint256)", values: ["1"], args: "0x" }] }] });
+    assert.equal(both.isError, true);
+    assert.match(both.text, /give signature and values, or args, not both/);
+
+    // The adapter and the vault refuse what their limits do not allow.
+    const over = await call(client, "mortise_simulate", { actions: [{ kind: "call", adapter, steps: [{ spec: 1, signature: "withdraw(uint256)", values: [(parseEther("0.0001") + 1n).toString()] }] }] });
+    assert.match(over.value.reason, /^ArgNotAllowed/);
+    const off = await call(client, "mortise_simulate", { actions: [{ kind: "call", adapter, steps: [{ spec: 2, value: "1", signature: "deposit()", values: [] }] }] });
+    assert.match(off.value.reason, /^NotEnabled/);
+
+    const done = await call(client, "mortise_execute", { actions: [deposit] });
+    assert.equal(done.isError, false, done.text);
+    assert.deepEqual(done.value.executed.map((e: { adapter: string }) => e.adapter), [adapter]);
+    const wethBefore = await f.client.readContract({ address: WETH, abi: erc20Abi, functionName: "balanceOf", args: [vault] });
+    const out = await call(client, "mortise_execute", { actions: [{ kind: "call", adapter, steps: [{ spec: 1, signature: "withdraw(uint256)", values: [parseEther("0.0001").toString()] }] }] });
+    assert.equal(out.isError, false, out.text);
+    assert.equal(await f.client.readContract({ address: WETH, abi: erc20Abi, functionName: "balanceOf", args: [vault] }), wethBefore - parseEther("0.0001"));
+    const again = await call(client, "mortise_simulate", { actions: [deposit] });
+    assert.match(again.value.reason, /^TooSoon/);
+    const later = await call(client, "mortise_call_adapters");
+    assert.ok(BigInt(later.value[0].functions[0].readyAt) > 0n);
   } finally {
     await client.close();
   }

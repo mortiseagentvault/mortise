@@ -22,6 +22,7 @@ Gate would refuse.
 | `mortise_x402_refund` | Sends back what a one-time payer key holds: a payment the seller never collected, after its deadline |
 | `mortise_x402_keys` | The stored one-time payer keys by address, what each holds and whether its last payment is still open |
 | `mortise_quantum_signal` | The Bellwether signal (0 to 3) and its meaning, and the level at which this vault follows it |
+| `mortise_call_adapters` | The call adapters the agent may use, with each listed function, its limits, whether the vault turned it on and when it may run next |
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 
 Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero
@@ -29,6 +30,14 @@ Slipstream, 1inch, Sushi, Pons and Flap; Uniswap v3 and v4 and Aero positions; M
 borrowing under a listed ceiling), Aave v3, Lista Lending, ERC-4626, Beefy, Pendle PT and the Priors pool;
 Across, LayerZero and Chainlink CCIP; Lighter margin; the vault's ERC-8004 identity; WETH, listed transfers
 and family transfers. Amounts are integer strings in the token's smallest unit.
+
+The `call` kind runs functions of a protocol's own contracts through a call adapter (`MortiseCallAdapter`) that
+the owner made for the vault: each step names a function by its index in the adapter's list and gives its
+`signature` and `values`, or the raw argument words in `args`. Before anything is signed, the server reads the
+adapter's list from the chain and refuses an adapter the Mortise factory did not make, an index the list does
+not have, a signature with another selector and a word count that does not match. The adapter and the Gate then
+check the rest: the argument rules, the most ETH per call, the time between calls, the markets the vault turned
+on and the caps.
 
 `mortise_pay_x402` refuses a price above the `maxValue` the agent gives. While the seller still answers 402 and
 the payment is open, the same payment is sent again after 1, 2 and 4 seconds; it settles at most once. By default it pays through the escrow,

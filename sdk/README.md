@@ -146,6 +146,50 @@ lowest number no lease of the vault and operator uses, and `leaseSetup` refuses 
 the Gate names it, and a lease that has ended. Keep the chain object as `leaseChain` returns it: its kill value is
 not copied by spreading or cloning it.
 
+## Call adapters
+
+A call adapter (`MortiseCallAdapter`) lets an agent call a fixed list of functions on other contracts, for
+example a protocol's keeper functions. Each listed function has a target, a selector, a number of 32-byte
+argument words, the most ETH per call, the shortest time between two calls and rules on its arguments (equal,
+at most, at least, signed bounds, or the vault's own address). The list never changes once the factory makes the
+adapter; the vault turns each function on as a market, and the tokens in `watched` are measured around every
+action so their outflow counts against the agent's caps. Common functions that move, approve or hand over
+assets, ownership, roles or upgrades, and common call wrappers, are refused when the adapter is made
+(`CALL_ADAPTER_REFUSED`). That list is a safety net, not a proof: the owner who lists a function decides that its
+free arguments cannot hurt the vault or the contract it administers.
+
+```ts
+import {
+  callSpec, checkCallSpecs, predictCallAdapter, createCallAdapter, callAdapterSetup, callAdapterInfo,
+  callAdaptersOf, callStepFor, actions, executeActions, gate, ETH,
+} from "@mortiseagentvault/sdk";
+
+const specs = [
+  callSpec({ target: PROTOCOL, signature: "report(uint256)", minInterval: 3600, rules: [{ arg: 0, check: "AtMost", value: 100_000n }] }),
+];
+checkCallSpecs(specs, []); // the adapter's creation checks that need no chain reads, before anything is sent
+const adapter = await predictCallAdapter(client, specs, []);
+// The vault's root operation: make the adapter, name the agent, give it access, turn function 0 on and cap ETH.
+const ownerCalls = [
+  createCallAdapter(specs, []),
+  gate.setAgent(agent.address, AGENT_UNTIL),
+  ...callAdapterSetup({ actor: agent.address, adapter, specs, enable: [0], caps: [{ token: ETH, limit: CAP, period: 86_400n }] }),
+];
+
+// The agent finds its adapters and reads the list from the chain, then builds each step against it.
+const [found] = await callAdaptersOf(client, vault, agent.address);
+const info = await callAdapterInfo(client, found, vault); // functions, enabled, lastCall, readyAt
+const step = callStepFor(info.functions[0], { signature: "report(uint256)", values: [42_000n] });
+await executeActions(client, agentWallet, vault, [actions.call(found, [step])]);
+```
+
+`callStepFor` refuses a signature whose selector differs from the listed one and a wrong number of words, since
+the adapter puts the listed selector in front of whatever words it gets. `takeover.propose` and
+`takeover.accept` build the two calls of a two-step ownership handover of a contract to the vault, and
+`contractControl` reads, at one block, whether the vault holds each contract: its owner, pending owner and
+EIP-1967 admin or beacon. Roles and upgrade rights that do not follow the owner are not read and need their own
+check.
+
 ## x402 payments
 
 The vault pays x402 resources through `MortiseX402Escrow`, which stands as the EIP-3009 payer and approves

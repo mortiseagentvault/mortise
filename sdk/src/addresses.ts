@@ -83,6 +83,7 @@ export const mortise = {
   creatorFeeSplitter: "0x51d018309F52f19a026E53B02e69E3f031Eb1635",
   bellwetherGuard: "0x62DE43077C5Fb42a373Fe1a46d725012a914E29A",
   x402Payer: "0x5560b2792462523aa8574E896437Da5EbEd20A1C",
+  callAdapters: "0x10cB6863B1D882076eA14D936500e9308074F5f5",
 } as const satisfies Record<string, Address>;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
@@ -136,6 +137,9 @@ export type LockSet = (typeof lockSets)[keyof typeof lockSets];
 
 /** A block at or before X402PayerAdapter's deployment, where queries for its listed payees can start. */
 export const x402PayerDeployBlock = 133440185n;
+
+/** The block of MortiseCallAdapterFactory's deployment, where queries for call adapter access can start. */
+export const callAdaptersDeployBlock = 134520342n;
 
 /** Contracts Mortise builds on. */
 export const external = {

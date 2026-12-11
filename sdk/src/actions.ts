@@ -1,5 +1,6 @@
 import { encodeAbiParameters, keccak256, pad, toHex, type Address, type Hex } from "viem";
 import { external, mortise } from "./addresses.ts";
+import { callMarket, encodeCallSteps, type CallStep } from "./callAdapter.ts";
 
 /** One step for the Gate: an adapter and its input. */
 export interface Action {
@@ -427,6 +428,9 @@ export const actions = {
     ),
   }),
 
+  /** Calls listed functions through a MortiseCallAdapter, in order as one batch (see callStepFor and callArgs). */
+  call: (adapter: Address, steps: CallStep[]): Action => ({ adapter, data: encodeCallSteps(steps) }),
+
   /** Funds one x402 payment at a one-time payer key, for servers that accept only a plain key as the payer. The
    * adapter checks the signed authorization pays a payee the owner listed within its limit before the vault sends
    * exactly `value` to the key. Then send x402PayerPayload(...) to the server. */
@@ -533,6 +537,8 @@ export const markets = {
     if (limit < 0n || limit >= 1n << 96n) throw new Error("the limit per payment must fit 96 bits");
     return pad(toHex((limit << 160n) | BigInt(to)), { size: 32 });
   },
+  /** Listed function `index` of a call adapter, with its target and selector (the adapter's marketOf(index)). */
+  callAdapter: (index: number, target: Address, selector: Hex) => callMarket(index, target, selector),
   acrossRoute: (r: { destinationChainId: bigint; recipient: Hex; inputToken: Address; outputToken: Hex; minRate: bigint }) =>
     keccak256(
       encodeAbiParameters(
