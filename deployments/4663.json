@@ -82,7 +82,10 @@
     "creatorFeeSplitter": "0x51d018309F52f19a026E53B02e69E3f031Eb1635",
     "bellwetherGuard": "0x62DE43077C5Fb42a373Fe1a46d725012a914E29A",
     "x402Payer": "0x5560b2792462523aa8574E896437Da5EbEd20A1C",
-    "callAdapters": "0x10cB6863B1D882076eA14D936500e9308074F5f5"
+    "callAdapters": "0x10cB6863B1D882076eA14D936500e9308074F5f5",
+    "oneInchV2": "0x5acEF57eE53aeb5Ba8C74CfdC2897Fe5d8dF2096",
+    "agentLeasesV2": "0xbA4441168557a3feA0897b897A00A8F0333791C8",
+    "callAdaptersV2": "0xaeBed45522ed82333Def55E4eB530948039391F5"
   },
   "added": [
     {
@@ -195,6 +198,16 @@
       "lastBlock": 134520342,
       "contracts": [
         "callAdapters"
+      ]
+    },
+    {
+      "commit": "e010b17",
+      "firstBlock": 135363448,
+      "lastBlock": 135363505,
+      "contracts": [
+        "oneInchV2",
+        "agentLeasesV2",
+        "callAdaptersV2"
       ]
     }
   ]
