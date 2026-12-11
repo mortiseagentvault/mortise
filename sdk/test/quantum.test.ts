@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createWalletClient, encodeAbiParameters, http, keccak256, parseEther, sha256, toBytes, type Address } from "viem";
+import { createWalletClient, encodeAbiParameters, encodeFunctionData, http, keccak256, parseEther, sha256, toBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   ETH,
@@ -13,7 +13,9 @@ import {
   HSS_LEAD,
   HssSigner,
   NEVER,
+  accountAbi,
   actions,
+  approveLockRecovery,
   buildLockedRootOp,
   buildRootOp,
   createLockedVault,
@@ -255,6 +257,10 @@ test("calls the lock would refuse or that would taint the vault are never signed
   const before = (await lockStatus(f.client, vault)).key?.nextIndex;
   await assert.rejects(lockedOp(taint), /tainted/);
   await assert.rejects(lockedOp({ kind: "execute", calls: [{ to: vault, data: "0xe9ae5c53" }] }), /refuses/);
+  // Only module types 1 to 4 are signed for a locked vault.
+  await assert.rejects(lockedOp({ kind: "uninstallModule", moduleType: 0n, module: mortise.subVaults, deInitData: "0x" }), /module type 0/);
+  const pre = encodeFunctionData({ abi: accountAbi, functionName: "uninstallModule", args: [9n, mortise.gate, "0x"] });
+  await assert.rejects(lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n), { to: vault, data: pre }] }), /module type 9/);
   assert.equal((await lockStatus(f.client, vault)).key?.nextIndex, before);
   // The store handed out nothing for them either.
   assert.equal(await reserveIndex(vaultStore, vault, async () => 1), 1);
@@ -287,6 +293,8 @@ test("the gas tank pays a locked vault's operation, within its caps, and stops w
   const guardian = f.wallets[4]!;
   const g = await lockedOp({ kind: "execute", calls: [lock.setGuardians([guardian.account.address], 1n, 7n * DAY)] }, { paymaster: tankPaymaster(f.client, vault) });
   assert.equal(g.res.success, true);
+  // A recovery to the vault's own HSS key could never be applied: the guardian's SDK refuses to approve it.
+  await assert.rejects(approveLockRecovery(f.client, guardian, vault, { ...lockRoot, root: singleKeyRoot(f.accounts[3]!.address) }), /held HSS key/);
   await freezeTank(f.client, guardian, vault);
   await assert.rejects(lockedOp({ kind: "execute", calls: [funds.sendEth(f.accounts[6]!.address, 1n)] }, { paymaster: tankPaymaster(f.client, vault) }), /frozen/);
   assert.equal((await lockStatus(f.client, vault)).key?.nextIndex, (next ?? 0) + 1);

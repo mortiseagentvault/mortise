@@ -6,10 +6,13 @@ import { after, before, test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeAbiParameters, keccak256, parseEther, toBytes, toHex, type Address } from "viem";
+import { encodeAbiParameters, encodeFunctionData, keccak256, parseEther, toBytes, toHex, zeroAddress, type Address } from "viem";
 import {
   HssSigner,
   SLH,
+  accountAbi,
+  approveLockV2Recovery,
+  assertLockedUninstallTypes,
   buildLockV2RootOp,
   cancelLockV2KeysAsGuardian,
   createExitTank,
@@ -18,6 +21,7 @@ import {
   ecdsaRootSigner,
   encodeRootCall,
   executeLockV2Keys,
+  executeLockV2Recovery,
   exitTank,
   exitTankAddress,
   fillTank,
@@ -34,6 +38,7 @@ import {
   lockV2,
   lockV2DeployBlock,
   lockV2HssFloor,
+  lockV2Timelock,
   lockV2KeysOf,
   lockV2PendingKeys,
   lockV2Possession,
@@ -41,7 +46,10 @@ import {
   mortise,
   pqKeys,
   predictLockV2Vault,
+  quantumCheckV2Abi,
+  quantumLockV2Abi,
   reviewLockV2Call,
+  safe7579Abi,
   sendUserOpDirect,
   singleKeyRoot,
   slhDsaVerifierAbi,
@@ -61,7 +69,7 @@ import {
   type SlhKey,
 } from "@mortiseagentvault/sdk";
 import { fileIndexStore } from "@mortiseagentvault/sdk/node";
-import { startFork } from "./fork.ts";
+import { ensureCheckFix, startFork } from "./fork.ts";
 
 const DAY = 86_400n;
 const VECTOR_PHRASE = `${"abandon ".repeat(23)}art`;
@@ -71,6 +79,7 @@ let dir: string;
 let phrase: string;
 before(async () => {
   f = await startFork();
+  await ensureCheckFix(f);
   dir = mkdtempSync(join(tmpdir(), "mortise-lockv2-"));
   phrase = generateQuantumPhrase();
   // The tank pays only within the UTC day it names; keep clear of midnight.
@@ -308,4 +317,92 @@ test("a Lock v2 vault's exit tank lives in the v2 exit tanks", async () => {
   const r = await op(t, { kind: "execute", calls: [exitTank.setLimits(undefined, undefined, lockSets.v2)] });
   assert.equal(r.res.success, true);
   assert.equal(exitTank.removeGuardians(true, lockSets.v2).to, mortise.lockV2);
+});
+
+// The first admin vault, on the first lock.
+const FIRST_LOCK_VAULT: Address = "0x9bdCCA0aF92c41f539D1EB75B9534cdAcE5248B4";
+const isLocked = (check: Address, vault: Address) => f.client.readContract({ address: check, abi: quantumCheckV2Abi, functionName: "isLocked", args: [vault] });
+
+test("Lock v2's check counts only Lock v2 guardians, and a first-lock vault is never named one", async () => {
+  assert.equal(lockSets.v2.check, mortise.lockV2CheckV2);
+  assert.equal(await f.client.readContract({ address: mortise.lockV2CheckV2, abi: quantumCheckV2Abi, functionName: "FIRST_CHECK" }), zeroAddress);
+  const g2 = await born({ slh: slhKeyFromPhrase(phrase, 10) }, 30n);
+  const x = await born({ slh: slhKeyFromPhrase(phrase, 11) }, 31n);
+  await assert.rejects(op(x, { kind: "execute", calls: [lockV2.setGuardians([FIRST_LOCK_VAULT], 1n, 7n * DAY)] }), /first-lock vault/);
+  await assert.rejects(op(x, { kind: "execute", calls: [lockV2.setGuardians([g2.address, FIRST_LOCK_VAULT], 1n, 7n * DAY)] }), /first-lock vault/);
+  await op(x, { kind: "execute", calls: [lockV2.setGuardians([g2.address], 1n, 7n * DAY)] });
+  assert.equal(await isLocked(mortise.lockV2CheckV2, x.address), true);
+  const st = await lockV2Status(f.client, x.address);
+  assert.ok(st.installed && st.locked);
+
+  // Named outside the SDK, a first-lock guardian leaves the vault reported locked by the first instance only.
+  await f.test.impersonateAccount({ address: x.address });
+  const hash = await f.wallets[0]!.sendTransaction({ account: x.address, to: mortise.lockV2, data: encodeFunctionData({ abi: quantumLockV2Abi, functionName: "setGuardians", args: [[FIRST_LOCK_VAULT], 1n, 7n * DAY] }) });
+  await f.test.stopImpersonatingAccount({ address: x.address });
+  assert.equal((await f.client.waitForTransactionReceipt({ hash })).status, "success");
+  assert.equal(await isLocked(mortise.lockV2Check, x.address), true);
+  assert.equal(await isLocked(mortise.lockV2CheckV2, x.address), false);
+  const after_ = await lockV2Status(f.client, x.address);
+  assert.ok(after_.installed && !after_.locked);
+});
+
+test("a first-lock guardian is refused when scheduled on the timelock too", async () => {
+  const z = await born({ slh: slhKeyFromPhrase(phrase, 14) }, 33n);
+  await createTank(f.client, f.wallets[0]!, z.address);
+  await op(z, { kind: "execute", calls: [tank.setLimits(parseEther("0.01"), parseEther("0.05"), lockSets.v2), lockV2.setPaymasterOnly(true)] });
+  await fillTank(f.client, f.wallets[0]!, z.address, parseEther("0.02"));
+  const paymaster = tankPaymaster(f.client, z.address);
+  await op(z, lockV2Timelock.install(86_400, [to()]), { paymaster });
+  assert.equal(await f.client.readContract({ address: z.address, abi: safe7579Abi, functionName: "getActiveHook" }), mortise.lockV2Timelock);
+  const setFirst = lockV2.setGuardians([FIRST_LOCK_VAULT], 1n, 7n * DAY);
+  await assert.rejects(op(z, { kind: "execute", calls: [lockV2Timelock.schedule({ kind: "single", call: setFirst })] }, { paymaster }), /first-lock vault/);
+  await assert.rejects(
+    op(z, { kind: "execute", calls: [lockV2Timelock.schedule({ kind: "execute", calls: [funds.sendEth(to(), 1n), setFirst] })] }, { paymaster }),
+    /first-lock vault/,
+  );
+});
+
+test("a guardian never approves a recovery that names a key the vault held", async () => {
+  const guardian = f.wallets[5]!;
+  const y = await born({ hss: hssKey(10), slh: slhKeyFromPhrase(phrase, 12) }, 32n);
+  await op(y, { kind: "execute", calls: [lockV2.setGuardians([guardian.account.address], 1n, 7n * DAY)] });
+  const fresh = { hss: hssKey(11).signer.publicKey(), slh: slhKeyFromPhrase(phrase, 13).publicKey };
+  const next = (pq: ReturnType<typeof pqKeys>): LockV2Root => ({ root: singleKeyRoot(f.accounts[3]!.address), pq });
+  await assert.rejects(approveLockV2Recovery(f.client, guardian, y.address, next(y.root.pq)), /held HSS key/);
+  await assert.rejects(approveLockV2Recovery(f.client, guardian, y.address, next(pqKeys({ hss: y.keys.hss!.signer.publicKey(), slh: fresh.slh }))), /held HSS key/);
+  await assert.rejects(approveLockV2Recovery(f.client, guardian, y.address, next(pqKeys({ hss: fresh.hss, slh: y.keys.slh!.publicKey }))), /held SLH-DSA key/);
+  // A key of the pending proposal, then the same key once that proposal is cancelled (it signed a proof here).
+  const proposed = hssKey(11);
+  await initIndex(proposed.store, { contract: y.address });
+  const change = pqKeys({ hss: proposed.signer.publicKey(), slh: y.keys.slh!.publicKey });
+  await op(y, lockV2.proposeKeys(change, await lockV2Possession(f.client, y.address, change, { hss: proposed })));
+  await assert.rejects(approveLockV2Recovery(f.client, guardian, y.address, next(pqKeys(fresh))), /pending key change/);
+  await op(y, lockV2.cancelKeys());
+  await assert.rejects(approveLockV2Recovery(f.client, guardian, y.address, next(pqKeys(fresh))), /proof of possession/);
+  // A key another vault holds.
+  await assert.rejects(approveLockV2Recovery(f.client, guardian, y.address, next(pqKeys({ hss: hssKey(1).signer.publicKey(), slh: fresh.slh }))), /already belongs/);
+  assert.equal(await f.client.readContract({ address: mortise.lockV2, abi: quantumLockV2Abi, functionName: "hasPendingRecovery", args: [y.address] }), false);
+  const unused = { hss: hssKey(15).signer.publicKey(), slh: fresh.slh };
+  await approveLockV2Recovery(f.client, guardian, y.address, next(pqKeys(unused)));
+  assert.equal(await f.client.readContract({ address: mortise.lockV2, abi: quantumLockV2Abi, functionName: "hasPendingRecovery", args: [y.address] }), true);
+  await assert.rejects(executeLockV2Recovery(f.client, f.wallets[0]!, y.address, next(y.root.pq)), /held HSS key/);
+  // The approved recovery, with keys new to the vault, applies once the delay has passed.
+  await f.test.increaseTime({ seconds: Number(7n * DAY) + 1 });
+  await f.test.mine({ blocks: 1 });
+  await executeLockV2Recovery(f.client, f.wallets[0]!, y.address, next(pqKeys(unused)));
+  const applied = (await lockV2KeysOf(f.client, y.address)).pq;
+  assert.equal(applied.lmsId.toLowerCase(), pqKeys(unused).lmsId.toLowerCase());
+  assert.equal(applied.keyHash.toLowerCase(), pqKeys(unused).keyHash.toLowerCase());
+  assert.equal(await f.client.readContract({ address: mortise.lockV2, abi: quantumLockV2Abi, functionName: "hasPendingRecovery", args: [y.address] }), false);
+});
+
+test("uninstallModule of a module type outside 1 to 4 is never signed", async () => {
+  const next = (await lockV2KeysOf(f.client, h.address)).nextIndex;
+  await assert.rejects(op(h, { kind: "uninstallModule", moduleType: 0n, module: mortise.subVaults, deInitData: "0x" }), /module type 0/);
+  await assert.rejects(op(h, { kind: "uninstallModule", moduleType: 8n, module: mortise.gate, deInitData: "0x" }), /module type 8/);
+  const pre = encodeFunctionData({ abi: accountAbi, functionName: "uninstallModule", args: [9n, mortise.gate, "0x"] });
+  await assert.rejects(op(h, { kind: "execute", calls: [funds.sendEth(to(), 1n), { to: h.address, data: pre }] }), /module type 9/);
+  await assert.rejects(op(h, { kind: "single", call: { to: h.address, data: pre } }), /module type 9/);
+  assert.equal((await lockV2KeysOf(f.client, h.address)).nextIndex, next);
+  assert.doesNotThrow(() => assertLockedUninstallTypes(h.address, { kind: "uninstallModule", moduleType: 2n, module: mortise.gate, deInitData: "0x" }));
 });

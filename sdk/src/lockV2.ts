@@ -2,6 +2,7 @@ import {
   BaseError,
   ContractFunctionRevertedError,
   bytesToHex,
+  decodeAbiParameters,
   decodeFunctionData,
   encodeAbiParameters,
   encodeFunctionData,
@@ -26,6 +27,7 @@ import { encodeRootSignature, type Root, type RootMember } from "./root.ts";
 import { SLH, slhKeyHash, slhSign, type SlhKey } from "./slh.ts";
 import {
   applyBundlerGas,
+  assertLockedUninstallTypes,
   dummyRootSignature,
   encodeRootCall,
   keysAllowance,
@@ -186,13 +188,42 @@ export function cancelLockV2KeysAsGuardian(client: PublicClient, guardian: Walle
   return sendLockV2(client, guardian, "cancelKeysAsGuardian", [vault]);
 }
 
-/** A guardian approves replacing a Lock v2 vault's root with `next`. */
-export function approveLockV2Recovery(client: PublicClient, guardian: Wallet, vault: Address, next: LockV2Root): Promise<Hex> {
+/**
+ * executeRecovery installs `next`'s post-quantum keys as new keys, and Lock v2 never installs a key twice on a vault,
+ * the current one included: a recovery naming a key the vault ever held could be approved but never applied. Nor
+ * may it name a key of the pending proposal, which anyone can apply first. A new HSS key starts again at index zero,
+ * so it must never have signed for another contract, nor a proof of possession on this vault.
+ */
+export async function assertLockV2RecoveryKeysNew(client: PublicClient, vault: Address, pq: PqKeys): Promise<void> {
+  const L = { address: mortise.lockV2, abi: quantumLockV2Abi } as const;
+  const pending = await lockV2PendingKeys(client, vault);
+  if (hasHss(pq)) {
+    if (await client.readContract({ ...L, functionName: "isHssKeyUsed", args: [vault, pq.lmsId, pq.lmsRoot] })) {
+      throw new Error(`the vault held HSS key ${pq.lmsId} before, so this recovery could never be applied; name the phrase's next HSS key`);
+    }
+    if (pending && same(pending.pq.lmsId, pq.lmsId)) throw new Error(`HSS key ${pq.lmsId} is in the vault's pending key change; name the phrase's next HSS key`);
+    await assertKeyFree(client, pq.lmsId, vault);
+    if ((await lockV2HssFloor(client, vault, pq.lmsId)) > 0) throw new Error(`HSS key ${pq.lmsId} signed a proof of possession on this vault; name the phrase's next HSS key`);
+  }
+  if (hasStateless(pq)) {
+    if (await client.readContract({ ...L, functionName: "isStatelessKeyUsed", args: [vault, pq.verifier, pq.keyHash] })) {
+      throw new Error(`the vault held SLH-DSA key ${pq.keyHash} before, so this recovery could never be applied; name the phrase's next SLH-DSA key`);
+    }
+    if (pending && same(pending.pq.verifier, pq.verifier) && same(pending.pq.keyHash, pq.keyHash)) {
+      throw new Error(`SLH-DSA key ${pq.keyHash} is in the vault's pending key change; name the phrase's next SLH-DSA key`);
+    }
+  }
+}
+
+/** A guardian approves replacing a Lock v2 vault's root with `next`, whose post-quantum keys must be new to the vault. */
+export async function approveLockV2Recovery(client: PublicClient, guardian: Wallet, vault: Address, next: LockV2Root): Promise<Hex> {
+  await assertLockV2RecoveryKeysNew(client, vault, next.pq);
   return sendLockV2(client, guardian, "approveRecovery", [vault, encodeLockV2Root(next)]);
 }
 
 /** Applies an approved recovery of a Lock v2 vault once its delay has passed; anyone may send it. */
-export function executeLockV2Recovery(client: PublicClient, wallet: Wallet, vault: Address, next: LockV2Root): Promise<Hex> {
+export async function executeLockV2Recovery(client: PublicClient, wallet: Wallet, vault: Address, next: LockV2Root): Promise<Hex> {
+  await assertLockV2RecoveryKeysNew(client, vault, next.pq);
   return sendLockV2(client, wallet, "executeRecovery", [vault, encodeLockV2Root(next)]);
 }
 
@@ -207,7 +238,15 @@ const SEL = {
   setQuantumKey: toFunctionSelector("setQuantumKey(bytes16,bytes32)"),
   proposeKeys: toFunctionSelector("proposeKeys((bytes16,bytes32,address,bytes32),bytes)"),
   cancelKeys: toFunctionSelector("cancelKeys()"),
+  setGuardians: toFunctionSelector("setGuardians(address[],uint256,uint256)"),
 };
+
+const SCHEDULE_ABI = [{ type: "function", name: "schedule", inputs: [{ type: "bytes" }], outputs: [], stateMutability: "nonpayable" }] as const;
+const EXECUTION = [
+  { name: "target", type: "address" },
+  { name: "value", type: "uint256" },
+  { name: "callData", type: "bytes" },
+] as const;
 
 const selector = (data: Hex | undefined) => (data && data.length >= 10 ? (data.slice(0, 10).toLowerCase() as Hex) : "0x");
 
@@ -359,6 +398,51 @@ async function assertNewQuantumKey(client: PublicClient, vault: Address, c: Root
   if ((await lockV2HssFloor(client, vault, lmsId)) > 0) throw new Error("this HSS key already signed a proof of possession on this vault; propose it instead, or take the phrase's next key number");
 }
 
+/** The calls on Lock v2 in a root call: direct, or scheduled on the vault's hook as an execute of the vault. */
+function lockV2Calls(c: RootCall, hook: Address): Hex[] {
+  const top = c.kind === "single" ? [c.call] : c.kind === "execute" ? c.calls : [];
+  const out: Hex[] = [];
+  for (const x of top) {
+    if (same(x.to, mortise.lockV2) && x.data) out.push(x.data);
+    if (hook === zeroAddress || !same(x.to, hook) || selector(x.data) !== SEL.schedule) continue;
+    const inner = decodeFunctionData({ abi: SCHEDULE_ABI, data: x.data! }).args[0] as Hex;
+    if (selector(inner) !== SEL.execute) continue;
+    const [mode, packed] = decodeFunctionData({ abi: accountAbi, data: inner }).args as readonly [Hex, Hex];
+    // The first byte of the mode is the call type, as the timelock reads it: 0x00 single, 0x01 batch.
+    if (mode.slice(0, 4) === "0x00") {
+      if (packed.length >= 2 + 52 * 2 && same(`0x${packed.slice(2, 42)}`, mortise.lockV2)) out.push(`0x${packed.slice(106)}` as Hex);
+    } else if (mode.slice(0, 4) === "0x01") {
+      const [executions] = decodeAbiParameters([{ type: "tuple[]", components: EXECUTION }], packed);
+      for (const e of executions) if (same(e.target, mortise.lockV2)) out.push(e.callData);
+    }
+  }
+  return out;
+}
+
+/**
+ * A first-lock vault is not taken as a guardian of a Lock v2 vault: its Gate does not refuse Lock v2 as a target, so
+ * an agent of it could approve a recovery. QuantumCheck v2's second instance reports such a vault not locked, as it
+ * does every guardian that is not a locked Lock v2 vault.
+ */
+async function assertNoFirstLockGuardian(client: PublicClient, c: RootCall, hook: Address) {
+  for (const data of lockV2Calls(c, hook)) {
+    if (selector(data) !== SEL.setGuardians) continue;
+    const [guardians] = decodeFunctionData({ abi: quantumLockV2Abi, data }).args as readonly [readonly Address[], bigint, bigint];
+    for (const g of guardians) {
+      const code = await client.getCode({ address: g });
+      // No code, or an EIP-7702 delegation: an EOA.
+      if (!code || code === "0x" || code.toLowerCase().startsWith("0xef0100")) continue;
+      let first = false;
+      try {
+        first = await client.readContract({ address: g, abi: accountAbi, functionName: "isModuleInstalled", args: [MODULE_TYPE.validator, mortise.quantumLock, "0x"] });
+      } catch (err) {
+        if (!(err instanceof BaseError && err.walk((e) => e instanceof ContractFunctionRevertedError))) throw err;
+      }
+      if (first) throw new Error(`guardian ${g} is a first-lock vault, which cannot guard a Lock v2 vault; name a Lock v2 vault`);
+    }
+  }
+}
+
 export interface LockV2RootOpOptions extends Omit<RootOpOptions, "create"> {
   keys: LockV2Keys;
 }
@@ -404,6 +488,7 @@ export async function buildLockV2RootOp(client: PublicClient, vault: Address, ro
   const review = reviewLockV2Call(vault, rootCall);
   if (!review.allowed) throw new Error("Lock v2 refuses this root call (a call to Safe7579 or back into execute)");
   if (review.taints) throw new Error("this root call would mark the vault tainted for good, so it is not signed: it leaves Lock v2's module set");
+  assertLockedUninstallTypes(vault, rootCall);
   assertNoFirstLockTarget(rootCall);
   const code = await client.getCode({ address: vault });
   if (!code || code === "0x") throw new Error(`vault ${vault} does not exist; create it with createLockV2Vault`);
@@ -411,6 +496,7 @@ export async function buildLockV2RootOp(client: PublicClient, vault: Address, ro
   checkKeys(pq, o.keys);
   await assertNewQuantumKey(client, vault, rootCall);
   const hook = await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" });
+  await assertNoFirstLockGuardian(client, rootCall, hook);
   const keyChange = isLockV2KeyChange(rootCall, hook);
   if (hasHss(pq) && nextIndex >= HSS.capacity - HSS.reserved && !keyChange) {
     throw new Error("this HSS key has only its key change indices left: replace it (lockV2.setQuantumKey or lockV2.proposeKeys)");
@@ -534,7 +620,7 @@ export async function lockV2Status(client: PublicClient, vault: Address) {
     client.readContract({ ...L, functionName: "hasPendingRecovery", args: [vault] }),
     client.readContract({ ...L, functionName: "isPaymasterOnly", args: [vault] }),
     client.readContract({ ...L, functionName: "guardiansOf", args: [vault] }),
-    client.readContract({ address: mortise.lockV2Check, abi: quantumCheckV2Abi, functionName: "isLocked", args: [vault] }),
+    client.readContract({ address: mortise.lockV2CheckV2, abi: quantumCheckV2Abi, functionName: "isLocked", args: [vault] }),
   ]);
   return {
     installed: true as const,

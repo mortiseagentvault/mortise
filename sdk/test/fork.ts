@@ -3,9 +3,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, http, parseEther, type Hex } from "viem";
+import { concat, createPublicClient, createTestClient, createWalletClient, encodeAbiParameters, http, keccak256, parseEther, toBytes, zeroAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { robinhood } from "@mortiseagentvault/sdk";
+import { mortise, robinhood } from "@mortiseagentvault/sdk";
 
 // Fresh keys every run. anvil's well-known default keys must not be used on a mainnet fork: on Robinhood Chain they
 // carry an EIP-7702 delegation to a sweeper contract that forwards away any ETH they receive.
@@ -81,6 +81,29 @@ async function startForkOnce() {
   const wallets = accounts.map((account) => createWalletClient({ account, chain: robinhood, transport }));
   for (const a of accounts) await test.setBalance({ address: a.address, value: parseEther("100") });
   return { url: `http://127.0.0.1:${port}`, client, test, accounts, wallets, stop: () => anvil.kill("SIGTERM") };
+}
+
+/**
+ * Lock v2's second check (lockV2CheckV2), deployed on the fork the way MortiseDeploy does it when the chain does not
+ * hold it yet: through the singleton CREATE2 factory, from the forge build in the repository's out/. The address must
+ * come out as the SDK's; once it is live on chain this does nothing.
+ */
+export async function ensureCheckFix(f: Awaited<ReturnType<typeof startFork>>) {
+  const live = await f.client.getCode({ address: mortise.lockV2CheckV2 });
+  if (live && live !== "0x") return;
+  const artifact = JSON.parse(readFileSync(new URL("../../out/MortiseQuantumCheckV2.sol/MortiseQuantumCheckV2.json", import.meta.url), "utf8"));
+  const verifier = await f.client.getCode({ address: mortise.slhDsa128s });
+  const args = encodeAbiParameters(
+    [{ type: "address" }, { type: "address" }, { type: "address" }, { type: "bytes32[]" }],
+    [mortise.lockV2, mortise.lockV2Factory, zeroAddress, [keccak256(verifier!)]],
+  );
+  const hash = await f.wallets[0]!.sendTransaction({
+    to: "0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7",
+    data: concat([keccak256(toBytes("mortise.v1")), artifact.bytecode.object as Hex, args]),
+  });
+  if ((await f.client.waitForTransactionReceipt({ hash })).status !== "success") throw new Error("the check fix did not deploy on the fork");
+  const code = await f.client.getCode({ address: mortise.lockV2CheckV2 });
+  if (!code || code === "0x") throw new Error("the check fix landed at another address than mortise.lockV2CheckV2");
 }
 
 /** Hides an RPC key in anything printed. */

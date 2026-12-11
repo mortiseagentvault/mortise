@@ -87,6 +87,7 @@ export const mortise = {
   oneInchV2: "0x5acEF57eE53aeb5Ba8C74CfdC2897Fe5d8dF2096",
   agentLeasesV2: "0xbA4441168557a3feA0897b897A00A8F0333791C8",
   callAdaptersV2: "0xaeBed45522ed82333Def55E4eB530948039391F5",
+  lockV2CheckV2: "0x7E10Eb55c35FA565A0aDE2F0D88592358e9E9ecc",
 } as const satisfies Record<string, Address>;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
@@ -128,7 +129,8 @@ export const lockSets = {
     lock: mortise.lockV2,
     signer: mortise.lockV2Signer,
     timelock: mortise.lockV2Timelock,
-    check: mortise.lockV2Check,
+    // The second instance counts only Lock v2 guardians (GHSA-mwjf-q7mj-v92q); lockV2Check also accepts first-lock ones.
+    check: mortise.lockV2CheckV2,
     setup: mortise.lockV2Setup,
     factory: mortise.lockV2Factory,
     gasTanks: mortise.gasTanksV2,

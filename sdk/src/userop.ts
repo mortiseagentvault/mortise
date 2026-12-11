@@ -46,6 +46,20 @@ export type RootCall =
 
 export const MODULE_TYPE = { validator: 1n, executor: 2n, fallback: 3n, hook: 4n } as const;
 
+/** A quantum-locked vault's root op signs uninstallModule only for module types 1 to 4. */
+export function assertLockedUninstallTypes(vault: Address, c: RootCall) {
+  const types: bigint[] = [];
+  if (c.kind === "uninstallModule") types.push(c.moduleType);
+  const calls = c.kind === "single" ? [c.call] : c.kind === "execute" ? c.calls : [];
+  for (const x of calls) {
+    if (x.to.toLowerCase() !== vault.toLowerCase() || !x.data || x.data.slice(0, 10).toLowerCase() !== "0xa71763a8") continue;
+    types.push((decodeFunctionData({ abi: accountAbi, data: x.data }).args as readonly [bigint, Address, Hex])[0]);
+  }
+  const known: bigint[] = Object.values(MODULE_TYPE);
+  const wrong = types.find((t) => !known.includes(t));
+  if (wrong !== undefined) throw new Error(`uninstallModule with module type ${wrong} is not signed for a locked vault: only types 1 to 4`);
+}
+
 /** ERC-7579 batch mode: call type 0x01, default exec type, no selector or payload. */
 const BATCH_MODE: Hex = pad("0x01", { dir: "right", size: 32 });
 /** ERC-7579 single mode: call type 0x00, default exec type. */

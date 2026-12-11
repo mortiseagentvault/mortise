@@ -24,6 +24,7 @@ import { restoreState, type RestoreCounter } from "./restore.ts";
 import { encodeRootSignature, type Root, type RootMember } from "./root.ts";
 import {
   applyBundlerGas,
+  assertLockedUninstallTypes,
   dummyRootSignature,
   encodeRootCall,
   keysAllowance,
@@ -128,13 +129,27 @@ export const lock = {
   }),
 };
 
-/** A guardian approves replacing a locked vault's root with `next`. */
+/**
+ * executeRecovery installs `next`'s HSS key as a new key, and the lock never installs a key twice on a vault, the
+ * current one included; a recovery naming such a key could be approved but never applied. The key also starts again
+ * at index zero, so it must never have signed for another contract.
+ */
+export async function assertLockRecoveryKeyNew(client: PublicClient, vault: Address, next: Pick<LockRoot, "quantumId" | "quantumRoot">): Promise<void> {
+  if (await client.readContract({ address: mortise.quantumLock, abi: quantumLockAbi, functionName: "isKeyUsed", args: [vault, next.quantumId, next.quantumRoot] })) {
+    throw new Error(`the vault held HSS key ${next.quantumId} before, so this recovery could never be applied; name the phrase's next HSS key`);
+  }
+  await assertKeyFree(client, next.quantumId, vault);
+}
+
+/** A guardian approves replacing a locked vault's root with `next`, whose HSS key must be new to the vault. */
 export async function approveLockRecovery(client: PublicClient, guardian: Wallet, vault: Address, next: LockRoot): Promise<Hex> {
+  await assertLockRecoveryKeyNew(client, vault, next);
   return sendLock(client, guardian, "approveRecovery", [vault, encodeLockRoot(next)]);
 }
 
 /** Applies an approved recovery of a locked vault once its delay has passed; anyone may send it. */
 export async function executeLockRecovery(client: PublicClient, wallet: Wallet, vault: Address, next: LockRoot): Promise<Hex> {
+  await assertLockRecoveryKeyNew(client, vault, next);
   return sendLock(client, wallet, "executeRecovery", [vault, encodeLockRoot(next)]);
 }
 
@@ -316,6 +331,7 @@ export async function buildLockedRootOp(client: PublicClient, vault: Address, ca
   const review = reviewLockCall(vault, call);
   if (!review.allowed) throw new Error("the quantum lock refuses this root call (DELEGATECALL, a call to Safe7579 or back into execute)");
   if (review.taints) throw new Error("this root call would mark the vault tainted for good, so it is not signed: it leaves the lock's module set");
+  assertLockedUninstallTypes(vault, call);
   const code = await client.getCode({ address: vault });
   if (!code || code === "0x") throw new Error(`vault ${vault} does not exist; create it with createLockedVault`);
   const key = await lockKeyOf(client, vault);
