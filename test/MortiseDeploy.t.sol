@@ -325,9 +325,12 @@ contract MortiseDeployForkTest is Test {
         address[] memory reserved = adapters.reservedTargets();
         bytes memory fields = abi.encode(d);
         uint256 n = fields.length / 32;
-        assertEq(reserved.length, n - 3, "every field but the burner, the fee splitter and the factory itself");
+        // The check deployed after the factory is not on the list either.
+        assertEq(
+            reserved.length, n - 4, "every field but the burner, the fee splitter, the factory and the later check"
+        );
         uint256 k;
-        for (uint256 i; i < n - 1; ++i) {
+        for (uint256 i; i < n - 2; ++i) {
             bytes32 word;
             assembly ("memory-safe") {
                 word := mload(add(add(fields, 32), mul(i, 32)))
@@ -388,6 +391,45 @@ contract MortiseDeployForkTest is Test {
             vm.expectRevert(abi.encodeWithSelector(MortiseCallAdapterV2.ReservedTarget.selector, refused[i]));
             adapters.create(specs, new address[](0), bytes32("deploy test"));
         }
+    }
+
+    /// @dev GHSA-mwjf-q7mj-v92q: Lock v2's check again without the first check. A guardian counts only when this
+    /// check reports it locked, so only a Lock v2 vault, whose Gate refuses Lock v2 as a target, can guard one.
+    function test_DeploysCheckFixWired() public {
+        MortiseDeploy.Deployment memory d = script.deploy(owner, treasury);
+        MortiseQuantumCheckV2 check = MortiseQuantumCheckV2(d.lockV2CheckV2);
+        MortiseQuantumCheckV2 old = MortiseQuantumCheckV2(d.lockV2Check);
+        assertEq(check.FIRST_CHECK(), address(0), "no first check");
+        assertEq(check.LOCK(), d.lockV2, "lock");
+        assertEq(check.FACTORY(), d.lockV2Factory, "factory");
+        assertEq(check.GATE(), d.gate, "gate");
+        assertEq(check.SUB_VAULTS(), d.subVaults, "sub-vaults");
+        assertEq(check.SIGNER(), d.lockV2Signer, "signer");
+        assertTrue(check.isApprovedVerifier(d.slhDsa128s.codehash), "verifier approved");
+        assertEq(old.FIRST_CHECK(), d.quantumCheck, "the first instance reads the first check");
+        assertTrue(check.isLocked(ADMIN_VAULT), "the admin vault, guarded by a Lock v2 vault");
+
+        MortiseQuantumLockV2 lockV2 = MortiseQuantumLockV2(d.lockV2);
+        MortiseQuantumLockV2.Member[] memory members = new MortiseQuantumLockV2.Member[](1);
+        members[0] = MortiseQuantumLockV2.Member(MortiseQuantumLockV2.KeyType.Ecdsa, owner, bytes32(0), bytes32(0));
+        MortiseQuantumLockV2.PqKeys memory pq =
+            MortiseQuantumLockV2.PqKeys(bytes16(0), bytes32(0), d.slhDsa128s, keccak256("slh public key"));
+        address vault = MortiseFactory(d.lockV2Factory).createVault(abi.encode(members, uint256(1), pq), 2);
+        pq.keyHash = keccak256("guardian slh public key");
+        address v2Guardian = MortiseFactory(d.lockV2Factory).createVault(abi.encode(members, uint256(1), pq), 3);
+        assertTrue(check.isLocked(vault), "born locked");
+
+        address[] memory guardians = new address[](1);
+        guardians[0] = FIRST_LOCK_VAULT;
+        vm.prank(vault);
+        lockV2.setGuardians(guardians, 1, 7 days);
+        assertTrue(old.isLocked(vault), "the first instance counts a first-lock guardian");
+        assertFalse(check.isLocked(vault), "this one does not");
+
+        guardians[0] = v2Guardian;
+        vm.prank(vault);
+        lockV2.setGuardians(guardians, 1, 7 days);
+        assertTrue(check.isLocked(vault), "a Lock v2 guardian counts");
     }
 
     /// @dev Found in review: without Safe7579, Safe.setup's calls into it succeed doing nothing, leaving a vault

@@ -184,6 +184,7 @@ contract MortiseDeploy is Script {
         address oneInchV2;
         address agentLeasesV2;
         address callAdaptersV2;
+        address lockV2CheckV2;
     }
 
     error DeployFailed(address expected);
@@ -244,6 +245,19 @@ contract MortiseDeploy is Script {
         // Call adapters: a fixed list of functions a protocol's keeper may call, one instance per list.
         d.callAdapters = _create2(abi.encodePacked(type(MortiseCallAdapterFactory).creationCode, abi.encode(d.gate)));
         _deployReviewFixes(d);
+        _deployCheckFix(d);
+    }
+
+    /// @dev From the external review of 11 Dec 2026 (GHSA-mwjf-q7mj-v92q): Lock v2's check again, counting only
+    /// guardians that this check itself reports locked. A first-lock guardian's Gate does not refuse Lock v2 as a target.
+    function _deployCheckFix(Deployment memory d) internal {
+        bytes32[] memory verifiers = new bytes32[](1);
+        verifiers[0] = d.slhDsa128s.codehash;
+        d.lockV2CheckV2 = _create2(
+            abi.encodePacked(
+                type(MortiseQuantumCheckV2).creationCode, abi.encode(d.lockV2, d.lockV2Factory, address(0), verifiers)
+            )
+        );
     }
 
     /// @dev From the internal review of 11 Dec 2026: 1inch through swap() only, leases whose trigger also needs the
