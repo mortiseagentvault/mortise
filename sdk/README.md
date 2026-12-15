@@ -220,12 +220,28 @@ Calls that only take access away, so under the timelock they run at once:
   only while the Gate names it. Modules whose state the SDK cannot read are listed in `unread`.
 - `retiredAccess(client, vault)` lists the actors that may still use an adapter Mortise no longer offers
   (`retiredAdapters`: the Sushi adapter and the first 1inch adapter), with the calls that take that access away.
+- `aaveV3Exposure(client, vault)` reads the vault's debt and health factor on the Aave adapter's pool (Kaskad)
+  and the actors that may use the Aave adapter, with the calls that take that access away.
 
 And two checks before a change is sent: `recoveryDelayRisk(recoveryDelay, timelockDelay, notice?)` (a recovery delay must
 cover the timelock's delay plus `notice`, one day unless given, so the owner can see a request and the scheduled
 `cancelRecovery` runs first), and
 `capChangeWarning(current, next)` (a cap set with another period starts a fresh window; to tighten a cap, lower
 the limit and keep the period).
+
+Every root operation the SDK builds keeps Aave borrowing and the Aave adapter apart on one vault
+(`assertAaveV3Separation`): it is not signed when it gives an actor the Aave adapter while the vault owes the
+adapter's pool, has a credit delegation open there, opens a debt there in the same operation or has a call adapter
+function on that borrows, withdraws, changes collateral or the efficiency mode, or delegates credit on that pool; when
+it opens a debt there (a borrow on the vault's behalf, a flash loan left open as a debt, or credit delegation from the
+vault) while an actor may still use the adapter or such a call adapter function is on; or when it turns such a
+function on. Calls the vault makes through its own `execute` are read as its own, calls made for a sub-vault through
+`subVaults.exec` are read for the sub-vault, a call that runs other calls through the vault's Safe module or
+transaction path (`enableModule`, `execTransactionFromModule`, `execTransaction`, `executeFromExecutor`) is not
+signed, and what the operation schedules on the vault's hook or any Mortise timelock is read after what runs at once.
+For calls that only take access away, this check reads nothing from the chain. A locked vault's operation that
+schedules a module removal of a type outside 1 to 4 is not signed either (`assertScheduledUninstallTypes`);
+`decodeRootCall` and `scheduledRootCalls` read a root call's scheduled operations back.
 
 ## x402 payments
 

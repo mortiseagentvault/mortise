@@ -544,6 +544,11 @@ test("the exit tank pays the owner's way out while the vault is paused and its g
   const scheduled = (later: RootCall) => lockedOp({ kind: "execute", calls: [quantumTimelock.schedule(later)] }, { paymaster: tankPaymaster(f.client, vault) });
   await assert.rejects(scheduled(lock.setQuantumKey(taken.quantumId, taken.quantumRoot)), /already belongs to/);
   await assert.rejects(scheduled({ kind: "execute", calls: [gate.setPauser(dest), lock.setRootKey({ ...lockRoot, ...taken })] }), /already belongs to/);
+  // An uninstallModule of a module type outside 1 to 4 is refused when it is scheduled too, on its own or inside an execute.
+  const odd = encodeFunctionData({ abi: accountAbi, functionName: "uninstallModule", args: [9n, mortise.gate, "0x"] });
+  await assert.rejects(scheduled({ kind: "uninstallModule", moduleType: 8n, module: mortise.gate, deInitData: "0x" }), /module type 8/);
+  await assert.rejects(scheduled({ kind: "single", call: { to: vault, data: odd } }), /module type 9/);
+  await assert.rejects(scheduled({ kind: "execute", calls: [gate.setPauser(dest), { to: vault, data: odd }] }), /module type 9/);
   assert.equal((await lockKeyOf(f.client, vault)).nextIndex, idx);
   assert.equal((await vaultStore.update(async (x) => ({ result: x })))!.next, stored);
 

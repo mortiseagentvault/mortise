@@ -1,8 +1,23 @@
-import { decodeAbiParameters, encodeFunctionData, getAddress, isAddressEqual, type AbiParameter, type Address, type Hex, type PublicClient } from "viem";
-import { agentLeaseV2Abi, automationAbi, compoundAbi, gateAbi, rebalanceAbi } from "./abis.ts";
+import {
+  decodeAbiParameters,
+  decodeFunctionData,
+  encodeFunctionData,
+  getAddress,
+  isAddressEqual,
+  parseAbi,
+  toFunctionSelector,
+  zeroAddress,
+  type AbiParameter,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from "viem";
+import { agentLeaseV2Abi, automationAbi, compoundAbi, gateAbi, rebalanceAbi, subVaultsAbi } from "./abis.ts";
+import { callAdapterInfo, callAdapterVersion } from "./callAdapter.ts";
 import { deployBlock, mortise, retiredAdapters } from "./addresses.ts";
 import { isMortiseLease } from "./lease.ts";
-import type { Call } from "./userop.ts";
+import { contractSaidNo } from "./reverted.ts";
+import { decodeRootCall, readSchedule, timelocksOf, type Call, type RootCall } from "./userop.ts";
 
 /**
  * Checks of a vault's settings that the contracts allow but an owner should know about, and the calls that tighten
@@ -12,7 +27,7 @@ import type { Call } from "./userop.ts";
 const gateCall = (data: Hex): Call => ({ to: mortise.gate, value: 0n, data });
 
 /** Reads Gate events of one kind in chunks the RPC accepts. */
-async function gateLogs<N extends "AdapterAccessSet" | "ModuleSet">(client: PublicClient, name: N, args: Record<string, Address>, fromBlock: bigint) {
+async function gateLogs<N extends "AdapterAccessSet" | "ModuleSet" | "MarketSet">(client: PublicClient, name: N, args: Record<string, Address>, fromBlock: bigint) {
   const event = gateAbi.find((x) => x.type === "event" && x.name === name) as Extract<(typeof gateAbi)[number], { type: "event"; name: N }>;
   const head = await client.getBlockNumber({ cacheTime: 0 });
   const out = [];
@@ -164,4 +179,380 @@ export async function agentCutOff(client: PublicClient, vault: Address, agent: A
     }
   }
   return { calls, adapters: removed, modulesOff: turnedOff, unread };
+}
+
+/** The Aave v3 calls the separation check reads: the adapter's pool, a vault's account, and what opens a debt. */
+const aaveAbi = parseAbi([
+  "function POOL() view returns (address)",
+  "function getUserAccountData(address user) view returns (uint256 totalCollateralBase, uint256 totalDebtBase, uint256 availableBorrowsBase, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
+  "function getReservesList() view returns (address[])",
+  "function getReserveVariableDebtToken(address asset) view returns (address)",
+  "function borrow(address asset, uint256 amount, uint256 interestRateMode, uint16 referralCode, address onBehalfOf)",
+  "function borrow(bytes32 args)",
+  "function flashLoan(address receiverAddress, address[] assets, uint256[] amounts, uint256[] interestRateModes, address onBehalfOf, bytes params, uint16 referralCode)",
+  "function approveDelegation(address delegatee, uint256 amount)",
+  "function borrowAllowance(address fromUser, address toUser) view returns (uint256)",
+  "event BorrowAllowanceDelegated(address indexed fromUser, address indexed toUser, address indexed asset, uint256 amount)",
+]);
+const sig = (s: string) => toFunctionSelector(s).toLowerCase();
+const AAVE = {
+  borrow: sig("borrow(address,uint256,uint256,uint16,address)"),
+  borrowL2: sig("borrow(bytes32)"),
+  flashLoan: sig("flashLoan(address,address[],uint256[],uint256[],address,bytes,uint16)"),
+  approveDelegation: sig("approveDelegation(address,uint256)"),
+};
+const BORROWING = new Set([AAVE.borrow, AAVE.borrowL2, AAVE.flashLoan, AAVE.approveDelegation]);
+/**
+ * Pool functions a call adapter does not run: they open a debt for the vault, or reach the collateral behind one by
+ * withdrawing it, taking it out of collateral or changing the efficiency mode.
+ */
+const AAVE_POOL_KEPT = new Set([
+  AAVE.borrow,
+  AAVE.borrowL2,
+  AAVE.flashLoan,
+  sig("withdraw(address,uint256,address)"),
+  sig("withdraw(bytes32)"),
+  sig("setUserUseReserveAsCollateral(address,bool)"),
+  sig("setUserUseReserveAsCollateral(bytes32)"),
+  sig("setUserEMode(uint8)"),
+]);
+const GATE = { setAdapterAccess: sig("setAdapterAccess(address,address,bool)"), setMarket: sig("setMarket(address,bytes32,bool)") };
+const SUB_EXEC = sig("exec(address,bytes)");
+const SELF_EXECUTE = sig("execute(bytes32,bytes)");
+/** The vault's Safe paths that run calls without its own execute: a module it enables, a Safe transaction, an executor. */
+const SAFE_PATHS = new Set([
+  sig("enableModule(address)"),
+  sig("execTransactionFromModule(address,uint256,bytes,uint8)"),
+  sig("execTransactionFromModuleReturnData(address,uint256,bytes,uint8)"),
+  sig("execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)"),
+  sig("executeFromExecutor(bytes32,bytes)"),
+]);
+const sel = (data: Hex | undefined) => (data && data.length >= 10 ? data.slice(0, 10).toLowerCase() : "");
+/** The arguments of a call, or undefined when its data does not decode: such a call reverts where it lands. */
+function argsOf<T>(abi: readonly unknown[], data: Hex): T | undefined {
+  try {
+    return decodeFunctionData({ abi: abi as never, data }).args as T;
+  } catch {
+    return undefined;
+  }
+}
+const MORTISE_CONTRACTS = new Set(Object.values(mortise).map((a) => a.toLowerCase()));
+
+/** The Aave v3 pool behind Mortise's Aave adapter (Kaskad on Robinhood Chain). */
+export function aaveV3Pool(client: PublicClient): Promise<Address> {
+  return client.readContract({ address: mortise.aaveV3, abi: aaveAbi, functionName: "POOL" });
+}
+
+/**
+ * How `vault` stands with the Aave adapter: its debt and health factor on the adapter's pool, and the actors that
+ * may use the adapter, with the calls that take that access away.
+ */
+export async function aaveV3Exposure(client: PublicClient, vault: Address, o: { fromBlock?: bigint } = {}) {
+  const pool = await aaveV3Pool(client);
+  const account = await client.readContract({ address: pool, abi: aaveAbi, functionName: "getUserAccountData", args: [vault] });
+  const actors = await aaveV3Actors(client, vault, o.fromBlock);
+  const calls = actors.map((actor) => gateCall(encodeFunctionData({ abi: gateAbi, functionName: "setAdapterAccess", args: [actor, mortise.aaveV3, false] })));
+  return { pool, debtBase: account[1], healthFactor: account[5], actors, calls };
+}
+
+async function aaveV3Actors(client: PublicClient, vault: Address, fromBlock = deployBlock): Promise<Address[]> {
+  const { logs, head } = await gateLogs(client, "AdapterAccessSet", { vault, adapter: mortise.aaveV3 }, fromBlock);
+  const seen = new Map<string, Address>();
+  for (const l of logs) if (l.args.actor) seen.set(l.args.actor.toLowerCase(), getAddress(l.args.actor));
+  const actors: Address[] = [];
+  for (const actor of seen.values()) {
+    if (await client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "canUse", args: [vault, actor, mortise.aaveV3], blockNumber: head })) actors.push(actor);
+  }
+  return actors;
+}
+
+/**
+ * Whether `vault` gave credit delegation on one of the pool's debt tokens that someone can still borrow on. The
+ * delegations come from the tokens' logs, read in ranges of 100,000 blocks a few at a time.
+ */
+async function hasOpenDelegation(client: PublicClient, vault: Address, pool: Address): Promise<boolean> {
+  const assets = await client.readContract({ address: pool, abi: aaveAbi, functionName: "getReservesList" });
+  const tokens = await Promise.all(assets.map((asset) => client.readContract({ address: pool, abi: aaveAbi, functionName: "getReserveVariableDebtToken", args: [asset] })));
+  const event = aaveAbi.find((x) => x.type === "event" && x.name === "BorrowAllowanceDelegated")!;
+  const head = await client.getBlockNumber({ cacheTime: 0 });
+  const ranges: [bigint, bigint][] = [];
+  for (let start = deployBlock; start <= head; start += 100_000n) ranges.push([start, start + 99_999n > head ? head : start + 99_999n]);
+  // A range the RPC refuses is read again in four parts, down to 1,000 blocks.
+  const logs = (fromBlock: bigint, toBlock: bigint) => client.getLogs({ address: tokens, event, args: { fromUser: vault }, fromBlock, toBlock });
+  const read = async (fromBlock: bigint, toBlock: bigint): Promise<Awaited<ReturnType<typeof logs>>> => {
+    try {
+      return await logs(fromBlock, toBlock);
+    } catch (err) {
+      const span = toBlock - fromBlock + 1n;
+      if (span <= 1_000n) throw err;
+      const step = (span + 3n) / 4n;
+      const parts = [];
+      for (let a = fromBlock; a <= toBlock; a += step) parts.push(await read(a, a + step - 1n > toBlock ? toBlock : a + step - 1n));
+      return parts.flat();
+    }
+  };
+  const pairs = new Map<string, { token: Address; delegatee: Address }>();
+  for (let i = 0; i < ranges.length; i += 6) {
+    const batch = await Promise.all(ranges.slice(i, i + 6).map(([fromBlock, toBlock]) => read(fromBlock, toBlock)));
+    for (const l of batch.flat()) if (l.args.toUser) pairs.set(`${l.address.toLowerCase()}:${l.args.toUser.toLowerCase()}`, { token: getAddress(l.address), delegatee: getAddress(l.args.toUser) });
+  }
+  for (const p of pairs.values()) {
+    if ((await client.readContract({ address: p.token, abi: aaveAbi, functionName: "borrowAllowance", args: [vault, p.delegatee], blockNumber: head })) > 0n) return true;
+  }
+  return false;
+}
+
+/** The calls a root call makes when it runs: its own, not what it schedules. */
+const topCalls = (c: RootCall): Call[] => (c.kind === "single" ? [c.call] : c.kind === "execute" ? c.calls : []);
+const EXECUTION = [{ type: "tuple[]", components: [{ name: "target", type: "address" }, { name: "value", type: "uint256" }, { name: "callData", type: "bytes" }] }] as const;
+
+/**
+ * The calls of one run, by the vault they act for: the vault's own, those it makes through its own execute, and
+ * those it runs as a sub-vault through MortiseSubVaults.exec, at most three levels down. A nested call that does not
+ * decode, a deeper one, the vault's own execute in another mode (such as delegatecall), or a call through the vault's
+ * Safe module or transaction path is not signed.
+ */
+function callsByVault(vault: Address, calls: Call[]): { vault: Address; calls: Call[] }[] {
+  const out = new Map<string, { vault: Address; calls: Call[] }>();
+  const add = (v: Address, list: Call[], depth: number) => {
+    const entry = out.get(v.toLowerCase()) ?? { vault: v, calls: [] };
+    out.set(v.toLowerCase(), entry);
+    for (const x of list) {
+      const s = sel(x.data);
+      const sub = isAddressEqual(x.to, mortise.subVaults) && s === SUB_EXEC;
+      const self = isAddressEqual(x.to, v) && s === SELF_EXECUTE;
+      if (isAddressEqual(x.to, v) && SAFE_PATHS.has(s)) {
+        throw new Error("the call runs calls through the vault's Safe module or transaction path; a root operation runs them through the vault's execute, so it is not signed");
+      }
+      if (!sub && !self) {
+        entry.calls.push(x);
+        continue;
+      }
+      if (depth >= 3) throw new Error("the call nests sub-vault calls or the vault's own execute more than three deep; it is not signed");
+      if (sub) {
+        let child: Address;
+        let inner: Call[];
+        try {
+          const [c, packed] = decodeFunctionData({ abi: subVaultsAbi, data: x.data! }).args as readonly [Address, Hex];
+          child = c;
+          inner = decodeAbiParameters(EXECUTION, packed)[0].map((e) => ({ to: e.target, value: e.value, data: e.callData }));
+        } catch {
+          throw new Error("the call runs a sub-vault with calls that do not decode as a batch; it is not signed");
+        }
+        add(child, inner, depth + 1);
+      } else {
+        let inner: RootCall;
+        try {
+          inner = decodeRootCall(x.data!);
+        } catch {
+          throw new Error("the call runs the vault's own execute in a mode other than a single or a batch call; it is not signed");
+        }
+        add(v, topCalls(inner), depth + 1);
+      }
+    }
+  };
+  add(vault, calls, 0);
+  return [...out.values()];
+}
+
+const SEPARATE = "Mortise keeps Aave borrowing and the Aave adapter apart on one vault";
+
+/**
+ * Keeps Aave borrowing and the Aave adapter apart on one vault. A root call is not signed when it gives an actor the
+ * Aave adapter while the vault owes the adapter's pool, has a credit delegation open there, opens a debt there in the
+ * same operation or has a call adapter function on that opens a debt for the vault or reaches its collateral there;
+ * when it opens such a debt (a borrow on the vault's behalf, a flash loan left open as a debt, or credit delegation
+ * from the vault) while an actor may use the adapter or such a call adapter function is on; or when it turns such a
+ * function on.
+ *
+ * Calls the vault makes through its own execute are read as its own, and those it runs for a sub-vault through
+ * MortiseSubVaults.exec as the sub-vault's; calls through the vault's Safe module or transaction path are not signed.
+ * What a call schedules on the vault's hook or a Mortise timelock is read after everything that runs at once, each
+ * schedule after the ones before it; a scheduled call is a root operation of its own, read again when the SDK sends
+ * it. Calls that only take access away, or set a credit delegation to zero, read nothing; the chain is read only for
+ * a grant, a new debt or a call adapter function turned on.
+ */
+export async function assertAaveV3Separation(client: PublicClient, vault: Address, c: RootCall, hook: Address = zeroAddress): Promise<void> {
+  const ownTimelocks = timelocksOf(hook);
+  const timelocks = timelocksOf(zeroAddress);
+  let pool: Address | undefined;
+  const poolOf = async () => (pool ??= await aaveV3Pool(client));
+  const kept = new Map<string, Set<string>>();
+  const keptOf = async (adapter: Address) => {
+    const key = adapter.toLowerCase();
+    if (!kept.has(key)) kept.set(key, await keptPoolFunctions(client, adapter, await poolOf()));
+    return kept.get(key)!;
+  };
+  // Per vault, across runs: Aave adapter access and markets as the calls set them, the actors given the adapter in
+  // this operation and whether one still had it after a run, what the chain holds (read only for a grant or a new
+  // debt), and whether a debt was opened.
+  type VaultState = {
+    vault: Address;
+    access: Map<string, boolean>;
+    markets: Map<string, boolean>;
+    granted: Set<string>;
+    grantLive: boolean;
+    chain?: Address[];
+    chainMarkets?: { adapter: Address; market: Hex }[];
+    opened: boolean;
+  };
+  // A call adapter function turned on before this operation that opens a debt or reaches the collateral on the pool,
+  // still on as the runs read so far leave the markets.
+  const assertNoKeptOn = async (st: VaultState, what: string) => {
+    st.chainMarkets ??= await keptMarketsOn(client, st.vault, keptOf);
+    for (const m of st.chainMarkets) {
+      if (st.markets.get(`${m.adapter.toLowerCase()}:${m.market.toLowerCase()}`) ?? true) {
+        throw new Error(`call adapter ${m.adapter} has a function turned on that opens a debt for the vault or reaches its collateral on the Aave adapter's pool, and ${SEPARATE}: ${what}; turn that function off first`);
+      }
+    }
+  };
+  const opensWithGrant = (v: Address) =>
+    new Error(`the operation opens a debt on the Aave adapter's pool for vault ${v} and gives an actor the Aave adapter, and ${SEPARATE}: send one without the other`);
+  const state = new Map<string, VaultState>();
+  const queue: { vault: Address; calls: Call[]; depth: number }[] = [{ vault, calls: topCalls(c), depth: 0 }];
+  while (queue.length) {
+    const run = queue.shift()!;
+    for (const g of callsByVault(run.vault, run.calls)) {
+      const key = g.vault.toLowerCase();
+      const st: VaultState = state.get(key) ?? { vault: g.vault, access: new Map(), markets: new Map(), granted: new Set(), grantLive: false, opened: false };
+      state.set(key, st);
+      const grants = new Set<string>();
+      const enabled: { adapter: Address; market?: Hex }[] = [];
+      const borrowing: Call[] = [];
+      for (const x of g.calls) {
+        if ((key === vault.toLowerCase() ? ownTimelocks : timelocks).has(x.to.toLowerCase())) {
+          const later = readSchedule(x, run.depth);
+          if (later) {
+            queue.push({ vault: g.vault, calls: topCalls(later), depth: run.depth + 1 });
+            continue;
+          }
+        }
+        const s = sel(x.data);
+        if (isAddressEqual(x.to, mortise.gate) && s === GATE.setAdapterAccess) {
+          const a = argsOf<readonly [Address, Address, boolean]>(gateAbi, x.data!);
+          if (!a) continue;
+          if (isAddressEqual(a[1], mortise.aaveV3)) {
+            st.access.set(a[0].toLowerCase(), a[2]);
+            if (a[2]) grants.add(a[0].toLowerCase());
+          } else if (a[2] && !MORTISE_CONTRACTS.has(a[1].toLowerCase())) enabled.push({ adapter: a[1] });
+        } else if (isAddressEqual(x.to, mortise.gate) && s === GATE.setMarket) {
+          const a = argsOf<readonly [Address, Hex, boolean]>(gateAbi, x.data!);
+          if (!a) continue;
+          st.markets.set(`${a[0].toLowerCase()}:${a[1].toLowerCase()}`, a[2]);
+          if (a[2] && !MORTISE_CONTRACTS.has(a[0].toLowerCase())) enabled.push({ adapter: a[0], market: a[1] });
+        } else if (BORROWING.has(s)) {
+          // Setting a credit delegation to zero takes it away; nothing to read.
+          if (s === AAVE.approveDelegation && (argsOf<readonly [Address, bigint]>(aaveAbi, x.data!)?.[1] ?? 0n) === 0n) continue;
+          borrowing.push(x);
+        }
+      }
+
+      // A call adapter function on the pool is judged by the markets as this run leaves them.
+      for (const e of enabled) {
+        const fns = await keptOf(e.adapter);
+        if (fns.size === 0) continue;
+        let on = false;
+        for (const m of e.market ? [e.market.toLowerCase()] : fns) {
+          if (!fns.has(m)) continue;
+          const set = st.markets.get(`${e.adapter.toLowerCase()}:${m}`);
+          if (set ?? (await client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "isMarket", args: [g.vault, e.adapter, m as Hex] }))) on = true;
+        }
+        if (on) throw new Error(`call adapter ${e.adapter} lists a function that opens a debt for the vault or reaches its collateral on the Aave adapter's pool, and ${SEPARATE}: that function is not turned on; use the Aave adapter to supply and withdraw`);
+      }
+
+      let opens = false;
+      for (const x of borrowing) if (await opensAaveDebt(client, g.vault, await poolOf(), x)) opens = true;
+      const openedBefore = st.opened;
+      if (opens) st.opened = true;
+
+      // Judged by the access as this run leaves it: a grant taken back in the same run gives nothing.
+      const live = [...grants].filter((a) => st.access.get(a));
+      for (const a of live) st.granted.add(a);
+      if (live.length > 0) {
+        if (opens || openedBefore) throw opensWithGrant(g.vault);
+        await assertNoKeptOn(st, "the Aave adapter is not given to an actor");
+        st.grantLive = true;
+      }
+      if (opens) {
+        if ([...st.granted].some((a) => st.access.get(a))) throw opensWithGrant(g.vault);
+        st.chain ??= await aaveV3Actors(client, g.vault);
+        const actors = new Map(st.chain.map((a) => [a.toLowerCase(), true] as [string, boolean]));
+        for (const [a, allowed] of st.access) actors.set(a, allowed);
+        if ([...actors.values()].some(Boolean)) {
+          throw new Error(`an actor of vault ${g.vault} may use the Aave adapter, and ${SEPARATE}: the vault does not borrow on the adapter's pool; take that access away first (aaveV3Exposure lists the calls)`);
+        }
+        // Call adapter functions turned on before, that open a debt or reach the collateral on the pool.
+        await assertNoKeptOn(st, "the vault does not borrow on the adapter's pool");
+      }
+    }
+  }
+  // A vault that gave an actor the Aave adapter, for any time, is read for a debt or a credit delegation it holds.
+  for (const st of state.values()) {
+    if (!st.grantLive) continue;
+    const [, debt] = await client.readContract({ address: await poolOf(), abi: aaveAbi, functionName: "getUserAccountData", args: [st.vault] });
+    if (debt > 0n || (await hasOpenDelegation(client, st.vault, await poolOf()))) {
+      throw new Error(`vault ${st.vault} has a debt or a credit delegation on the Aave adapter's pool, and ${SEPARATE}: the adapter is not given to an actor; repay and take the delegation back first, or keep Aave to the owner`);
+    }
+  }
+}
+
+/** The call adapter functions `vault` has turned on, from its MarketSet logs, that keptPoolFunctions lists. */
+async function keptMarketsOn(client: PublicClient, vault: Address, keptOf: (adapter: Address) => Promise<Set<string>>) {
+  const { logs, head } = await gateLogs(client, "MarketSet", { vault }, deployBlock);
+  const seen = new Map<string, { adapter: Address; market: Hex }>();
+  for (const l of logs) {
+    if (!l.args.adapter || !l.args.market || !l.args.allowed || MORTISE_CONTRACTS.has(l.args.adapter.toLowerCase())) continue;
+    seen.set(`${l.args.adapter.toLowerCase()}:${l.args.market.toLowerCase()}`, { adapter: getAddress(l.args.adapter), market: l.args.market });
+  }
+  const on: { adapter: Address; market: Hex }[] = [];
+  for (const m of seen.values()) {
+    if (!(await keptOf(m.adapter)).has(m.market.toLowerCase())) continue;
+    if (await client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "isMarket", args: [vault, m.adapter, m.market], blockNumber: head })) on.push(m);
+  }
+  return on;
+}
+
+/** Whether a call opens a debt for `vault` on `pool`: a borrow or flash loan on its behalf, or credit delegation from it. */
+async function opensAaveDebt(client: PublicClient, vault: Address, pool: Address, x: Call): Promise<boolean> {
+  const s = sel(x.data);
+  if (isAddressEqual(x.to, pool)) {
+    if (s === AAVE.borrowL2) return true;
+    if (s === AAVE.borrow) {
+      const a = argsOf<readonly [Address, bigint, bigint, number, Address]>(aaveAbi, x.data!);
+      return !!a && isAddressEqual(a[4], vault);
+    }
+    if (s === AAVE.flashLoan) {
+      const a = argsOf<readonly [Address, readonly Address[], readonly bigint[], readonly bigint[], Address, Hex, number]>(aaveAbi, x.data!);
+      return !!a && isAddressEqual(a[4], vault) && a[3].some((m) => m !== 0n);
+    }
+    return false;
+  }
+  return s === AAVE.approveDelegation && (await isPoolDebtToken(client, x.to, pool));
+}
+
+/** Whether `token` is a debt token of `pool`: credit delegation is set there, and the same function elsewhere is not Aave's. */
+async function isPoolDebtToken(client: PublicClient, token: Address, pool: Address): Promise<boolean> {
+  try {
+    return isAddressEqual(await client.readContract({ address: token, abi: aaveAbi, functionName: "POOL" }), pool);
+  } catch (e) {
+    if (contractSaidNo(e)) return false;
+    throw e;
+  }
+}
+
+/**
+ * The markets of a Mortise call adapter's functions that a vault does not turn on: those AAVE_POOL_KEPT lists on
+ * `pool`, and credit delegation on one of its debt tokens. Mortise's own adapters and other contracts list none.
+ */
+async function keptPoolFunctions(client: PublicClient, adapter: Address, pool: Address): Promise<Set<string>> {
+  const markets = new Set<string>();
+  if (MORTISE_CONTRACTS.has(adapter.toLowerCase()) || !(await callAdapterVersion(client, adapter))) return markets;
+  const info = await callAdapterInfo(client, adapter);
+  for (const f of info.functions) {
+    const s = f.selector.toLowerCase();
+    if (isAddressEqual(f.target, pool) ? AAVE_POOL_KEPT.has(s) : s === AAVE.approveDelegation && (await isPoolDebtToken(client, f.target, pool))) {
+      markets.add(f.market.toLowerCase());
+    }
+  }
+  return markets;
 }

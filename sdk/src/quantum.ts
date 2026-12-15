@@ -25,6 +25,7 @@ import { encodeRootSignature, type Root, type RootMember } from "./root.ts";
 import {
   applyBundlerGas,
   assertLockedUninstallTypes,
+  assertScheduledUninstallTypes,
   dummyRootSignature,
   encodeRootCall,
   keysAllowance,
@@ -36,6 +37,7 @@ import {
   type RootOpOptions,
   type UserOperation,
 } from "./userop.ts";
+import { assertAaveV3Separation } from "./review.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
 
@@ -338,6 +340,8 @@ export async function buildLockedRootOp(client: PublicClient, vault: Address, ca
   const mine = o.hss.signer.publicKey();
   if (!same(key.quantumId, mine.quantumId) || !same(key.quantumRoot, mine.quantumRoot)) throw new Error("this HSS key is not the vault's current key");
   const hook = await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" });
+  assertScheduledUninstallTypes(vault, call, hook);
+  await assertAaveV3Separation(client, vault, call, hook);
   const rotation = isLockRotation(call, hook);
   // A new HSS key must never have signed for another contract, a Lock v2 vault included.
   for (const id of lockKeysSet(call, hook)) if (!same(id, key.quantumId)) await assertKeyFree(client, id, vault);

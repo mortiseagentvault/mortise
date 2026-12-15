@@ -11,6 +11,7 @@ import {
   pad,
   size,
   slice,
+  toFunctionSelector,
   toHex,
   type Account,
   type Address,
@@ -24,6 +25,7 @@ import {
 import { accountAbi, entryPointAbi, factoryAbi, safe7579Abi } from "./abis.ts";
 import { external, mortise, robinhood } from "./addresses.ts";
 import { decodeMortiseError, revertData } from "./errors.ts";
+import { assertAaveV3Separation } from "./review.ts";
 import { encodePasskeySignature, encodeRoot, encodeRootSignature, type Root } from "./root.ts";
 
 /** One call the vault makes. */
@@ -58,6 +60,102 @@ export function assertLockedUninstallTypes(vault: Address, c: RootCall) {
   const known: bigint[] = Object.values(MODULE_TYPE);
   const wrong = types.find((t) => !known.includes(t));
   if (wrong !== undefined) throw new Error(`uninstallModule with module type ${wrong} is not signed for a locked vault: only types 1 to 4`);
+}
+
+const SCHEDULE_ABI = [{ type: "function", name: "schedule", inputs: [{ type: "bytes", name: "callData" }], outputs: [], stateMutability: "nonpayable" }] as const;
+const SCHEDULE_SELECTOR = toFunctionSelector("schedule(bytes)").toLowerCase();
+
+/**
+ * Reads the callData of a root userOp back into a RootCall: execute in single or batch mode, installModule or
+ * uninstallModule. Throws on anything else, including execute with another call type.
+ */
+export function decodeRootCall(data: Hex): RootCall {
+  const d = decodeFunctionData({ abi: accountAbi, data });
+  if (d.functionName === "installModule") {
+    const [moduleType, module, initData] = d.args;
+    return { kind: "installModule", moduleType, module, initData };
+  }
+  if (d.functionName === "uninstallModule") {
+    const [moduleType, module, deInitData] = d.args;
+    return { kind: "uninstallModule", moduleType, module, deInitData };
+  }
+  if (d.functionName !== "execute") throw new Error(`${d.functionName} is not a root call`);
+  const [mode, packed] = d.args;
+  // The first byte of the mode is the call type, as Safe7579 and the timelock read it.
+  const callType = mode.slice(2, 4);
+  if (callType === "00") {
+    if (size(packed) < 52) throw new Error("a single call shorter than a target and a value");
+    return { kind: "single", call: { to: slice(packed, 0, 20), value: hexToBigInt(slice(packed, 20, 52)), data: size(packed) > 52 ? slice(packed, 52) : "0x" } };
+  }
+  if (callType === "01") {
+    const [executions] = decodeAbiParameters([{ type: "tuple[]", components: executionComponents }], packed);
+    return { kind: "execute", calls: executions.map((e) => ({ to: e.target, value: e.value, data: e.callData })) };
+  }
+  throw new Error(`execute with call type 0x${callType}`);
+}
+
+/**
+ * The root calls that `c` schedules on a timelock, and those they schedule in turn, at most two levels down: on the
+ * vault's hook, and on any of Mortise's timelocks, since a root call can install one and schedule on it in the same
+ * operation. The timelock runs a scheduled call later as the callData of a new root userOp. With `strict`, scheduled
+ * data this SDK cannot read throws; otherwise it is skipped.
+ */
+export function scheduledRootCalls(c: RootCall, hook: Address, o: { strict: boolean }): RootCall[] {
+  const out: RootCall[] = [];
+  const timelocks = timelocksOf(hook);
+  const visit = (rc: RootCall, depth: number) => {
+    for (const x of rc.kind === "single" ? [rc.call] : rc.kind === "execute" ? rc.calls : []) {
+      if (!timelocks.has(x.to.toLowerCase())) continue;
+      let inner: RootCall | undefined;
+      try {
+        inner = readSchedule(x, depth);
+      } catch (e) {
+        if (o.strict) throw e;
+        continue;
+      }
+      if (!inner) continue;
+      out.push(inner);
+      visit(inner, depth + 1);
+    }
+  };
+  visit(c, 0);
+  return out;
+}
+
+/** Mortise's timelocks and the vault's hook, lowercased: where a root call can schedule another. */
+export function timelocksOf(hook: Address): Set<string> {
+  const out = new Set([mortise.timelock, mortise.quantumTimelock, mortise.lockV2Timelock].map((a) => a.toLowerCase()));
+  if (hook !== zeroAddress) out.add(hook.toLowerCase());
+  return out;
+}
+
+/**
+ * The root call a schedule(bytes) call stores, or undefined when `x` is another call. `depth` is how many schedules
+ * already wrap it: a third level, or stored data that is not an installModule, an uninstallModule or an execute with
+ * a single or batch call, throws.
+ */
+export function readSchedule(x: Call, depth: number): RootCall | undefined {
+  if (!x.data || x.data.slice(0, 10).toLowerCase() !== SCHEDULE_SELECTOR) return undefined;
+  if (depth >= 2) throw new Error("the call nests schedules more than two deep; it is not signed");
+  try {
+    return decodeRootCall(decodeFunctionData({ abi: SCHEDULE_ABI, data: x.data }).args[0]);
+  } catch {
+    throw new Error("the call schedules data that is not an installModule, an uninstallModule or an execute with a single or batch call; it is not signed");
+  }
+}
+
+/**
+ * assertLockedUninstallTypes for what a locked vault schedules on its hook: a root call that schedules an
+ * uninstallModule of a module type outside 1 to 4, on its own or inside a scheduled execute, is not signed either.
+ */
+export function assertScheduledUninstallTypes(vault: Address, c: RootCall, hook: Address) {
+  for (const inner of scheduledRootCalls(c, hook, { strict: true })) {
+    try {
+      assertLockedUninstallTypes(vault, inner);
+    } catch (e) {
+      throw new Error(`the call schedules on the timelock what is not signed: ${(e as Error).message}`);
+    }
+  }
 }
 
 /** ERC-7579 batch mode: call type 0x01, default exec type, no selector or payload. */
@@ -341,6 +439,9 @@ export async function buildRootOp(client: PublicClient, vault: Address, call: Ro
     factory = mortise.factory;
     factoryData = encodeFunctionData({ abi: factoryAbi, functionName: "createVault", args: [encodeRoot(o.root), o.create.salt] });
   }
+  // A new vault has no hook yet and no debt; an existing one is read for what it schedules.
+  const hook = exists ? await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" }) : zeroAddress;
+  await assertAaveV3Separation(client, vault, call, hook);
   // Without code at the vault the call cannot be simulated, so a first userOp gets a fixed call gas limit.
   const callGas = o.gas?.callGasLimit ?? (exists ? ((await simulateRootCall(client, vault, callData)) * 13n) / 10n + 50_000n : 3_000_000n);
   const block = await client.getBlock();

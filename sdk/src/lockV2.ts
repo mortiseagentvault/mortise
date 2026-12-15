@@ -1,6 +1,4 @@
 import {
-  BaseError,
-  ContractFunctionRevertedError,
   bytesToHex,
   decodeAbiParameters,
   decodeFunctionData,
@@ -23,11 +21,13 @@ import { HSS, type HssSigner } from "./hss.ts";
 import { headBlock, reserveIndex, type HssIndexStore } from "./hssIndex.ts";
 import { assertKeyFree } from "./quantum.ts";
 import { restoreState, type RestoreCounter } from "./restore.ts";
+import { contractSaidNo } from "./reverted.ts";
 import { encodeRootSignature, type Root, type RootMember } from "./root.ts";
 import { SLH, slhKeyHash, slhSign, type SlhKey } from "./slh.ts";
 import {
   applyBundlerGas,
   assertLockedUninstallTypes,
+  assertScheduledUninstallTypes,
   dummyRootSignature,
   encodeRootCall,
   keysAllowance,
@@ -39,6 +39,7 @@ import {
   type RootOpOptions,
   type UserOperation,
 } from "./userop.ts";
+import { assertAaveV3Separation } from "./review.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
 
@@ -130,7 +131,7 @@ export async function lockSetOf(client: PublicClient, vault: Address): Promise<L
     return v2 ? lockSets.v2 : lockSets.v1;
   } catch (err) {
     // A contract that is not a Safe7579 account reverts: it holds neither lock.
-    if (err instanceof BaseError && err.walk((e) => e instanceof ContractFunctionRevertedError)) return lockSets.v1;
+    if (contractSaidNo(err)) return lockSets.v1;
     throw err;
   }
 }
@@ -436,7 +437,7 @@ async function assertNoFirstLockGuardian(client: PublicClient, c: RootCall, hook
       try {
         first = await client.readContract({ address: g, abi: accountAbi, functionName: "isModuleInstalled", args: [MODULE_TYPE.validator, mortise.quantumLock, "0x"] });
       } catch (err) {
-        if (!(err instanceof BaseError && err.walk((e) => e instanceof ContractFunctionRevertedError))) throw err;
+        if (!contractSaidNo(err)) throw err;
       }
       if (first) throw new Error(`guardian ${g} is a first-lock vault, which cannot guard a Lock v2 vault; name a Lock v2 vault`);
     }
@@ -496,6 +497,8 @@ export async function buildLockV2RootOp(client: PublicClient, vault: Address, ro
   checkKeys(pq, o.keys);
   await assertNewQuantumKey(client, vault, rootCall);
   const hook = await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" });
+  assertScheduledUninstallTypes(vault, rootCall, hook);
+  await assertAaveV3Separation(client, vault, rootCall, hook);
   await assertNoFirstLockGuardian(client, rootCall, hook);
   const keyChange = isLockV2KeyChange(rootCall, hook);
   if (hasHss(pq) && nextIndex >= HSS.capacity - HSS.reserved && !keyChange) {

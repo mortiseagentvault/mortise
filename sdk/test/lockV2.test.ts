@@ -6,10 +6,11 @@ import { after, before, test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeAbiParameters, encodeFunctionData, keccak256, parseEther, toBytes, toHex, zeroAddress, type Address } from "viem";
+import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, parseEther, toBytes, toHex, zeroAddress, type Address } from "viem";
 import {
   HssSigner,
   SLH,
+  aaveV3Pool,
   accountAbi,
   approveLockV2Recovery,
   assertLockedUninstallTypes,
@@ -22,10 +23,12 @@ import {
   encodeRootCall,
   executeLockV2Keys,
   executeLockV2Recovery,
+  external,
   exitTank,
   exitTankAddress,
   fillTank,
   funds,
+  gate,
   gasTanksAbi,
   generateQuantumPhrase,
   hssKeyFromPhrase,
@@ -360,6 +363,25 @@ test("a first-lock guardian is refused when scheduled on the timelock too", asyn
     op(z, { kind: "execute", calls: [lockV2Timelock.schedule({ kind: "execute", calls: [funds.sendEth(to(), 1n), setFirst] })] }, { paymaster }),
     /first-lock vault/,
   );
+  // An uninstallModule of a module type outside 1 to 4 is refused when it is scheduled too, on its own, inside an
+  // execute, or one schedule further down; nothing is sent.
+  const odd = encodeFunctionData({ abi: accountAbi, functionName: "uninstallModule", args: [9n, mortise.gate, "0x"] });
+  const sched = (later: RootCall) => op(z, { kind: "execute", calls: [lockV2Timelock.schedule(later)] }, { paymaster });
+  const lockNonce = () => f.client.readContract({ address: external.safe7579, abi: safe7579Abi, functionName: "getNonce", args: [z.address, mortise.lockV2] });
+  const nonce = await lockNonce();
+  await assert.rejects(sched({ kind: "uninstallModule", moduleType: 0n, module: mortise.subVaults, deInitData: "0x" }), /module type 0/);
+  await assert.rejects(sched({ kind: "single", call: { to: z.address, data: odd } }), /module type 9/);
+  await assert.rejects(sched({ kind: "execute", calls: [funds.sendEth(to(), 1n), { to: z.address, data: odd }] }), /module type 9/);
+  await assert.rejects(sched({ kind: "execute", calls: [lockV2Timelock.schedule({ kind: "uninstallModule", moduleType: 8n, module: mortise.gate, deInitData: "0x" })] }), /module type 8/);
+  // The locked builder keeps Aave borrowing and the Aave adapter apart too: giving an actor the adapter and borrowing
+  // on its pool in one operation is refused before anything is signed.
+  const pool = await aaveV3Pool(f.client);
+  const borrow = { to: pool, value: 0n, data: encodeFunctionData({ abi: parseAbi(["function borrow(address,uint256,uint256,uint16,address)"]), functionName: "borrow", args: [external.weth, 1n, 2n, 0, z.address] }) };
+  await assert.rejects(
+    op(z, { kind: "execute", calls: [gate.setAdapterAccess(f.accounts[3]!.address, mortise.aaveV3, true), borrow] }, { paymaster }),
+    /Mortise keeps Aave borrowing and the Aave adapter apart/,
+  );
+  assert.equal(await lockNonce(), nonce);
 });
 
 test("a guardian never approves a recovery that names a key the vault held", async () => {
