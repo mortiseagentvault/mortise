@@ -9,6 +9,13 @@
   "feeBps": 10,
   "capUsd": 10000,
   "safe7579": "0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003",
+  "voterRewards": {
+    "address": "0xcd708C3B47E20Bc494a02f85d9Eb41976d6C4aeb",
+    "commit": "3b1e63f",
+    "block": 139584343,
+    "deployer": "0xF6c99129c1B2e2988CD4D15d67Cb2dd26a8e9501",
+    "operator": "0x4acCf55Cef4fb9668d90fe475D41248e0555b455"
+  },
   "contracts": {
     "rootValidator": "0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC",
     "gate": "0x5713DF62cFa2dACe935fc207543817dd6348b567",

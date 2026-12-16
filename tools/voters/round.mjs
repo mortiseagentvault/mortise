@@ -4,6 +4,8 @@
 // Read-only: sends nothing.
 //
 // usage: ALCHEMY_RPC=... node tools/voters/round.mjs <proposalId> <rewards> <out.json> [excluded,addresses]
+// With PREVIEW=1 an open vote is read as it stands now, to check the votes and weights before it closes; the file it
+// writes is marked as a preview and is never posted.
 import { writeFileSync } from "node:fs";
 import { createPublicClient, formatEther, formatUnits, getAddress, http, isAddress, parseAbi } from "viem";
 import { build } from "./merkle.mjs";
@@ -15,6 +17,7 @@ const CHAIN_ID = 4663;
 const PAGE = 1000;
 
 const [proposal, rewardsArg, out, excludedArg = ""] = process.argv.slice(2);
+const PREVIEW = process.env.PREVIEW === "1";
 const stop = (why) => {
   console.error(`STOPPED: ${why}`);
   process.exit(1);
@@ -54,7 +57,7 @@ const { proposal: p } = await hub(
 );
 if (!p) stop(`no proposal ${proposal} on the Snapshot hub`);
 if (p.space?.id !== SPACE) stop(`the proposal is in ${p.space?.id}, not ${SPACE}`);
-if (p.state !== "closed") stop(`the vote is ${p.state}, not closed`);
+if (p.state !== "closed" && !(PREVIEW && p.state === "active")) stop(`the vote is ${p.state}, not closed`);
 if (String(p.network) !== String(CHAIN_ID)) stop(`the vote counts chain ${p.network}, not ${CHAIN_ID}`);
 if (p.strategies.length !== 1) stop(`the vote has ${p.strategies.length} strategies, not one`);
 const s = p.strategies[0];
@@ -119,6 +122,7 @@ const pot = await client.readContract({ address: rewards, abi: REWARDS, function
 
 const t = build(proposal, entries);
 const result = {
+  ...(PREVIEW ? { preview: true, state: p.state } : {}),
   proposal,
   snapshotBlock: block.toString(),
   end: p.end,
