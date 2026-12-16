@@ -210,6 +210,28 @@ the adapter puts the listed selector in front of whatever words it gets. `takeov
 EIP-1967 admin or beacon. Roles and upgrade rights that do not follow the owner are not read and need their own
 check.
 
+## Pons v3 creator fees
+
+A vault can be the creator fee recipient of a Pons v3 launch, with a keeper on a lease that may only claim the fees
+into the vault. `ponsLaunch` reads the launch from the factory, `ponsMoveFees` is the recipient's one call that points
+the fees at the vault, and `ponsClaimSpecs` is the keeper's list: `claim()` and `claimToken(asset)` with the asset
+fixed, for the launch token and, for a launch quoted in an ERC-20, the quote token. Moving the recipient and
+`ponsSetBuyback` stay with the root.
+
+```ts
+import { actions, callAdapterSetup, createCallAdapter, executeActions, ponsAssets, ponsClaimSpecs, ponsClaimSteps, ponsCredits, ponsLaunch, predictCallAdapter } from "@mortiseagentvault/sdk";
+
+const launch = await ponsLaunch(client, TOKEN);
+const specs = ponsClaimSpecs(launch);
+const adapter = await predictCallAdapter(client, specs);
+// Owner, in one root operation with the lease's calls: createCallAdapter(specs) and
+// callAdapterSetup({ actor: LEASE, adapter, specs, enable: specs.map((_, i) => i) }).
+
+// Keeper: claim every credit above zero (the escrow refuses a claim of zero).
+const steps = ponsClaimSteps(launch, await ponsCredits(client, VAULT, ponsAssets(launch)));
+if (steps.length) await executeActions(client, keeperWallet, VAULT, [actions.call(adapter, steps)], { lease: LEASE });
+```
+
 ## Owner checks
 
 Calls that only take access away, so under the timelock they run at once:

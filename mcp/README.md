@@ -23,6 +23,7 @@ Gate would refuse.
 | `mortise_x402_keys` | The stored one-time payer keys by address, what each holds and whether its last payment is still open |
 | `mortise_quantum_signal` | The Bellwether signal (0 to 3) and its meaning, and the level at which this vault follows it |
 | `mortise_call_adapters` | The call adapters the agent may use, with each listed function, its limits, whether the vault turned it on and when it may run next |
+| `mortise_creator_fees` | For a Pons v3 launch: what waits for the vault in the Pons fee escrow, the claim adapter, and the call steps that claim every credit |
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 
 Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero

@@ -31,6 +31,11 @@ import {
   markets,
   moduleState,
   nextLeaseNumber,
+  ponsClaimSpecs,
+  ponsFeeEscrowAbi,
+  ponsLaunch,
+  ponsMoveFees,
+  ponsV3,
   predictCallAdapter,
   renewLease,
   mortise,
@@ -164,6 +169,7 @@ test("an agent works through the tools, inside its limits", async () => {
     assert.deepEqual(names, [
       "mortise_balances",
       "mortise_call_adapters",
+      "mortise_creator_fees",
       "mortise_execute",
       "mortise_min_rate",
       "mortise_pay_x402",
@@ -740,6 +746,52 @@ test("an agent runs a call adapter's listed functions by signature, and nothing 
     assert.match(again.value.reason, /^TooSoon/);
     const later = await call(client, "mortise_call_adapters");
     assert.ok(BigInt(later.value[0].functions[0].readyAt) > 0n);
+  } finally {
+    await client.close();
+  }
+});
+
+test("mortise_creator_fees gives the claim steps for a Pons v3 launch whose fees go to the vault, and they run as given", async () => {
+  // A live launch quoted in ETH, its fees moved to the vault from the recipient on record, and one credit as the hook makes it.
+  const token: Address = "0xfb31B2345387AaeF9eC2Bb8D7f25827A02b643DA";
+  const client = await connect({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent-pons.key", agentKey, 0o600), MORTISE_RPC_URL: f.url });
+  try {
+    const launch = await ponsLaunch(f.client, token);
+    const specs = ponsClaimSpecs(launch);
+    const adapter = await predictCallAdapter(f.client, specs);
+    const first = await call(client, "mortise_creator_fees", { token });
+    assert.equal(first.isError, false, first.text);
+    assert.equal(first.value.recipientIsVault, false);
+    assert.deepEqual(first.value.credits.map((x: { amount: string }) => x.amount), ["0", "0"]);
+    assert.deepEqual(first.value.steps, []);
+    assert.equal(first.value.adapter, adapter);
+    assert.equal(first.value.agentMayUseAdapter, false);
+
+    const asFrom = async (from: Address, to: Address, data: Hex, value = 0n) => {
+      await f.test.impersonateAccount({ address: from });
+      await f.test.setBalance({ address: from, value: (await f.client.getBalance({ address: from })) + parseEther("2") });
+      const hash = await f.test.sendUnsignedTransaction({ from, to, data, value });
+      assert.equal((await f.client.waitForTransactionReceipt({ hash })).status, "success");
+      await f.test.stopImpersonatingAccount({ address: from });
+    };
+    await asFrom(launch.recipient, ponsV3.factory, ponsMoveFees(token, vault).data!);
+    const credit = encodeFunctionData({ abi: [{ type: "function", name: "credit", inputs: [{ type: "address", name: "recipient" }], outputs: [], stateMutability: "payable" }], functionName: "credit", args: [vault] });
+    await asFrom(launch.hook, ponsV3.feeEscrow, credit, parseEther("0.002"));
+    await ownerOp(vault, ownerKey, { kind: "execute", calls: [createCallAdapter(specs), ...callAdapterSetup({ actor: agent.address, adapter, specs, enable: [0, 1] })] });
+
+    const ready = await call(client, "mortise_creator_fees", { token });
+    assert.equal(ready.value.recipientIsVault, true);
+    assert.equal(ready.value.agentMayUseAdapter, true);
+    assert.deepEqual(ready.value.credits.map((c: { amount: string }) => c.amount), [parseEther("0.002").toString(), "0"]);
+    assert.deepEqual(ready.value.steps, [{ spec: 0, signature: "claim()", values: [] }]);
+    assert.deepEqual(ready.value.notEnabled, []);
+    const before = await f.client.getBalance({ address: vault });
+    const done = await call(client, "mortise_execute", { actions: [{ kind: "call", adapter, steps: ready.value.steps }] });
+    assert.equal(done.isError, false, done.text);
+    assert.equal(await f.client.readContract({ address: ponsV3.feeEscrow, abi: ponsFeeEscrowAbi, functionName: "balanceOf", args: [vault] }), 0n);
+    assert.equal(await f.client.getBalance({ address: vault }), before + parseEther("0.002"), "the claim paid the vault its whole credit");
+    const empty = await call(client, "mortise_creator_fees", { token });
+    assert.deepEqual(empty.value.steps, []);
   } finally {
     await client.close();
   }

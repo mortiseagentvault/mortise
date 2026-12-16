@@ -44,6 +44,12 @@ import {
   x402Terms,
   prepareX402Payer,
   quantumSignal,
+  ponsAssets,
+  ponsClaimSpecs,
+  ponsClaimSteps,
+  ponsCredits,
+  ponsLaunch,
+  predictCallAdapter,
   robinhoodUsdg,
   markets,
   type Action,
@@ -476,6 +482,40 @@ export function createServer(c: Connection, hide: (s: string) => string) {
             };
           }),
         );
+      }),
+  );
+
+  server.registerTool(
+    "mortise_creator_fees",
+    {
+      title: "Pons v3 creator fees",
+      description:
+        "For a Pons v3 launch: who receives its creator fees, what waits for this vault in the Pons fee escrow per asset (ETH as address zero, the launch token and, for a launch quoted in an ERC-20, the quote token; the escrow keeps one credit per address and asset, across every launch), the claim adapter the owner sets up for the launch, and the call steps that claim every credit above zero. When agentMayUseAdapter is true, steps holds only the claims the vault turned on, ready to run as one mortise_execute action: kind 'call', this adapter, these steps as they are; notEnabled names the assets whose claim the owner has not turned on. When it is false, the owner has not given this agent the adapter and steps cannot run yet. An empty steps list with agentMayUseAdapter true means the vault has no credit to claim. Claims pay the vault only.",
+      inputSchema: { token: address.describe("the launch token on Pons v3") },
+      annotations: { readOnlyHint: true },
+    },
+    ({ token }) =>
+      run(async () => {
+        const launch = await ponsLaunch(c.client, token as Address);
+        const assets = ponsAssets(launch);
+        const credits = await ponsCredits(c.client, c.vault, assets);
+        const adapter = await predictCallAdapter(c.client, ponsClaimSpecs(launch));
+        const usable = (await callAdaptersOf(c.client, c.vault, c.agent, { scan: callScan })).some((a) => a.toLowerCase() === adapter.toLowerCase());
+        // Credits stay with the vault after the recipient moves on, so the steps follow the credits, not the recipient.
+        const all = ponsClaimSteps(launch, credits);
+        const enabled = usable ? new Set((await callAdapterInfo(c.client, adapter, c.vault)).functions.filter((f) => f.enabled).map((f) => f.index)) : undefined;
+        const steps = enabled ? all.filter((s) => enabled.has(s.spec)) : all;
+        return {
+          token: launch.token,
+          quoteToken: launch.pairToken,
+          recipient: launch.recipient,
+          recipientIsVault: launch.recipient.toLowerCase() === c.vault.toLowerCase(),
+          credits,
+          adapter,
+          agentMayUseAdapter: usable,
+          steps: steps.map((s) => ({ spec: s.spec, signature: s.spec === 0 ? "claim()" : "claimToken(address)", values: s.spec === 0 ? [] : [assets[s.spec]] })),
+          notEnabled: enabled ? all.filter((s) => !enabled.has(s.spec)).map((s) => assets[s.spec]) : [],
+        };
       }),
   );
 
