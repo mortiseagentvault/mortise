@@ -1,6 +1,6 @@
 // Builds the payout of one closed Mortise Bench vote for MortiseVoterRewards and writes it to a JSON file.
-// Reads the vote from the Snapshot hub, then each voter's MORTISE balance at the vote's snapshot block from the chain
-// (the same number Snapshot's erc20-balance-of strategy counts, as an exact integer), and checks the two agree.
+// Reads the vote from the Snapshot hub, then the holder file the vote's api strategy counted, then each voter's MORTISE
+// balance on chain at the block that file was built at, and checks all three agree before anyone is paid.
 // Read-only: sends nothing.
 //
 // usage: ALCHEMY_RPC=... node tools/voters/round.mjs <proposalId> <rewards> <out.json> [excluded,addresses]
@@ -11,6 +11,9 @@ import { createPublicClient, formatEther, formatUnits, getAddress, http, isAddre
 import { build } from "./merkle.mjs";
 
 const HUB = "https://hub.snapshot.org/graphql";
+const SCORES_BASE = "https://raw.githubusercontent.com/mortiseagentvault/mortise/main/bench";
+// Both hosts are called under a name, so the bot is identifiable in their logs.
+const AGENT = "mortise-voter-rewards/1.0";
 const SPACE = "mortise.eth";
 const MORTISE = "0x616a037Cc0fC9B32DC039112D9c8876045abbCd0";
 const CHAIN_ID = 4663;
@@ -39,11 +42,16 @@ const excluded = new Set(
 );
 
 async function hub(query, variables) {
-  const res = await fetch(HUB, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ query, variables }),
-  });
+  let res;
+  try {
+    res = await fetch(HUB, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": AGENT },
+      body: JSON.stringify({ query, variables }),
+    });
+  } catch (e) {
+    stop(`cannot reach the Snapshot hub: ${e.message}`);
+  }
   if (!res.ok) stop(`Snapshot hub answered HTTP ${res.status}`);
   const body = await res.json();
   if (body.errors) stop(`Snapshot hub error: ${JSON.stringify(body.errors).slice(0, 300)}`);
@@ -61,10 +69,35 @@ if (p.state !== "closed" && !(PREVIEW && p.state === "active")) stop(`the vote i
 if (String(p.network) !== String(CHAIN_ID)) stop(`the vote counts chain ${p.network}, not ${CHAIN_ID}`);
 if (p.strategies.length !== 1) stop(`the vote has ${p.strategies.length} strategies, not one`);
 const s = p.strategies[0];
-if (s.name !== "erc20-balance-of" || String(s.params?.address).toLowerCase() !== MORTISE.toLowerCase())
-  stop(`the vote's strategy is ${s.name} on ${s.params?.address}, not erc20-balance-of on MORTISE`);
+if (s.name !== "api") stop(`the vote's strategy is ${s.name}, not api`);
+if (s.params?.api !== SCORES_BASE) stop(`the strategy reads ${s.params?.api}, not ${SCORES_BASE}`);
+if (s.params?.symbol !== "MORTISE") stop(`the strategy counts ${s.params?.symbol}, not MORTISE`);
 if (s.network && String(s.network) !== String(CHAIN_ID)) stop(`the strategy reads chain ${s.network}`);
-const block = BigInt(p.snapshot);
+// The file name carries the block it was built at; that block, not the proposal's own snapshot, is what was counted.
+const file = String(s.params?.strategy ?? "");
+const named = /^scores-([0-9]{1,15})\.json$/.exec(file);
+if (!named) stop(`the strategy file is ${file}, not scores-<block>.json`);
+const block = BigInt(named[1]);
+
+let got;
+try {
+  got = await fetch(`${SCORES_BASE}/${file}`, { headers: { "user-agent": AGENT } });
+} catch (e) {
+  stop(`cannot reach the holder file: ${e.message}`);
+}
+if (!got.ok) stop(`the holder file answered HTTP ${got.status}`);
+const scored = await got.json();
+if (!Array.isArray(scored?.score)) stop("the holder file has no score list");
+const scores = new Map();
+let sum = 0n;
+for (const e of scored.score) {
+  if (!isAddress(e?.address ?? "")) stop(`the holder file has an entry that is not an address: ${e?.address}`);
+  if (!/^[0-9]+$/.test(String(e?.score))) stop(`${e.address}: the holder file score is not a whole number`);
+  const who = getAddress(e.address);
+  if (scores.has(who)) stop(`${who} appears twice in the holder file`);
+  scores.set(who, BigInt(e.score));
+  sum += BigInt(e.score);
+}
 
 const votes = [];
 for (let skip = 0; ; skip += PAGE) {
@@ -81,7 +114,11 @@ if (votes.length !== p.votes) stop(`read ${votes.length} votes, the hub counts $
 
 const client = createPublicClient({ transport: http(process.env.ALCHEMY_RPC, { batch: true, retryCount: 3 }) });
 if ((await client.getChainId()) !== CHAIN_ID) stop("the RPC is not Robinhood Chain");
-const ERC20 = parseAbi(["function balanceOf(address) view returns (uint256)", "function decimals() view returns (uint8)"]);
+const ERC20 = parseAbi([
+  "function balanceOf(address) view returns (uint256)",
+  "function decimals() view returns (uint8)",
+  "function totalSupply() view returns (uint256)",
+]);
 const REWARDS = parseAbi([
   "function pot() view returns (uint256)",
   "function LAUNCH() view returns (address)",
@@ -90,6 +127,8 @@ const REWARDS = parseAbi([
 const decimals = await client.readContract({ address: MORTISE, abi: ERC20, functionName: "decimals" });
 if (s.params?.decimals !== undefined && Number(s.params.decimals) !== Number(decimals))
   stop(`the strategy counts ${s.params.decimals} decimals, MORTISE has ${decimals}`);
+const supply = await client.readContract({ address: MORTISE, abi: ERC20, functionName: "totalSupply", blockNumber: block });
+if (sum !== supply) stop(`the holder file adds up to ${sum}, MORTISE's supply at block ${block} is ${supply}`);
 const launch = await client.readContract({ address: rewards, abi: REWARDS, functionName: "LAUNCH" });
 excluded.add(getAddress(launch));
 
@@ -107,6 +146,8 @@ for (const v of votes) {
     args: [voter],
     blockNumber: block,
   });
+  const inFile = scores.get(voter) ?? 0n;
+  if (inFile !== weight) stop(`${voter}: the holder file has ${inFile}, the chain has ${weight} at block ${block}`);
   const onChain = Number(formatUnits(weight, decimals));
   if (Math.abs(onChain - Number(v.vp)) > 1e-6 * Math.max(1, Number(v.vp)))
     stop(`${voter}: Snapshot counted ${v.vp}, the chain has ${onChain} at block ${block}`);
@@ -124,7 +165,9 @@ const t = build(proposal, entries);
 const result = {
   ...(PREVIEW ? { preview: true, state: p.state } : {}),
   proposal,
-  snapshotBlock: block.toString(),
+  scoresFile: file,
+  scoresBlock: block.toString(),
+  proposalSnapshotBlock: String(p.snapshot),
   end: p.end,
   rewards,
   root: t.root,
@@ -140,7 +183,7 @@ const result = {
 };
 writeFileSync(out, JSON.stringify(result, null, 2) + "\n", { mode: 0o644 });
 console.log(`vote ${proposal}: ${votes.length} votes, ${entries.length} paid, ${left.length} not paid`);
-console.log(`snapshot block ${block}, counted MORTISE ${formatUnits(t.total, decimals)}`);
+console.log(`holder file ${file} at block ${block}, counted MORTISE ${formatUnits(t.total, decimals)}`);
 console.log(`root ${t.root}`);
 console.log(`pot now ${formatEther(pot)} ETH`);
 for (const e of result.voters) console.log(`  ${e.voter} ${formatUnits(BigInt(e.weight), decimals)} MORTISE -> ${formatEther(BigInt(e.payoutAtPotNow))} ETH`);
