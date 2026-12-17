@@ -55,7 +55,9 @@ export interface Config {
 }
 
 /**
- * Reads the configuration from the environment:
+ * Reads the configuration from the environment. An agent that starts with no vault sets only MORTISE_HOME (and the RPC
+ * settings): a directory, readable by its user only, where the server keeps the agent's key and its vault (see
+ * home.ts). Otherwise:
  *   MORTISE_VAULT           the vault the agent works in (required)
  *   MORTISE_AGENT_KEY_FILE  a file holding the agent's private key, readable by its owner only (required for an
  *                           ECDSA agent)
@@ -113,7 +115,7 @@ export function rpcUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /** Reads a secret file, refusing one that other users can read or write. */
-function readPrivateFile(path: string, name: string): string {
+export function readPrivateFile(path: string, name: string): string {
   const st = statSync(path);
   if (!st.isFile()) throw new Error(`${name} is not a regular file`);
   if ((st.mode & 0o077) !== 0) throw new Error(`${name} is readable or writable by other users; run chmod 600 on it`);
@@ -261,3 +263,12 @@ async function quantumStart(k: Awaited<ReturnType<typeof quantumKey>>, client: P
 }
 
 export type Connection = Awaited<ReturnType<typeof connect>>;
+
+// Everything that sends from the agent's key waits its turn here, work tools and owner tools alike, so two
+// transactions never pick the same nonce.
+const turns = new WeakMap<object, Promise<unknown>>();
+export function inTurn<T>(c: object, fn: () => Promise<T>): Promise<T> {
+  const next = (turns.get(c) ?? Promise.resolve()).then(fn);
+  turns.set(c, next.catch(() => undefined));
+  return next;
+}

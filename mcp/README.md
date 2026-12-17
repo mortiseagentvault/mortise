@@ -3,8 +3,12 @@
 A [Model Context Protocol](https://modelcontextprotocol.io) server that lets an AI agent work inside one
 [Mortise](../README.md) vault on Robinhood Chain. Every action goes through the vault's Gate, which
 enforces the owner's limits on-chain: the agent's expiry, the adapters and markets it may use, its
-spending caps and the price floors. The server adds no permissions of its own and can do nothing the
-Gate would refuse.
+spending caps and the price floors. The work tools add no permissions of their own and can do nothing
+the Gate would refuse; on a self-run vault the owner tools act as the root, under its timelock.
+
+An agent can set itself up with the server alone: with one setting, `MORTISE_HOME`, it makes its own key,
+asks its owner for a vault with a signed link and finds the vault once the owner has made it, or creates and
+runs a vault of its own guarded by a human's wallet. See [Setup with MORTISE_HOME](#setup-with-mortise_home).
 
 ## Tools
 
@@ -25,6 +29,7 @@ Gate would refuse.
 | `mortise_call_adapters` | The call adapters the agent may use, with each listed function, its limits, whether the vault turned it on and when it may run next |
 | `mortise_creator_fees` | For a Pons v3 launch: what waits for the vault in the Pons fee escrow, the claim adapter, and the call steps that claim every credit |
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
+| `mortise_request_change` | A link for the owner, signed with the agent's key, asking for adapters, markets, caps and price floors (agents with a wallet key in an owner's vault) |
 
 Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero
 Slipstream, 1inch, Pons and Flap; Uniswap v3 and v4 and Aero positions; Morpho Blue (supply, and
@@ -56,7 +61,60 @@ receive: give the agent a cap sized for its payments.
 The server needs Node.js 20 or later. It is published as one bundled file with no runtime dependencies;
 the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
 
-## Setup
+## Setup with MORTISE_HOME
+
+```json
+{
+  "mcpServers": {
+    "mortise": {
+      "command": "npx",
+      "args": ["-y", "@mortiseagentvault/mcp@1.0.0"],
+      "env": { "MORTISE_HOME": "/home/you/.mortise" }
+    }
+  }
+}
+```
+
+`MORTISE_HOME` is a folder, mode 700, where the server keeps the agent's key (`agent.key`, mode 600) and its
+vault (`home.json`). With no vault yet the server starts with setup tools; once the agent has its vault they
+give way to the work tools, and later starts go straight to work.
+
+| Setup tool | What it does |
+| --- | --- |
+| `mortise_setup_keys` | Makes the agent's key and returns its address; called again, returns the same address and replaces nothing |
+| `mortise_request_vault` | A link to the Mortise app, signed with the agent's key, asking the owner for a vault with one adapter, a cap, a lease and, when known, the owner's wallet |
+| `mortise_find_vault` | Finds the vault the owner made from the link: a lease with the number derived from the link's secret, made for this key while the link was open, in a vault whose root is the owner's wallet |
+| `mortise_create_vault` | Creates a self-run vault whose root the agent holds (below) |
+
+### A self-run vault
+
+For work where no owner is at hand to sign, `mortise_create_vault` creates a Lock v2 vault whose root the agent
+holds: a wallet key (`root.key`) and a post-quantum phrase (`quantum.phrase`), both mode 600 in the folder and
+never shown. A human's wallet becomes the vault's guardian (it can replace the root's keys after the recovery
+delay), a pause watcher, and the one destination funds may go to at once. The vault's timelock goes on last:
+from then on every change that widens the agent's room waits `timelockDays` (14 to 30), which is always longer
+than the recovery delay (7 days or more). The first call returns the plan and the ETH the agent's key needs; a
+second call with `confirm: true` creates the vault, and after an interruption the same call continues where it
+stopped.
+
+On a self-run vault the server adds the owner tools:
+
+| Owner tool | What it does |
+| --- | --- |
+| `mortise_limits` | Sets and removes caps, sets price floors, renews the agent's key in the Gate until 365 days after the renewal is scheduled |
+| `mortise_plug` | Adds adapters with their markets, caps and floors, or takes adapters away |
+| `mortise_schedule` | Lists the changes this server scheduled (waiting, ready, expired or gone), runs a ready one, schedules an expired one again, cancels one, or cancels every change the timelock holds |
+| `mortise_tank` | Shows the gas tank that pays the vault's root operations, fills it from the agent's key, sends what it holds to the human, sets its limits |
+| `mortise_withdraw` | Sends ETH or a token from the vault to the human's wallet |
+| `mortise_root_call` | Reads or calls any function of a Mortise contract as the vault's root: guardians and recovery, watchers and circuit breakers, the Bellwether level, strategy modules, sub-vaults, leases and call adapters for other agents, open markets, pausing, tank and exit tank settings, token approvals. Without a function it lists the contract's functions |
+
+A change that tightens (a lower cap in the same period, a removed cap, a higher floor, an adapter taken away)
+runs at once; one that widens is scheduled, and runs with `mortise_schedule` after the delay. When one call
+does both, the tightening runs at once and the rest is scheduled in the same operation. `mortise_root_call` follows the same rules, as Lock v2 and the timelock judge each call; the vault's own keys change through the human's recovery. Every transaction
+from the agent's key, work and owner tools alike, waits its turn, so two never pick the same nonce.
+`MORTISE_OWNER_TOOLS=off` starts the server without the owner tools.
+
+## Setup by hand
 
 1. The owner adds the agent's address to the vault with `gate.setAgent` and grants adapters, markets and
    caps (see the [SDK](../sdk/README.md)).
@@ -86,11 +144,13 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
 
 | Variable | |
 | --- | --- |
-| `MORTISE_VAULT` | The vault's address (required) |
-| `MORTISE_AGENT_KEY_FILE` | File holding the agent's private key, mode 600 (required) |
+| `MORTISE_HOME` | Folder where the server keeps the agent's key and vault, mode 700 (instead of `MORTISE_VAULT`, `MORTISE_AGENT_KEY_FILE`, `MORTISE_LEASE` and the quantum settings) |
+| `MORTISE_VAULT` | The vault's address (required without `MORTISE_HOME`) |
+| `MORTISE_AGENT_KEY_FILE` | File holding the agent's private key, mode 600 (required without `MORTISE_HOME`) |
 | `MORTISE_RPC_URL_FILE` | File holding an RPC URL that carries an API key, mode 600 (optional) |
 | `MORTISE_RPC_URL` | RPC URL (optional; defaults to the public Robinhood Chain RPC) |
 | `MORTISE_LEASE` | An agent lease whose operator the key is (optional): the agent acts through the lease |
+| `MORTISE_OWNER_TOOLS` | `off` leaves the owner tools of a self-run vault out (optional) |
 | `MORTISE_X402_KEY_DIR` | Where one-time x402 payer keys are kept, mode 700, on Linux or macOS (optional; needed for `payer: "key"`). Back it up: a payment the seller did not collect comes back only with its key. After restoring a backup, wait a day before paying or refunding from the restored keys, so no payment newer than the backup is still open |
 
 ### An agent on a lease

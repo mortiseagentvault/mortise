@@ -239,20 +239,27 @@ Every module, with its market and address, is in the
 
 ## For agents
 
-The MCP server gives an AI agent the vault's tools and holds only the agent's own key. It refuses to start with
-a root or guardian key, reads the agent's limits and simulates every action before it sends it.
+The MCP server gives an AI agent the vault's tools. An agent sets itself up with one setting, `MORTISE_HOME`: it
+makes its own key, asks its owner for a vault with a link the owner signs in the app, finds the vault once it is
+made and works inside the owner's limits. The server refuses a root or guardian key as the agent's work key, reads the
+agent's limits and simulates every action before it sends it.
 
 ```json
 {
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp"],
-      "env": { "MORTISE_VAULT": "0xYourVault", "MORTISE_AGENT_KEY_FILE": "/path/to/agent.key" }
+      "args": ["-y", "@mortiseagentvault/mcp@1.0.0"],
+      "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }
 }
 ```
+
+For work where no owner is at hand to sign, an agent can create and run its own vault: it holds the root, a
+human's wallet is the guardian, the pause watcher and the one destination for funds, and a timelock makes every
+change that widens the agent's room wait longer than the guardian's recovery. See
+[Self-run vaults](https://docs.mortiseagentvault.xyz/agents/self-run/).
 
 To run the agent with a post-quantum key, make its keys on the machine it runs on:
 
@@ -273,7 +280,7 @@ npm install @mortiseagentvault/sdk viem
 | Package | For |
 |---|---|
 | [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; vaults born locked with HSS signing from a backup phrase, gas tanks and quantum agents; Lock v2 vaults with HSS, SLH-DSA or both, their key changes and their v2 tanks; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, call adapters for protocol keepers and Pons v3 creator fee vaults, simulation and execution |
-| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that reads the agent's limits and the vault, Lock v2 schemes and pending key changes included, simulates actions and sends them through the Gate, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent |
+| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that sets an agent up by itself (its key, a signed vault request, the vault found, or a self-run vault with owner tools under a timelock), reads the agent's limits and the vault, Lock v2 schemes and pending key changes included, simulates actions and sends them through the Gate, asks the owner for more with a signed link, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent |
 
 Both packages are published as bundles with no runtime dependencies. Root user operations go through an
 ERC-4337 bundler for EntryPoint v0.7 (Alchemy's serves Robinhood Chain) or straight to the EntryPoint from an
@@ -658,6 +665,9 @@ npm run check:packages
 | `sdk/test/review.test.ts` | The owner checks: a recovery delay that must outlast the timelock's, a cap whose new period resets what was used, and on a fork access to the retired adapters found and taken away, a keeper cut off from its vault and its module in one operation that runs at once under the timelock, a V2 lease whose module stays on, and lease versions told apart by their factory |
 | `sdk/test/aave.test.ts` | Aave borrowing and the Aave adapter kept apart on one vault, on a fork against Kaskad: the adapter not given to an actor while the vault owes the pool or has a credit delegation open there, directly, through the vault's own execute, as a sub-vault or scheduled on the timelock, and given once the delegation is taken back to zero; a grant and a new debt never in one operation, now or scheduled; no borrow, packed borrow, flash loan left as a debt or credit delegation while an actor may use the adapter, also for a sub-vault through `subVaults.exec`; a flash loan repaid in the same call, the same function on another contract and a borrow for another account let through; a scheduled borrow read after the access taken away in the same operation; a call adapter function that borrows or changes collateral on the pool never turned on, judged as the operation leaves it, and one turned on before stopping a borrow until it is turned off; the borrow sent once the access is taken away in the same operation |
 | `sdk/test/schedule.test.ts` | Root calls read back with no chain: every kind decodes to what was encoded, a scheduled module removal of a type outside 1 to 4 refused on its own, inside an execute, one schedule down, or on a Mortise timelock installed in the same operation, unreadable or too deeply nested schedules refused only when strict; the Aave check reading nothing for a call that grants nothing and opens no debt, revokes and zero credit delegations included, and refusing nested calls it cannot read: the vault's own execute more than three deep or in delegatecall mode, a sub-vault batch that does not decode, scheduled data that is not a root call, a call through the vault's Safe module or transaction path |
+| `sdk/test/request.test.ts` | Vault and change requests with no chain: a signed link read back to the same request and signer, the canonical text, a tampered link recovering another signer, expired, future and malformed links refused, every field checked (the owner is not the agent, duplicate caps and floors, the zero address read as ETH), the market kinds, and lease numbers inside their range and different per vault |
+| `sdk/test/selfrun.test.ts` | A vault whose root an agent holds, on a fork: set up before the 14-day timelock with a human guardian, pause watcher and destination; a recovery delay under 7 days refused; tightening, sending to the human and the human's pause at once; widening, other recipients and Bellwether changes refused unless scheduled, and a scheduled cap widening run after 14 days; an attacker with every agent key losing to the guardian's recovery, each old key refused and the schedule cancelled |
+| `mcp/test/selfrun.test.ts` | The server creating and running its own vault over stdio: refused settings (a recovery not shorter than the timelock, a contract as the human), the plan first, the vault with its guardian, watcher, destination and timelock, work inside the cap, a tightening at once and a widening scheduled, run after the delay, a mixed change split, an expired schedule set again, the agent renewed, an adapter removed at once and re-adding it scheduled and cancelled, funds to the human, the tank filled, any root call listed, read, tightening at once and widening scheduled, every schedule cancelled, the tank's limits scheduled and its ETH sent to the human, a restart keeping the owner tools, `MORTISE_OWNER_TOOLS=off`, no `mortise_request_change`, and no key or phrase in any output |
 | `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed, the added adapters, an x402 payment through the escrow, an operator acting through its agent lease until the renewals stop, call adapter functions run by signature and checked against the adapter's list before anything is signed, a lease address in the wrong letter case named as such |
 | `mcp/test/actions.test.ts` | The call action's typed values encoded exactly as the signature takes them, and values that do not fit refused; 1inch through `OneInchAdapterV2` with its `swap` call only, and Sushi no longer an action; addresses in the wrong letter case refused |
 | `mcp/test/quantum.test.ts` | The server as a co-signed quantum agent: created on first start, acting through its relayer inside its limits, a refused call spending no index, refusing to start without the key's record unless restoring, a restore numbered on chain, a relayer key that is not the co-signer or is a root key refused |

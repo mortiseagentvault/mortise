@@ -3,6 +3,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { configFromEnv, connect, rpcUrlFromEnv } from "./config.ts";
 import { createServer } from "./server.ts";
 import { describeSetup, quantumNew } from "./setup.ts";
+import { createSetupServer, homeWorkEnv, ownerToolsOn } from "./home.ts";
+import { addOwnerTools } from "./owner.ts";
 
 // The RPC URL may carry an API key; it never appears in anything this server prints or returns.
 const hideRpc = (rpcUrl: string) => (s: string) => s.split(rpcUrl).join("<rpc>").replace(/(\/v2\/)[A-Za-z0-9_-]+/g, "$1<hidden>");
@@ -19,7 +21,30 @@ async function main() {
     }
     return;
   }
-  const cfg = configFromEnv();
+  let env = process.env;
+  let human: `0x${string}` | undefined;
+  if (env.MORTISE_HOME) {
+    if (env.MORTISE_VAULT || env.MORTISE_AGENT_KEY_FILE || env.MORTISE_LEASE || env.MORTISE_QUANTUM_PHRASE_FILE) {
+      throw new Error("MORTISE_HOME keeps the agent's key and vault itself: leave out MORTISE_VAULT, MORTISE_AGENT_KEY_FILE, MORTISE_LEASE and the quantum settings");
+    }
+    const rpcUrl = rpcUrlFromEnv(env);
+    let work;
+    try {
+      work = homeWorkEnv(env);
+    } catch (err) {
+      throw new Error(hideRpc(rpcUrl)(err instanceof Error ? err.message : String(err)));
+    }
+    if (!work) {
+      // No vault yet: the setup tools make the key, ask the owner for a vault, and find it.
+      const server = createSetupServer(env, rpcUrl, hideRpc(rpcUrl));
+      await server.connect(new StdioServerTransport());
+      console.error(`mortise-mcp: setup mode in ${env.MORTISE_HOME}`);
+      return;
+    }
+    env = work.env;
+    human = work.human;
+  }
+  const cfg = configFromEnv(env);
   const hide = hideRpc(cfg.rpcUrl);
   let connection;
   try {
@@ -27,7 +52,9 @@ async function main() {
   } catch (err) {
     throw new Error(hide(err instanceof Error ? err.message : String(err)));
   }
-  const server = createServer(connection, hide);
+  const server = createServer(connection, hide, { selfRun: human !== undefined });
+  // A self-run vault: the agent holds the root, and its owner tools are on unless MORTISE_OWNER_TOOLS=off.
+  if (human && ownerToolsOn(process.env)) addOwnerTools(server, connection, process.env.MORTISE_HOME!, human, hide);
   await server.connect(new StdioServerTransport());
   // stdout carries the protocol; diagnostics go to stderr.
   console.error(`mortise-mcp: agent ${connection.agent} in vault ${connection.vault}`);

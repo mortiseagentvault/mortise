@@ -153,6 +153,41 @@ lowest number no lease of the vault and operator uses, and `leaseSetup` refuses 
 the Gate names it, and a lease that has ended. Keep the chain object as `leaseChain` returns it: its kill value is
 not copied by spreading or cloning it.
 
+## Agent requests
+
+An agent with a wallet key asks its owner for a vault, or for more room in one, with a link to the Mortise app
+signed by its key (EIP-191 over the request's canonical JSON). The app checks the signature and shows the owner
+every address and amount before the wallet signs. A link expires after 7 days (`REQUEST_MAX_AGE`).
+
+```ts
+import { requestSecret, signRequest, requestLink, readRequest, findRequestVaults, mortise, ETH } from "@mortiseagentvault/sdk";
+
+const secret = requestSecret(); // keep it with the agent: it is how the agent finds its vault
+const issuedAt = Math.floor(Date.now() / 1000);
+const link = requestLink(await signRequest(agent, {
+  v: 1, kind: "vault", chainId: 4663, agent: agent.address, issuedAt,
+  lease: { step: 86_400, ahead: 604_800, secret },
+  owner: OWNER_WALLET, // the agent then takes only a vault whose root is this wallet alone
+  plug: { adapter: mortise.weth, cap: { token: "ETH", amount: "0.05", days: 1 } },
+  bellwether: 2, signer: false, note: "Wraps ETH for its jobs",
+}));
+
+// Once the owner made the vault from the link:
+const [found] = await findRequestVaults(client, agent.address, [{ secret, issuedAt, owner: OWNER_WALLET }]);
+// found.vault, found.lease: the agent acts through the lease.
+
+// The app's side: who signed, after every check.
+const { request, signer } = await readRequest(new URL(link).hash, Math.floor(Date.now() / 1000));
+```
+
+The lease the app makes for a vault request takes the number `requestLeaseNumber(secret, vault)`, so
+`findRequestVaults` takes only a lease made from this request: for the agent's key, inside the request's window,
+named by the vault's Gate and not ended, in a vault a Mortise factory made. A change request (`kind: "change"`)
+asks for up to 4 adapters with their markets, caps and price floors in a vault that names the agent. Tokens are
+written as `"ETH"` or an address, amounts in whole units. `requestPlugCalls` turns a request's adapter into the
+Gate calls the app makes for it, the same calls call for call, with `requestCapCall`, `requestFloorCall` and
+`removeCapCall` for single settings.
+
 ## Call adapters
 
 A call adapter (`MortiseCallAdapterV2`, made by `MortiseCallAdapterFactoryV2`) lets an agent call a fixed list of functions on other contracts, for

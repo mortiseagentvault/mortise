@@ -212,6 +212,13 @@ export async function isMortiseLease(client: PublicClient, lease: Address, o: { 
   return false;
 }
 
+/** The leases a Mortise lease factory (the V2 one by default) made for `operator`, oldest first. */
+export async function leasesOfOperator(client: PublicClient, operator: Address, o: { factory?: Address; fromBlock?: bigint } = {}) {
+  const factory = o.factory ?? mortise.agentLeasesV2;
+  const logs = await leaseLogs(client, factory, { operator }, o.fromBlock ?? factoryBlock(factory));
+  return logs.map((l) => ({ lease: l.args.lease!, vault: l.args.vault!, number: l.args.number!, blockNumber: l.blockNumber, transactionHash: l.transactionHash }));
+}
+
 /**
  * The lowest lease number (1 or more) that no lease of this vault and operator uses. Anyone may create a lease, so the
  * first free number is taken rather than one above the highest: a lease with a huge number cannot push it out of reach.

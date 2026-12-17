@@ -61,7 +61,8 @@ import {
 } from "@mortiseagentvault/sdk";
 import { generatePrivateKey } from "viem/accounts";
 import { actionSchema, address, callStepOf, toAction, type ActionInput } from "./actions.ts";
-import type { Connection } from "./config.ts";
+import { inTurn, type Connection } from "./config.ts";
+import { changeRequest, changeRequestInput } from "./requests.ts";
 
 const adapters = {
   uniswapV3: mortise.uniswapV3,
@@ -112,8 +113,16 @@ const resendUntil = (arrived: number) => arrived + WRITE_BUDGET_MS - 8_000;
 const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
-export function createServer(c: Connection, hide: (s: string) => string) {
-  const server = new McpServer({ name: "mortise", version: "0.8.0" });
+export const SERVER_INFO = { name: "mortise", version: "1.0.0" };
+
+export function createServer(c: Connection, hide: (s: string) => string, o: { selfRun?: boolean } = {}) {
+  const server = new McpServer({ ...SERVER_INFO });
+  addWorkTools(server, c, hide, o);
+  return server;
+}
+
+/** The tools of an agent that works in its vault, added to `server`. */
+export function addWorkTools(server: McpServer, c: Connection, hide: (s: string) => string, o: { selfRun?: boolean } = {}) {
 
   // An ECDSA agent sends from its own key, through its lease when it has one. A quantum agent signs with its
   // hash-based key and its relayer sends.
@@ -155,8 +164,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
   // A write runs within one budget, sending and confirming together, so the host never gives up first. Before
   // the transaction is signed and broadcast, a timeout stops the send itself, so "nothing was sent" is true.
   // Once it is out, the answer is its hash (confirmed, pending or unknown), never an invitation to resend.
-  // Writes run one at a time, so two of them never pick the same nonce.
-  let writes: Promise<unknown> = Promise.resolve();
+  // Writes run one at a time, the owner tools' root operations included, so two of them never pick the same nonce.
   // `then` runs after a confirmed send, within what is left of the budget; its result joins the answer.
   // `info` joins every answer given once the transaction may be out, whatever its fate.
   const act = (
@@ -167,9 +175,7 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     // Time counts from arrival, queue included: the host's clock started then.
     arrived = Date.now(),
   ) => {
-    const run = writes.then(() => actNow(fn, arrived, signal, then, info));
-    writes = run.catch(() => undefined);
-    return run;
+    return inTurn(c, () => actNow(fn, arrived, signal, then, info));
   };
   // Payments from and refunds of payer keys run one at a time, each to its end even when its tool call gave up, so
   // two of them never check and record the same key at once.
@@ -753,7 +759,29 @@ export function createServer(c: Connection, hide: (s: string) => string) {
     () => run(() => quantumSignal(c.client, c.vault)),
   );
 
-  return server;
+  // Only a key can sign a request: a quantum agent's address is a contract. On a self-run vault the agent holds the
+  // root and changes its limits with the owner tools, so it has no owner to ask.
+  if (!c.quantum && !o.selfRun) {
+    server.registerTool(
+      "mortise_request_change",
+      {
+        title: "Ask the owner for more",
+        description:
+          "Makes a link for the vault's owner to open in the Mortise app: adapters this agent may use, with their markets, caps and price floors. The app shows the exact changes and the owner signs them with their wallet and post-quantum key; nothing changes until then. Use it when the agent needs an adapter, a market, a higher cap or a floor it does not have. The link is signed with this agent's key and expires after 7 days. Check the result later with mortise_permissions.",
+        inputSchema: changeRequestInput,
+      },
+      (input) =>
+        run(async () => {
+          const r = await changeRequest(c.wallet.account, c.vault, c.agent, input as never);
+          return {
+            link: r.link,
+            expiresAt: r.expiresAt,
+            request: r.request,
+            forTheOwner: "Open this link on a computer with the vault's root wallet. Check each change, then sign. If the vault has a timelock, the app schedules the change instead and it runs after the delay.",
+          };
+        }),
+    );
+  }
 }
 
 /** A short reason: the contract error by name when it is one, otherwise the error's own short message. */
