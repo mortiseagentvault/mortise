@@ -19,6 +19,9 @@ import {
   leaseSetup,
   mortiseErrorName,
   nextLeaseNumber,
+  checkPonsSplit,
+  gateAbi,
+  mortise,
   ponsAssets,
   ponsClaimSpecs,
   ponsClaimSteps,
@@ -27,9 +30,13 @@ import {
   ponsLaunch,
   ponsMoveFees,
   ponsSetBuyback,
+  ponsSplitAmounts,
+  ponsSplitRun,
+  ponsSplitSetup,
   ponsV3,
   predictCallAdapter,
   renewLease,
+  reviewLockV2Call,
   revertData,
   sendActions,
   sendUserOpDirect,
@@ -84,6 +91,19 @@ test("the claim steps cover every credit above zero, at its index in the list", 
   assert.equal(ponsSetBuyback(ETH_LAUNCH, true).data!.slice(0, 10), toFunctionSelector("setBuybackEnabled(address,bool)"));
 });
 
+test("a split needs distinct parts with whole shares adding up to 10,000 basis points", () => {
+  const a = "0x00000000000000000000000000000000000000a1" as Address;
+  const b = "0x00000000000000000000000000000000000000b2" as Address;
+  checkPonsSplit([{ to: a, bps: 6000 }, { to: b, bps: 4000 }]);
+  assert.throws(() => checkPonsSplit([]), /1 to 8 parts/);
+  assert.throws(() => checkPonsSplit([{ to: a, bps: 6000 }, { to: b, bps: 3000 }]), /9000 basis points/);
+  assert.throws(() => checkPonsSplit([{ to: a, bps: 5000 }, { to: a.toUpperCase().replace("0X", "0x") as Address, bps: 5000 }]), /twice/);
+  assert.throws(() => checkPonsSplit([{ to: a, bps: 5000.5 }, { to: b, bps: 4999.5 }]), /whole, positive/);
+  assert.throws(() => checkPonsSplit([{ to: zeroAddress, bps: 10000 }]), /no address/);
+  // Rounded down: one wei over an even split stays in the vault.
+  assert.deepEqual(ponsSplitAmounts(parseEther("0.5") + 1n, [{ to: a, bps: 5000 }, { to: b, bps: 5000 }]), [parseEther("0.25"), parseEther("0.25")]);
+});
+
 let f: Awaited<ReturnType<typeof startFork>>;
 before(async () => {
   f = await startFork();
@@ -91,6 +111,7 @@ before(async () => {
 after(() => f?.stop());
 
 let vault: Address;
+let keeper: { lease: Address; adapter: Address };
 let ownerRoot: Root;
 let ownerSigner: RootKeySigner;
 const send = async (call: RootCall) => {
@@ -146,6 +167,7 @@ test("the creator moves the fees to a vault, and a keeper on a lease claims them
   await send({ kind: "execute", calls: [createCallAdapter(specs), ...calls, ...callAdapterSetup({ actor: lease, adapter, specs, enable: specs.map((_, i) => i) })] });
   assert.deepEqual((await callAdapterInfo(f.client, adapter, vault)).functions.map((x) => x.enabled), [true, true]);
   await renewLease(f.client, f.wallets[0]!, lease, await leaseLinks(f.client, lease, chain, 1));
+  keeper = { lease, adapter };
 
   const steps = ponsClaimSteps(launch, credits);
   assert.deepEqual(steps, [{ spec: 0, args: "0x" }]);
@@ -176,4 +198,55 @@ test("the root keeps the buyback switch and the recipient", async () => {
   const next = f.accounts[5]!.address;
   await send({ kind: "execute", calls: [ponsMoveFees(ETH_LAUNCH, next)] });
   assert.equal((await ponsLaunch(f.client, ETH_LAUNCH)).recipient, next);
+});
+
+test("the owner sets up a split in one root operation, and one keeper call claims and splits by shares", async () => {
+  const launch = await ponsLaunch(f.client, ETH_LAUNCH);
+  const assets = ponsAssets(launch);
+  const caps = [
+    { asset: zeroAddress, limit: parseEther("0.3") },
+    { asset: ETH_LAUNCH, limit: parseEther("1000") },
+  ];
+  const setup = await ponsSplitSetup(f.client, { vault, actor: keeper.lease, launch, create: 3, caps });
+  assert.equal(setup.children.length, 3);
+  // On a Lock v2 vault every call here is a known change: allowed and not tainting.
+  assert.deepEqual(reviewLockV2Call(vault, { kind: "execute", calls: setup.calls }), { allowed: true, taints: false });
+  await send({ kind: "execute", calls: setup.calls });
+  for (const child of setup.children) {
+    assert.equal(await f.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "liveParent", args: [child] }), vault);
+  }
+  // A second setup finds the next free salts and does not install the module again.
+  const again = await ponsSplitSetup(f.client, { vault, actor: keeper.lease, launch, create: 1, existing: setup.children, caps });
+  assert.equal(again.children.length, 4);
+  assert.ok(!setup.children.includes(again.children[3]!));
+  assert.ok(again.calls.every((c) => c.to.toLowerCase() !== vault.toLowerCase()));
+  await assert.rejects(ponsSplitSetup(f.client, { vault, actor: keeper.lease, launch, create: 0, existing: [f.accounts[6]!.address], caps }), /not a linked sub-vault/);
+
+  const parts = [
+    { to: setup.children[0]!, bps: 5000 },
+    { to: setup.children[1]!, bps: 3000 },
+    { to: setup.children[2]!, bps: 2000 },
+  ];
+  // Nothing waits: no actions.
+  assert.deepEqual((await ponsSplitRun(f.client, { vault, actor: keeper.lease, adapter: keeper.adapter, launch, parts })).actions, []);
+
+  // A 0.5 ETH credit: the cap left is 0.3, so 0.3 is split and 0.2 stays in the vault.
+  await asFrom(HOOK, ponsV3.feeEscrow, encodeFunctionData({ abi: parseAbi(["function credit(address) payable"]), functionName: "credit", args: [vault] }), parseEther("0.5"));
+  const run = await ponsSplitRun(f.client, { vault, actor: keeper.lease, adapter: keeper.adapter, launch, parts });
+  assert.deepEqual(run.split, [{ asset: zeroAddress, claimed: parseEther("0.5"), split: parseEther("0.3"), amounts: [parseEther("0.15"), parseEther("0.09"), parseEther("0.06")] }]);
+  const before = await f.client.getBalance({ address: vault });
+  await actionReceipt(f.client, await sendActions(f.client, f.wallets[3]!, vault, run.actions, { lease: keeper.lease }));
+  assert.deepEqual(await Promise.all(setup.children.map((c) => f.client.getBalance({ address: c }))), [parseEther("0.15"), parseEther("0.09"), parseEther("0.06")]);
+  assert.equal(await f.client.getBalance({ address: vault }), before + parseEther("0.2"));
+
+  // A part that is not a sub-vault of this vault is refused before anything is built.
+  await assert.rejects(ponsSplitRun(f.client, { vault, actor: keeper.lease, adapter: keeper.adapter, launch, parts: [{ to: f.accounts[6]!.address, bps: 10000 }] }), /not a linked sub-vault/);
+  // An actor without the family adapter is refused too.
+  await assert.rejects(ponsSplitRun(f.client, { vault, actor: f.accounts[6]!.address, adapter: keeper.adapter, launch, parts }), /may not use the family transfer adapter/);
+
+  // The window is used up: the next credit is claimed and nothing is split.
+  await asFrom(HOOK, ponsV3.feeEscrow, encodeFunctionData({ abi: parseAbi(["function credit(address) payable"]), functionName: "credit", args: [vault] }), parseEther("0.1"));
+  const full = await ponsSplitRun(f.client, { vault, actor: keeper.lease, adapter: keeper.adapter, launch, parts });
+  assert.equal(full.actions.length, 1);
+  assert.equal(full.split[0]!.split, 0n);
 });

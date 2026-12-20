@@ -49,6 +49,7 @@ import {
   ponsClaimSteps,
   ponsCredits,
   ponsLaunch,
+  ponsSplitRun,
   predictCallAdapter,
   robinhoodUsdg,
   markets,
@@ -113,7 +114,7 @@ const resendUntil = (arrived: number) => arrived + WRITE_BUDGET_MS - 8_000;
 const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
-export const SERVER_INFO = { name: "mortise", version: "1.0.0" };
+export const SERVER_INFO = { name: "mortise", version: "1.1.0" };
 
 export function createServer(c: Connection, hide: (s: string) => string, o: { selfRun?: boolean } = {}) {
   const server = new McpServer({ ...SERVER_INFO });
@@ -491,16 +492,40 @@ export function addWorkTools(server: McpServer, c: Connection, hide: (s: string)
       }),
   );
 
+  const splitOf = async (launch: Awaited<ReturnType<typeof ponsLaunch>>, adapter: Address, enabled: number[], parts: { to: Address; bps: number }[]) => {
+    const r = await ponsSplitRun(c.client, { vault: c.vault, actor: c.agent, adapter, launch, parts, enabled });
+    const assets = ponsAssets(launch);
+    const steps = r.steps;
+    return {
+      splitActions:
+        r.actions.length === 0
+          ? []
+          : [
+              { kind: "call", adapter, steps: steps.map((s) => ({ spec: s.spec, signature: s.spec === 0 ? "claim()" : "claimToken(address)", values: s.spec === 0 ? [] : [assets[s.spec]] })) },
+              ...r.split.flatMap((x) => parts.flatMap((p, i) => (x.amounts[i]! > 0n ? [{ kind: "familyTransfer", token: x.asset, to: p.to, amount: x.amounts[i]!.toString() }] : []))),
+            ],
+      splitAmounts: r.split.map((x) => ({ asset: x.asset, claimed: x.claimed, split: x.split, parts: parts.map((p, i) => ({ to: p.to, amount: x.amounts[i]! })) })),
+    };
+  };
+
   server.registerTool(
     "mortise_creator_fees",
     {
       title: "Pons v3 creator fees",
       description:
-        "For a Pons v3 launch: who receives its creator fees, what waits for this vault in the Pons fee escrow per asset (ETH as address zero, the launch token and, for a launch quoted in an ERC-20, the quote token; the escrow keeps one credit per address and asset, across every launch), the claim adapter the owner sets up for the launch, and the call steps that claim every credit above zero. When agentMayUseAdapter is true, steps holds only the claims the vault turned on, ready to run as one mortise_execute action: kind 'call', this adapter, these steps as they are; notEnabled names the assets whose claim the owner has not turned on. When it is false, the owner has not given this agent the adapter and steps cannot run yet. An empty steps list with agentMayUseAdapter true means the vault has no credit to claim. Claims pay the vault only.",
-      inputSchema: { token: address.describe("the launch token on Pons v3") },
+        "For a Pons v3 launch: who receives its creator fees, what waits for this vault in the Pons fee escrow per asset (ETH as address zero, the launch token and, for a launch quoted in an ERC-20, the quote token; the escrow keeps one credit per address and asset, across every launch), the claim adapter the owner sets up for the launch, and the call steps that claim every credit above zero. When agentMayUseAdapter is true, steps holds only the claims the vault turned on, ready to run as one mortise_execute action: kind 'call', this adapter, these steps as they are; notEnabled names the assets whose claim the owner has not turned on. When it is false, the owner has not given this agent the adapter and steps cannot run yet. An empty steps list with agentMayUseAdapter true means the vault has no credit to claim. Claims pay the vault only. With split (the keeper's own shares, kept in its settings; the vault's Gate bounds only the destination, this vault's linked sub-vaults, and the cap per asset and period, which this agent's other moves of that asset use too), splitActions is the whole run as mortise_execute actions in order: the claims, then one familyTransfer per sub-vault and asset, each its share of what is claimed, limited to the cap left in the current window and to assets the owner allowed for the family adapter; the rest stays in the vault. splitAmounts gives the numbers. Send splitActions as they are, in one mortise_execute call. splitActions is empty when nothing waits or the agent may not use the claim adapter; the tool fails if the owner has not given this agent the family adapter or a part is not a linked sub-vault.",
+      inputSchema: {
+        token: address.describe("the launch token on Pons v3"),
+        split: z
+          .array(z.object({ to: address.describe("a sub-vault of this vault"), bps: z.number().int().min(1).max(10_000).describe("its share in basis points") }))
+          .min(1)
+          .max(8)
+          .optional()
+          .describe("the keeper's split: shares add up to 10000"),
+      },
       annotations: { readOnlyHint: true },
     },
-    ({ token }) =>
+    ({ token, split }) =>
       run(async () => {
         const launch = await ponsLaunch(c.client, token as Address);
         const assets = ponsAssets(launch);
@@ -521,6 +546,7 @@ export function addWorkTools(server: McpServer, c: Connection, hide: (s: string)
           agentMayUseAdapter: usable,
           steps: steps.map((s) => ({ spec: s.spec, signature: s.spec === 0 ? "claim()" : "claimToken(address)", values: s.spec === 0 ? [] : [assets[s.spec]] })),
           notEnabled: enabled ? all.filter((s) => !enabled.has(s.spec)).map((s) => assets[s.spec]) : [],
+          ...(split ? (usable ? await splitOf(launch, adapter, [...enabled!], split as { to: Address; bps: number }[]) : { splitActions: [], splitAmounts: [] }) : {}),
         };
       }),
   );

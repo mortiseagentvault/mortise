@@ -35,6 +35,7 @@ import {
   ponsFeeEscrowAbi,
   ponsLaunch,
   ponsMoveFees,
+  ponsSplitSetup,
   ponsV3,
   predictCallAdapter,
   renewLease,
@@ -175,6 +176,7 @@ test("an agent works through the tools, inside its limits", async () => {
       "mortise_pay_x402",
       "mortise_permissions",
       "mortise_quantum_signal",
+      "mortise_request_change",
       "mortise_simulate",
       "mortise_trigger",
       "mortise_vault",
@@ -792,6 +794,39 @@ test("mortise_creator_fees gives the claim steps for a Pons v3 launch whose fees
     assert.equal(await f.client.getBalance({ address: vault }), before + parseEther("0.002"), "the claim paid the vault its whole credit");
     const empty = await call(client, "mortise_creator_fees", { token });
     assert.deepEqual(empty.value.steps, []);
+
+    // The owner sets up a split to two sub-vaults with a 0.003 ETH daily cap; the agent claims and splits in one call.
+    // A new period starts a fresh window: earlier tests spent from the agent's one-day ETH cap.
+    const setup = await ponsSplitSetup(f.client, { vault, actor: agent.address, launch, create: 2, caps: [{ asset: zeroAddress, limit: parseEther("0.003") }], period: 2n * DAY });
+    await ownerOp(vault, ownerKey, { kind: "execute", calls: setup.calls });
+    const split = [
+      { to: setup.children[0]!, bps: 7000 },
+      { to: setup.children[1]!, bps: 3000 },
+    ];
+    assert.deepEqual((await call(client, "mortise_creator_fees", { token, split })).value.splitActions, []);
+    await asFrom(launch.hook, ponsV3.feeEscrow, credit, parseEther("0.004"));
+    const plan = await call(client, "mortise_creator_fees", { token, split });
+    assert.equal(plan.isError, false, plan.text);
+    assert.deepEqual(plan.value.splitActions, [
+      { kind: "call", adapter, steps: [{ spec: 0, signature: "claim()", values: [] }] },
+      { kind: "familyTransfer", token: zeroAddress, to: setup.children[0], amount: parseEther("0.0021").toString() },
+      { kind: "familyTransfer", token: zeroAddress, to: setup.children[1], amount: parseEther("0.0009").toString() },
+    ]);
+    const vaultBefore = await f.client.getBalance({ address: vault });
+    const ran = await call(client, "mortise_execute", { actions: plan.value.splitActions });
+    assert.equal(ran.isError, false, ran.text);
+    assert.equal(await f.client.getBalance({ address: setup.children[0]! }), parseEther("0.0021"));
+    assert.equal(await f.client.getBalance({ address: setup.children[1]! }), parseEther("0.0009"));
+    assert.equal(await f.client.getBalance({ address: vault }), vaultBefore + parseEther("0.001"), "the part over the cap stays in the vault");
+    // The window is used up: the next claim moves nothing. A move outside the family is refused by the family adapter.
+    await asFrom(launch.hook, ponsV3.feeEscrow, credit, parseEther("0.001"));
+    const full = await call(client, "mortise_creator_fees", { token, split });
+    assert.deepEqual(full.value.splitActions, [{ kind: "call", adapter, steps: [{ spec: 0, signature: "claim()", values: [] }] }]);
+    const refused = await call(client, "mortise_simulate", { actions: [{ kind: "familyTransfer", token: zeroAddress, to: agent.address, amount: "1" }] });
+    assert.match(refused.value.reason, /^NotFamily/);
+    const outsider = await call(client, "mortise_creator_fees", { token, split: [{ to: agent.address, bps: 10000 }] });
+    assert.equal(outsider.isError, true);
+    assert.match(outsider.text, /not a linked sub-vault/);
   } finally {
     await client.close();
   }

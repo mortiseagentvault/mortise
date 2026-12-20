@@ -267,6 +267,20 @@ const steps = ponsClaimSteps(launch, await ponsCredits(client, VAULT, ponsAssets
 if (steps.length) await executeActions(client, keeperWallet, VAULT, [actions.call(adapter, steps)], { lease: LEASE });
 ```
 
+To split the fees, `ponsSplitSetup` gives the owner's calls for one root operation: the sub-vault module, new
+sub-vaults linked to the vault, the family transfer adapter for the keeper and a cap per asset and day.
+`ponsSplitRun` gives the keeper's run: the claims, then each part's share of what was claimed, in basis points that
+add up to 10,000, up to the cap left in the current window. The shares are the keeper's setting; the Gate holds the
+moves to the vault's linked sub-vaults and to the cap.
+
+```ts
+import { ponsSplitRun, ponsSplitSetup } from "@mortiseagentvault/sdk";
+
+const { children, calls } = await ponsSplitSetup(client, { vault: VAULT, actor: LEASE, launch, create: 2, caps: [{ asset: zeroAddress, limit: parseEther("1") }] });
+const run = await ponsSplitRun(client, { vault: VAULT, actor: LEASE, adapter, launch, parts: [{ to: children[0], bps: 7000 }, { to: children[1], bps: 3000 }] });
+if (run.actions.length) await executeActions(client, keeperWallet, VAULT, run.actions, { lease: LEASE });
+```
+
 ## Owner checks
 
 Calls that only take access away, so under the timelock they run at once:

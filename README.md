@@ -249,7 +249,7 @@ agent's limits and simulates every action before it sends it.
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp@1.0.0"],
+      "args": ["-y", "@mortiseagentvault/mcp@1.1.0"],
       "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }

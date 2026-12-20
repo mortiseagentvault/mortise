@@ -27,7 +27,7 @@ runs a vault of its own guarded by a human's wallet. See [Setup with MORTISE_HOM
 | `mortise_x402_keys` | The stored one-time payer keys by address, what each holds and whether its last payment is still open |
 | `mortise_quantum_signal` | The Bellwether signal (0 to 3) and its meaning, and the level at which this vault follows it |
 | `mortise_call_adapters` | The call adapters the agent may use, with each listed function, its limits, whether the vault turned it on and when it may run next |
-| `mortise_creator_fees` | For a Pons v3 launch: what waits for the vault in the Pons fee escrow, the claim adapter, and the call steps that claim every credit |
+| `mortise_creator_fees` | For a Pons v3 launch: what waits for the vault in the Pons fee escrow, the claim adapter, and the call steps that claim every credit; with the keeper's split shares, the claims and the moves to each sub-vault, ready for `mortise_execute` |
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 | `mortise_request_change` | A link for the owner, signed with the agent's key, asking for adapters, markets, caps and price floors (agents with a wallet key in an owner's vault) |
 
@@ -68,7 +68,7 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp@1.0.0"],
+      "args": ["-y", "@mortiseagentvault/mcp@1.1.0"],
       "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }
