@@ -565,6 +565,26 @@ the old one removed. The new agent's caps start a fresh window.
 - New quantum agents are co-signed (`predictCosignedAgent`, `createCosignedAgent`); agents made with 0.3 keep
   working.
 
+## Tenny
+
+Tenny, the agent of Mortise, opens and seals Bellwether speed tests, maps every day which rights to change
+contracts on Robinhood Chain sit behind ECDSA keys whose public key is on chain, and answers questions from that
+data. These functions read its public API with `fetch`; they need no client, key or chain.
+
+```ts
+import { askTenny, getExposureMap, getTennyReport, getTennyStatus, tennyVaultCheck } from "@mortiseagentvault/sdk";
+
+const status = await getTennyStatus(); // the Bellwether signal and ladder, Tenny's vault, lease and gas
+const report = await getTennyReport(); // or getTennyReport("2026-12-21")
+const map = await getExposureMap(); // totals only, never the address of a holder
+const vault = await tennyVaultCheck("0x1B0c43eC6afb293dC07D67Ee1d5C65Cb11BB0A70");
+const answer = await askTenny("What is the Bellwether signal now?");
+```
+
+`listTennyReports` and `listExposureMaps` give the days that have a report or a map. A refusal throws
+`TennyApiError` with the HTTP status: 404 for a day with no data, 429 when one sender asks too often, 503 when
+Tenny is busy or the answers for the hour or the day are used up. `baseUrl` in the options points at another Tenny API.
+
 ## Errors
 
 Contract errors decode by name with `mortiseErrorName` and `decodeMortiseError`. Safe7579 reports a
@@ -586,6 +606,8 @@ npm run build
 npm test                     # forks the public RPC
 FORK_RPC=<url> npm test      # or a private RPC
 ```
+
+The Tenny tests read a Tenny API; set `TENNY_TEST_URL=https://tenny.mortiseagentvault.xyz` to run them.
 
 ## License
 

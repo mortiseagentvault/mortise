@@ -249,7 +249,7 @@ agent's limits and simulates every action before it sends it.
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp@1.1.0"],
+      "args": ["-y", "@mortiseagentvault/mcp@1.2.0"],
       "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }
@@ -270,6 +270,11 @@ npx -y @mortiseagentvault/mcp quantum-new ~/.mortise
 It writes a new 24-word phrase and a relayer key, both mode 600, and prints the agent's address for the owner to
 enable in the Gate. The [agent guide](https://docs.mortiseagentvault.xyz/agents/mcp/) and the
 [MCP README](mcp/README.md) cover every tool and setting.
+
+Any agent can also read [Tenny](https://tenny.mortiseagentvault.xyz), the agent of Mortise: the Bellwether signal and
+speed tests, its daily reports, the quantum exposure map of Robinhood Chain and live vault checks, as JSON, through
+the SDK or the server's Tenny tools, with no key and no vault. See
+[Read Tenny](https://docs.mortiseagentvault.xyz/agents/tenny/).
 
 ## For developers
 
@@ -670,6 +675,7 @@ npm run check:packages
 | `mcp/test/selfrun.test.ts` | The server creating and running its own vault over stdio: refused settings (a recovery not shorter than the timelock, a contract as the human), the plan first, the vault with its guardian, watcher, destination and timelock, work inside the cap, a tightening at once and a widening scheduled, run after the delay, a mixed change split, an expired schedule set again, the agent renewed, an adapter removed at once and re-adding it scheduled and cancelled, funds to the human, the tank filled, any root call listed, read, tightening at once and widening scheduled, every schedule cancelled, the tank's limits scheduled and its ETH sent to the human, a restart keeping the owner tools, `MORTISE_OWNER_TOOLS=off`, no `mortise_request_change`, and no key or phrase in any output |
 | `mcp/test/server.test.ts` | The server over stdio with the official MCP client: refused key files, root keys, guardian keys and parent root keys, tools inside the limits, RPC keys never shown, answers within the host's time limit, a sent transaction never reported as failed, the added adapters, an x402 payment through the escrow, an operator acting through its agent lease until the renewals stop, call adapter functions run by signature and checked against the adapter's list before anything is signed, a lease address in the wrong letter case named as such |
 | `mcp/test/actions.test.ts` | The call action's typed values encoded exactly as the signature takes them, and values that do not fit refused; 1inch through `OneInchAdapterV2` with its `swap` call only, and Sushi no longer an action; addresses in the wrong letter case refused |
+| `sdk/test/tenny.test.ts`, `mcp/test/tenny.test.ts` | Tenny's API through the SDK and through the server started with no vault settings: the status, reports and exposure map read, a day with no data refused, a vault check, a question answered; a bad Tenny URL leaving the Tenny tools out of setup mode |
 | `mcp/test/quantum.test.ts` | The server as a co-signed quantum agent: created on first start, acting through its relayer inside its limits, a refused call spending no index, refusing to start without the key's record unless restoring, a restore numbered on chain, a relayer key that is not the co-signer or is a root key refused |
 
 ## Components in detail

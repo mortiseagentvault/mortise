@@ -2,7 +2,7 @@
 // mainnet fork. The vault is set up with the SDK the way an owner would.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -85,9 +85,33 @@ async function connect(env: Record<string, string>) {
   return client;
 }
 
+/**
+ * Runs the server to its exit without blocking this process. The fork's RPC forwarder runs in this process, so a
+ * spawnSync here would stop it answering anvil, and any read anvil has to fetch from the RPC would time out.
+ */
+function runMain(args: string[], env: NodeJS.ProcessEnv, timeout: number): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, [MAIN, ...args], { env });
+    let stdout = "";
+    let stderr = "";
+    c.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+    c.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+    const t = setTimeout(() => c.kill("SIGTERM"), timeout);
+    c.on("error", (e) => {
+      clearTimeout(t);
+      reject(e);
+    });
+    c.on("close", (status) => {
+      clearTimeout(t);
+      resolve({ status, stdout, stderr });
+    });
+    c.stdin.end();
+  });
+}
+
 /** Runs the server to its exit and returns what it printed, for the cases where it must refuse to start. */
-function startAndFail(env: Record<string, string>) {
-  const r = spawnSync(process.execPath, [MAIN], { env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8", timeout: 120_000, input: "" });
+async function startAndFail(env: Record<string, string>) {
+  const r = await runMain([], { PATH: process.env.PATH ?? "", ...env }, 120_000);
   return { code: r.status, out: r.stdout + r.stderr };
 }
 
@@ -144,21 +168,21 @@ before(async () => {
 });
 after(() => f?.stop());
 
-test("refuses a key file other users can read", () => {
-  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("open.key", agentKey, 0o644), MORTISE_RPC_URL: f.url });
+test("refuses a key file other users can read", async () => {
+  const r = await startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("open.key", agentKey, 0o644), MORTISE_RPC_URL: f.url });
   assert.notEqual(r.code, 0);
   assert.match(r.out, /chmod 600/);
 });
 
-test("refuses the vault's root key", () => {
-  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("root.key", ownerKey, 0o600), MORTISE_RPC_URL: f.url });
+test("refuses the vault's root key", async () => {
+  const r = await startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("root.key", ownerKey, 0o600), MORTISE_RPC_URL: f.url });
   assert.notEqual(r.code, 0);
   assert.match(r.out, /root key/);
 });
 
-test("never prints the RPC URL's key", () => {
+test("never prints the RPC URL's key", async () => {
   const url = "http://127.0.0.1:1/v2/SECRETKEY0123456789";
-  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent0.key", agentKey, 0o600), MORTISE_RPC_URL_FILE: keyFile("rpc", url, 0o600) });
+  const r = await startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent0.key", agentKey, 0o600), MORTISE_RPC_URL_FILE: keyFile("rpc", url, 0o600) });
   assert.notEqual(r.code, 0);
   assert.doesNotMatch(r.out, /SECRETKEY/);
 });
@@ -172,12 +196,17 @@ test("an agent works through the tools, inside its limits", async () => {
       "mortise_call_adapters",
       "mortise_creator_fees",
       "mortise_execute",
+      "mortise_exposure_map",
       "mortise_min_rate",
       "mortise_pay_x402",
       "mortise_permissions",
       "mortise_quantum_signal",
       "mortise_request_change",
       "mortise_simulate",
+      "mortise_tenny_ask",
+      "mortise_tenny_report",
+      "mortise_tenny_status",
+      "mortise_tenny_vault_check",
       "mortise_trigger",
       "mortise_vault",
       "mortise_x402_keys",
@@ -230,7 +259,7 @@ test("refuses a guardian's key, and the root key of a parent vault", async () =>
   const gv = await predictVault(f.client, singleKeyRoot(privateKeyToAccount(ownerKey).address), 12n);
   await f.wallets[0]!.sendTransaction({ to: gv, value: parseEther("0.02") });
   await ownerOp(gv, ownerKey, { kind: "execute", calls: [rootCalls.setGuardians([privateKeyToAccount(guardianKey).address], 1n, 7n * DAY)] }, 12n);
-  const g = startAndFail({ MORTISE_VAULT: gv, MORTISE_AGENT_KEY_FILE: keyFile("guardian.key", guardianKey, 0o600), MORTISE_RPC_URL: f.url });
+  const g = await startAndFail({ MORTISE_VAULT: gv, MORTISE_AGENT_KEY_FILE: keyFile("guardian.key", guardianKey, 0o600), MORTISE_RPC_URL: f.url });
   assert.notEqual(g.code, 0);
   assert.match(g.out, /guardian of the vault/);
 
@@ -240,13 +269,13 @@ test("refuses a guardian's key, and the root key of a parent vault", async () =>
   const child = await f.client.readContract({ address: mortise.subVaults, abi: subVaultsAbi, functionName: "predictSubVault", args: [vault, 1n] });
   await ownerOp(vault, ownerKey, { kind: "execute", calls: [subVaults.create(vault, 1n)] });
   assert.equal(await f.client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "liveParent", args: [child] }), zeroAddress);
-  const p = startAndFail({ MORTISE_VAULT: child, MORTISE_AGENT_KEY_FILE: keyFile("parent.key", ownerKey, 0o600), MORTISE_RPC_URL: f.url });
+  const p = await startAndFail({ MORTISE_VAULT: child, MORTISE_AGENT_KEY_FILE: keyFile("parent.key", ownerKey, 0o600), MORTISE_RPC_URL: f.url });
   assert.notEqual(p.code, 0);
   assert.match(p.out, new RegExp(`root key of the parent vault ${vault}`, "i"));
 });
 
-test("refuses an empty RPC URL instead of falling back to another RPC", () => {
-  const r = startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent1.key", agentKey, 0o600), MORTISE_RPC_URL: "" });
+test("refuses an empty RPC URL instead of falling back to another RPC", async () => {
+  const r = await startAndFail({ MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("agent1.key", agentKey, 0o600), MORTISE_RPC_URL: "" });
   assert.notEqual(r.code, 0);
   assert.match(r.out, /http\(s\) URL/);
 });
@@ -631,16 +660,16 @@ test("an operator acts through its agent lease only while the owner renews it", 
   const env = { MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: keyFile("operator.key", operatorKey, 0o600), MORTISE_RPC_URL: f.url, MORTISE_LEASE: lease };
 
   // Another key than the lease's operator, and a contract the lease factory never made, are refused at start.
-  const wrongKey = startAndFail({ ...env, MORTISE_AGENT_KEY_FILE: keyFile("agent-l.key", agentKey, 0o600) });
+  const wrongKey = await startAndFail({ ...env, MORTISE_AGENT_KEY_FILE: keyFile("agent-l.key", agentKey, 0o600) });
   assert.notEqual(wrongKey.code, 0);
   assert.match(wrongKey.out, /not the lease's operator/);
-  const notLease = startAndFail({ ...env, MORTISE_LEASE: vault });
+  const notLease = await startAndFail({ ...env, MORTISE_LEASE: vault });
   assert.notEqual(notLease.code, 0);
   assert.match(notLease.out, /not created by a Mortise lease factory/);
   // A mixed-case address with a wrong checksum is named as such, not as a wrong lease.
   const at = [...lease].findIndex((ch, i) => i > 1 && /[a-fA-F]/.test(ch));
   const flipped = lease.slice(0, at) + (lease[at] === lease[at]!.toLowerCase() ? lease[at]!.toUpperCase() : lease[at]!.toLowerCase()) + lease.slice(at + 1);
-  const badSum = startAndFail({ ...env, MORTISE_LEASE: flipped });
+  const badSum = await startAndFail({ ...env, MORTISE_LEASE: flipped });
   assert.notEqual(badSum.code, 0);
   assert.match(badSum.out, /EIP-55 checksum/);
 

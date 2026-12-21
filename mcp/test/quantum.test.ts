@@ -2,7 +2,7 @@
 // calls sent by a relayer. Real server over stdio, live contracts on a mainnet fork.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +32,30 @@ import {
 import { startFork } from "../../sdk/test/fork.ts";
 
 const MAIN = fileURLToPath(new URL("../dist/main.js", import.meta.url));
+
+/**
+ * Runs the server to its exit without blocking this process. The fork's RPC forwarder runs in this process, so a
+ * spawnSync here would stop it answering anvil, and any read anvil has to fetch from the RPC would time out.
+ */
+function runMain(args: string[], env: NodeJS.ProcessEnv, timeout: number): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, [MAIN, ...args], { env });
+    let stdout = "";
+    let stderr = "";
+    c.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+    c.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+    const t = setTimeout(() => c.kill("SIGTERM"), timeout);
+    c.on("error", (e) => {
+      clearTimeout(t);
+      reject(e);
+    });
+    c.on("close", (status) => {
+      clearTimeout(t);
+      resolve({ status, stdout, stderr });
+    });
+    c.stdin.end();
+  });
+}
 const DAY = 86_400n;
 
 let f: Awaited<ReturnType<typeof startFork>>;
@@ -126,7 +150,7 @@ test("a quantum agent is created on first start and acts through its relayer, in
 });
 
 test("on a machine without the key's record it refuses to start unless told it is a restore", async () => {
-  const r = spawnSync(process.execPath, [MAIN], { env: env("state-b"), encoding: "utf8", timeout: 120_000, input: "" });
+  const r = await runMain([], env("state-b"), 120_000);
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /MORTISE_QUANTUM_RESTORE=1/);
 
@@ -140,35 +164,35 @@ test("on a machine without the key's record it refuses to start unless told it i
     await client.close();
   }
   // Left set by mistake: a working record is never restored over.
-  const again = spawnSync(process.execPath, [MAIN], { env: env("state-b", { MORTISE_QUANTUM_RESTORE: "1" }), encoding: "utf8", timeout: 120_000, input: "" });
+  const again = await runMain([], env("state-b", { MORTISE_QUANTUM_RESTORE: "1" }), 120_000);
   assert.notEqual(again.status, 0);
   assert.match(again.stdout + again.stderr, /for one start only/);
 });
 
-test("only the co-signer's key starts the agent: another relayer key is refused, and cannot take the phrase's key for a new agent", () => {
+test("only the co-signer's key starts the agent: another relayer key is refused, and cannot take the phrase's key for a new agent", async () => {
   const other = file("other.key", generatePrivateKey());
-  const named = spawnSync(process.execPath, [MAIN], { env: env("state-d", { MORTISE_RELAYER_KEY_FILE: other, MORTISE_QUANTUM_AGENT: agent }), encoding: "utf8", timeout: 120_000, input: "" });
+  const named = await runMain([], env("state-d", { MORTISE_RELAYER_KEY_FILE: other, MORTISE_QUANTUM_AGENT: agent }), 120_000);
   assert.notEqual(named.status, 0);
   assert.match(named.stdout + named.stderr, /not the agent's co-signer/);
   // Without the agent's address the other key predicts another agent; the phrase's key is this agent's current key,
   // so the server names it instead of making a new one.
-  const fresh = spawnSync(process.execPath, [MAIN], { env: env("state-d", { MORTISE_RELAYER_KEY_FILE: other }), encoding: "utf8", timeout: 120_000, input: "" });
+  const fresh = await runMain([], env("state-d", { MORTISE_RELAYER_KEY_FILE: other }), 120_000);
   assert.notEqual(fresh.status, 0);
   assert.match(fresh.stdout + fresh.stderr, new RegExp(`set MORTISE_QUANTUM_AGENT=${agent}`, "i"));
 });
 
-test("refuses a relayer key that is a root key of the vault, and both kinds of agent at once", () => {
-  const r = spawnSync(process.execPath, [MAIN], { env: env("state-c", { MORTISE_RELAYER_KEY_FILE: file("root.key", ownerKey) }), encoding: "utf8", timeout: 120_000, input: "" });
+test("refuses a relayer key that is a root key of the vault, and both kinds of agent at once", async () => {
+  const r = await runMain([], env("state-c", { MORTISE_RELAYER_KEY_FILE: file("root.key", ownerKey) }), 120_000);
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /root key/);
-  const both = spawnSync(process.execPath, [MAIN], { env: env("state-c", { MORTISE_AGENT_KEY_FILE: file("a.key", generatePrivateKey() as Hex) }), encoding: "utf8", timeout: 60_000, input: "" });
+  const both = await runMain([], env("state-c", { MORTISE_AGENT_KEY_FILE: file("a.key", generatePrivateKey() as Hex) }), 60_000);
   assert.notEqual(both.status, 0);
   assert.match(both.stdout + both.stderr, /not both/);
 });
 
 test("quantum-new makes an agent's keys that the server then starts with", async () => {
   const home = join(dir, "new-agent");
-  const r = spawnSync(process.execPath, [MAIN, "quantum-new", home], { env: { PATH: process.env.PATH ?? "", MORTISE_RPC_URL: f.url }, encoding: "utf8", timeout: 120_000 });
+  const r = await runMain(["quantum-new", home], { PATH: process.env.PATH ?? "", MORTISE_RPC_URL: f.url }, 120_000);
   assert.equal(r.status, 0, r.stderr);
   const phraseFile = join(home, "agent.phrase");
   const keyFile = join(home, "relayer.key");
@@ -185,7 +209,7 @@ test("quantum-new makes an agent's keys that the server then starts with", async
   assert.match(r.stdout, new RegExp(`Relayer address +${relayer}`));
 
   // Never replaces keys that exist.
-  const again = spawnSync(process.execPath, [MAIN, "quantum-new", home], { env: { PATH: process.env.PATH ?? "", MORTISE_RPC_URL: f.url }, encoding: "utf8", timeout: 60_000 });
+  const again = await runMain(["quantum-new", home], { PATH: process.env.PATH ?? "", MORTISE_RPC_URL: f.url }, 60_000);
   assert.notEqual(again.status, 0);
   assert.match(again.stderr, /already exists/);
   assert.equal(readFileSync(phraseFile, "utf8").trim(), newPhrase);

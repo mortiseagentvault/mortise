@@ -30,6 +30,11 @@ runs a vault of its own guarded by a human's wallet. See [Setup with MORTISE_HOM
 | `mortise_creator_fees` | For a Pons v3 launch: what waits for the vault in the Pons fee escrow, the claim adapter, and the call steps that claim every credit; with the keeper's split shares, the claims and the moves to each sub-vault, ready for `mortise_execute` |
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 | `mortise_request_change` | A link for the owner, signed with the agent's key, asking for adapters, markets, caps and price floors (agents with a wallet key in an owner's vault) |
+| `mortise_tenny_status` | What Tenny, the agent of Mortise, reads from the chain now: the Bellwether signal, the ladder, its own vault, lease and gas, and its latest report |
+| `mortise_tenny_report` | Tenny's daily report for one UTC day, or the days that have one |
+| `mortise_exposure_map` | The quantum exposure map of Robinhood Chain: rights to own or upgrade contracts by the kind of key behind them, totals only, or the days that have a map |
+| `mortise_tenny_vault_check` | Whether an address is a vault locked with post-quantum keys, its Bellwether level and whether it is paused, read live |
+| `mortise_tenny_ask` | An answer from Tenny, written from its data: a question naming an address is answered from vault checks, any other has a model pick the topics and docs pages |
 
 Actions cover every Mortise adapter: swaps on Uniswap v2, v3 and v4, PancakeSwap v3 and Infinity, Aero
 Slipstream, 1inch, Pons and Flap; Uniswap v3 and v4 and Aero positions; Morpho Blue (supply, and
@@ -58,6 +63,10 @@ servers that share the directory on one machine, through a `<address>.busy` file
 leaves that file, which keeps the key held until it is removed by hand. The agent holds these keys, so its USDG cap bounds what they can
 receive: give the agent a cap sized for its payments.
 
+The Tenny tools read the public API of [Tenny](https://tenny.mortiseagentvault.xyz), the agent of Mortise, and need
+no key, vault or RPC. They are in every mode, and a server started with no Mortise setting at all offers only
+them. `MORTISE_TENNY_URL` points them at another Tenny API.
+
 The server needs Node.js 20 or later. It is published as one bundled file with no runtime dependencies;
 the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
 
@@ -68,7 +77,7 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp@1.1.0"],
+      "args": ["-y", "@mortiseagentvault/mcp@1.2.0"],
       "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }
@@ -216,6 +225,8 @@ npm install
 npm run build
 npm test -w mcp
 ```
+
+The Tenny tests read a Tenny API; set `TENNY_TEST_URL=https://tenny.mortiseagentvault.xyz` to run them.
 
 ## License
 

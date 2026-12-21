@@ -38,9 +38,12 @@ try {
   if (node.trim() !== "function") throw new Error(`SDK node entry printed: ${node}`);
   console.log("SDK node entry: fileIndexStore");
 
-  const mcp = spawnSync(join(dir, "node_modules", ".bin", "mortise-mcp"), [], { env: { PATH: process.env.PATH }, encoding: "utf8", input: "" });
-  if (mcp.status === 0 || !/MORTISE_VAULT/.test(mcp.stderr)) throw new Error(`mortise-mcp without settings: ${mcp.status} ${mcp.stderr}`);
-  console.log("mortise-mcp: starts and refuses to run without its settings");
+  const bin = join(dir, "node_modules", ".bin", "mortise-mcp");
+  const bare = spawnSync(bin, [], { env: { PATH: process.env.PATH }, encoding: "utf8", input: "", timeout: 30_000 });
+  if (!/Tenny tools only/.test(bare.stderr)) throw new Error(`mortise-mcp without settings: ${bare.status} ${bare.stderr}`);
+  const mcp = spawnSync(bin, [], { env: { PATH: process.env.PATH, MORTISE_LEASE: "0x10d67377a4EBD29c348e8A78515ba21CDF609a98" }, encoding: "utf8", input: "" });
+  if (mcp.status === 0 || !/MORTISE_VAULT/.test(mcp.stderr)) throw new Error(`mortise-mcp with a lease but no vault: ${mcp.status} ${mcp.stderr}`);
+  console.log("mortise-mcp: starts with the Tenny tools alone without settings, and refuses a half-set agent");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
