@@ -156,6 +156,121 @@ def check_terms():
         ok(True, "a requirement with no amount is refused")
 
 
+class FakeTexel:
+    """Texel's add_minutes, without a seller or a payment."""
+
+    def __init__(self, fail=False):
+        self.asked, self.fail = [], fail
+
+    def add_minutes(self, instance_id, minutes, max_value=None):
+        self.asked.append((minutes, max_value))
+        if self.fail:
+            raise rungs.Stop("the payer key's last payment can still be collected")
+        return {"payment": {"value": minutes * 10383}, "fundingTx": "0xfeed"}
+
+    def get(self, instance_id):
+        return {"id": instance_id, "status": "running"}
+
+
+class FakeStore:
+    def __init__(self, spent_today=0):
+        self.spent = spent_today
+
+    def lines(self, name):
+        return [{"day": rungs.utc_day(), "usdg": self.spent}] if self.spent else []
+
+
+CFG = {"usdgPerGpuMinute": 10383, "x402MaxPaymentUsdg": 2000000, "gpuDailyUsdg": 5000000,
+       "rungRateSafety": 0.9, "rungReplaySeconds": 12.0, "rungRecoverSeconds": 30, "rungExtraMinutesMax": 15}
+PLAN80 = {"walkers": 262144, "steps": 7400000, "dpBits": 21, "stepsPerLaunch": 1024, "tries": 4, "minutes": 20}
+RATE = 1.89e9  # measured on a rented RTX 4090 on 22 Dec 2026
+
+
+def walk_fits(cfg, plan, rate, steps, have):
+    """The walk really fits: its GPU time and the answer recovery after it are both inside the time paid for."""
+    gpu = plan["walkers"] * steps / (rate * cfg["rungRateSafety"])
+    return gpu + steps * cfg["rungReplaySeconds"] / 1e6 + cfg["rungRecoverSeconds"] <= have
+
+
+def check_timing():
+    """The walk is timed from the rate the card really showed, and leaves time to read the answer back."""
+    full = rungs.fit_walk(CFG, PLAN80, RATE, 10 ** 9)[2]
+    ok(1200 < full < 1400, f"the plan's own 80-bit walk needs {full:.0f} s at the measured rate, not the 1020 s set")
+
+    steps, tries, secs = rungs.fit_walk(CFG, PLAN80, RATE, 1800)
+    ok(steps == PLAN80["steps"] and tries == 1 and walk_fits(CFG, PLAN80, RATE, steps, 1800),
+       "a long enough rental keeps the plan's steps and takes one walk")
+
+    for have in (600, 870, 930, 990, 1200):
+        steps, tries, secs = rungs.fit_walk(CFG, PLAN80, RATE, have)
+        ok(steps <= PLAN80["steps"] and steps % 1024 == 0 and steps >= 1024 and tries >= 1
+           and walk_fits(CFG, PLAN80, RATE, steps, have) and secs <= have,
+           f"with {have} s paid for, {steps} steps and {tries} walk(s) fit, recovery included")
+
+    steps, tries, _ = rungs.fit_walk(CFG, dict(PLAN80, steps=200704), RATE, 1800)
+    ok(steps == 200704 and tries == 4, "a small walk takes every try the plan allows")
+
+    t = FakeTexel()
+    more, usdg, tx = rungs.buy_minutes(CFG, PLAN80, RATE, 990, "i", t, FakeStore(), [])
+    ok(t.asked == [(more, more * 10383 + 10383)] and more == 5 and usdg == more * 10383 and tx == "0xfeed"
+       and walk_fits(CFG, PLAN80, RATE, PLAN80["steps"], 990 + more * 60),
+       f"a short rental buys the {more} minutes the plan's walk needs, at the price those minutes cost")
+
+    t = FakeTexel()
+    more, usdg, tx = rungs.buy_minutes(CFG, PLAN80, RATE, 990, "i", t, FakeStore(spent_today=4990000), [])
+    ok(more == 0 and usdg == 0 and tx is None and t.asked == [], "with the daily budget spent, no minutes are bought")
+
+    t = FakeTexel()
+    more, _, _ = rungs.buy_minutes(CFG, PLAN80, 1.0e8, 600, "i", t, FakeStore(), [])
+    ok(more == 0 and t.asked == [], "a rate far below the plan needs more minutes than this job buys at once, so it "
+       "buys none: minutes that leave the walk too short are money for nothing")
+
+    t = FakeTexel(fail=True)
+    log = []
+    more, usdg, tx = rungs.buy_minutes(CFG, PLAN80, RATE, 990, "i", t, FakeStore(), log)
+    ok(t.asked == [(5, 5 * 10383 + 10383)] and more == 0 and usdg == 0 and tx is None
+       and [x["what"] for x in log] == ["minutes-refused"],
+       "a seller that refuses more minutes does not stop the run, and the refusal is written down")
+
+    steps, _, _ = rungs.fit_walk(CFG, PLAN80, 1.0e8, 600)
+    ok(steps % 1024 == 0 and walk_fits(CFG, PLAN80, 1.0e8, steps, 600),
+       f"when no minutes can be bought the walk is cut to {steps} steps, which the paid time holds")
+
+    class Gpu(FakeStore):
+        def __init__(self, rows):
+            FakeStore.__init__(self)
+            self.rows = rows
+
+        def lines(self, name):
+            return self.rows if name == "gpu.jsonl" else FakeStore.lines(self, name)
+
+    cfg = dict(CFG, texelGpu="rtx-4090")
+    W = PLAN80["walkers"]
+    rows = [{"day": "2026-12-21", "gpu": "rtx-4090", "addsPerSecond": 1.0e9, "limbs": 2, "walkers": W},
+            {"day": "2026-12-22", "gpu": "rtx-4090", "addsPerSecond": RATE, "limbs": 2, "walkers": W},
+            {"day": "2026-12-22", "gpu": "rtx-4090", "addsPerSecond": 3.4e9, "limbs": 1, "walkers": 65536},
+            {"day": "2026-12-22", "gpu": None, "addsPerSecond": None}]
+    ok(rungs.last_rate(cfg, Gpu(rows), 2, W) == (RATE, "2026-12-22"),
+       "a run whose probe says nothing takes the last rate measured at its own curve size")
+    ok(rungs.last_rate(cfg, Gpu(rows), 1, 65536) == (3.4e9, "2026-12-22"), "each curve size keeps its own rate")
+    ok(rungs.last_rate(cfg, Gpu(rows), 3, W) == (None, None) and rungs.last_rate(cfg, Gpu(rows), 2, 1024) == (None, None),
+       "a rate from another curve size or another number of walkers is not used")
+    ok(rungs.last_rate(cfg, Gpu([]), 2, W) == (None, None), "with no rate ever measured, there is none to use")
+    ok(rungs.last_rate(dict(cfg, texelGpu="other"), Gpu(rows), 2, W) == (None, None),
+       "a rate from another card is not used")
+    ok(rungs.curve_limbs(7) == 1 and rungs.curve_limbs(8) == 2,
+       "rung 7 walks on a curve of one limb and rung 8 on one of two, so their rates are not interchangeable")
+
+    slow, _, _ = rungs.fit_walk(CFG, PLAN80, 5.0e8, 990)
+    ok(slow < PLAN80["steps"] and walk_fits(CFG, PLAN80, 5.0e8, slow, 990),
+       f"with no rate known, the walk is sized for a rate well below the card's and still fits ({slow} steps)")
+
+    for have in (0, 10, 31, 60, 120):
+        steps, tries, _ = rungs.fit_walk(CFG, PLAN80, RATE, have)
+        ok(steps >= 1024 and steps % 1024 == 0 and tries == 1 and (have < 60 or walk_fits(CFG, PLAN80, RATE, steps, have)),
+           f"with {have} s paid for, the walk is {steps} steps, never zero")
+
+
 def main():
     source = sys.argv[1] if len(sys.argv) > 1 else os.path.join(PKG, "BellwetherCurves.sol")
     check_isolated_import()
@@ -164,6 +279,7 @@ def main():
     check_solver()
     check_ssh_shapes()
     check_terms()
+    check_timing()
     print(f"\n{len(FAILS)} failed" if FAILS else "\nall offline checks passed")
     sys.exit(1 if FAILS else 0)
 

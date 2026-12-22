@@ -71,9 +71,11 @@ class Texel:
         self._note("not ready", last)
         raise Stop(f"instance {instance_id} carried no ssh details within {seconds} seconds")
 
-    def add_minutes(self, instance_id, minutes):
+    def add_minutes(self, instance_id, minutes, max_value=None):
+        """More minutes on a running instance. `max_value` is what the caller will pay for them; the owner's own
+        per-payment limit still applies above it."""
         r = self.payer.pay(f"{self.api}/instances/{instance_id}/minutes", "POST", {"minutes": int(minutes)},
-                           max_value=self.c["x402MaxPaymentUsdg"])
+                           max_value=min(max_value or self.c["x402MaxPaymentUsdg"], self.c["x402MaxPaymentUsdg"]))
         self._note("minutes", {"status": r["status"], "body": r["body"][:1000], "value": r["payment"]["value"],
                                "fundingTx": r["fundingTx"]})
         if r["status"] not in (200, 201):

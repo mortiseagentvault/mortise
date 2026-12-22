@@ -16,6 +16,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -146,6 +147,82 @@ def remote_setup(digest):
     )
 
 
+def measure_rate(r, index, plan, log, seconds=240):
+    """Point additions a second on the rented GPU, from a walk of a few launches at the plan's own size. Returns None
+    when the machine prints no rate; the walk then goes ahead on the plan as written."""
+    spl = int(plan.get("stepsPerLaunch", 1024))
+    probe = {"program": ["./ecbench", "gpudp"], "walkers": plan["walkers"], "steps": 3 * spl, "dpBits": plan["dpBits"],
+             "stepsPerLaunch": spl, "tries": 1, "work": "probe"}
+    code, out, err = r.run(
+        "cd ~/tenny && mkdir -p probe && cat > probe.json <<'JSON'\n" + json.dumps(probe) + "\nJSON\n"
+        f"timeout {seconds} python3 -I solve_rung.py {index} probe.json", timeout=seconds + 60)
+    log.append({"at": now(), "what": "rate", "value": {"code": code, "out": mask(out[-1500:]),
+                                                       "err": mask(err[-1500:])}})
+    m = re.search(r"RATE ([0-9.eE+]+) adds/s", out)
+    if not m or not float(m.group(1)):
+        say(f"  the machine printed no rate ({code}): {mask((out + err)[-300:])}")
+        return None
+    return float(m.group(1))
+
+
+def curve_limbs(index):
+    """The 64-bit limbs the rung's prime takes. A curve of two limbs walks at about half the rate of one of a single
+    limb, so a rate measured on one is no estimate for the other."""
+    from solve_rung import load_rung
+    return load_rung(index)[0].N
+
+
+def last_rate(cfg, store, limbs, walkers):
+    """The rate this job measured on the same card, at the same curve size and the same number of walkers, for a run
+    whose probe says nothing. A rate from another size is not used: it would be an estimate, not a measurement."""
+    for rec in reversed(store.lines("gpu.jsonl")):
+        if (rec.get("gpu") == cfg["texelGpu"] and rec.get("addsPerSecond") and rec.get("limbs") == limbs
+                and rec.get("walkers") == walkers):
+            return float(rec["addsPerSecond"]), rec.get("day")
+    return None, None
+
+
+def fit_walk(cfg, plan, rate, have):
+    """The walk that fits `have` seconds at `rate`: its steps (the plan's own size at most, whole launches), how many
+    walks fit, and the seconds one of them takes. A walk costs GPU time for its additions and then CPU time on the
+    rented machine to read the distinguished points back and replay two of them, which is what `rungReplaySeconds`
+    per million steps and `rungRecoverSeconds` stand for."""
+    spl = int(plan.get("stepsPerLaunch", 1024))
+    gpu = plan["walkers"] / (rate * cfg["rungRateSafety"])  # seconds of GPU per step
+    cpu = cfg["rungReplaySeconds"] / 1e6                    # seconds of answer recovery per step
+    base = cfg["rungRecoverSeconds"]
+    steps = int(max(0, have - base) / (gpu + cpu))
+    steps = int(plan["steps"]) if steps >= int(plan["steps"]) else max(spl, steps // spl * spl)
+    seconds = steps * (gpu + cpu) + base
+    tries = max(1, min(int(plan.get("tries", 1)), int(have // seconds) if seconds else 1))
+    return steps, tries, seconds
+
+
+def buy_minutes(cfg, plan, rate, have, instance_id, texel, store, log):
+    """Minutes bought so the plan's own walk fits, within this job's limits. A seller that refuses or a payment that
+    cannot be made costs the rental nothing: the walk is shortened instead."""
+    full = fit_walk(cfg, plan, rate, 10 ** 9)[2]
+    want = int((full - have) / 60) + 1
+    price = want * cfg["usdgPerGpuMinute"]
+    spent = spent_today(store)
+    # Minutes that still leave the walk too short are money for nothing: either the whole gap is bought, or none of it.
+    if want < 1 or want > cfg["rungExtraMinutesMax"] or price > cfg["x402MaxPaymentUsdg"] \
+            or spent + price > cfg["gpuDailyUsdg"]:
+        say(f"  the {want} more minutes this walk needs would cost about {price} USDG raw units, over this job's "
+            f"limits ({cfg['rungExtraMinutesMax']} minutes at a time, {spent} of {cfg['gpuDailyUsdg']} spent today)")
+        return 0, 0, None
+    try:
+        paid = texel.add_minutes(instance_id, want, max_value=price + cfg["usdgPerGpuMinute"])
+    except Stop as e:
+        log.append({"at": now(), "what": "minutes-refused", "value": {"minutes": want, "why": mask(str(e))[:300]}})
+        say(f"  more minutes could not be bought: {mask(e)}")
+        return 0, 0, None
+    log.append({"at": now(), "what": "minutes", "value": {"minutes": want, "usdg": paid["payment"]["value"],
+                                                          "fundingTx": paid["fundingTx"]}})
+    say(f"  bought {want} more minutes for {paid['payment']['value']} USDG raw units, tx {paid['fundingTx']}")
+    return want, int(paid["payment"]["value"]), paid["fundingTx"]
+
+
 def end_rental(texel, instance_id, store):
     """Ends a rental and checks it really ended. Never raises: an answer already paid for is not lost to this."""
     ended, note = False, ""
@@ -190,18 +267,20 @@ def solve_on_gpu(cfg, index, bits, plan, work, payer, store, log, keep, lk=None)
     if not os.path.isfile(GPU_PROGRAM):
         raise Stop(f"{GPU_PROGRAM} is missing; nothing was paid")
     digest = hashlib.sha256(open(GPU_PROGRAM, "rb").read()).hexdigest()
+    limbs = curve_limbs(index)
     texel = Texel(cfg, payer, log)
     public_key = Remote.make_key(work)
     minutes = int(plan.get("minutes", cfg["rungBlockMinutes"]))
     started = time.time()
+    paid_usdg, extra_txs = 0, []
     inst, paid = texel.rent(minutes, public_key)
     instance_id = inst["id"]
     st = store.load()
     st["rentals"] = [r for r in st.get("rentals", []) if r.get("id") != instance_id] + \
         [{"id": instance_id, "at": now(), "minutes": minutes, "rung": index}]
     store.save(st)
-    say(f"  rented {cfg['texelGpu']} for {minutes} minutes, instance {instance_id}, "
-        f"{paid['payment']['value']} USDG raw")
+    paid_usdg = int(paid["payment"]["value"])
+    say(f"  rented {cfg['texelGpu']} for {minutes} minutes, instance {instance_id}, {paid_usdg} USDG raw")
     # The rest of the rental sends nothing to the chain, so the watch job gets its minute back meanwhile.
     unlock(lk)
     try:
@@ -225,11 +304,39 @@ def solve_on_gpu(cfg, index, bits, plan, work, payer, store, log, keep, lk=None)
         if code != 0:
             raise Stop(f"the rented machine is not ready to walk ({code}): {mask((out + err)[-600:])}")
         say("  " + " | ".join(l for l in out.splitlines() if l.strip())[:300])
+        # What the card really does, before the walk: the plan's own numbers are only an estimate of its speed.
+        rate = measure_rate(r, index, plan, log, min(240, max(60, left(150))))
+        if not rate:
+            rate, day = last_rate(cfg, store, limbs, int(plan["walkers"]))
+            if rate:
+                say(f"  the rate measured on {day} at this curve size is used instead: {rate / 1e9:.2f} billion "
+                    f"additions a second")
+            else:
+                rate = float(cfg["rungUnknownRate"])
+                say(f"  no rate was ever measured at this curve size, so the walk is sized for "
+                    f"{rate / 1e9:.2f} billion additions a second, well below what the card should do")
+        steps, tries, seconds = fit_walk(cfg, plan, rate, left(90))
+        say(f"  the plan's walk of {plan['steps']} steps needs {fit_walk(cfg, plan, rate, 10 ** 9)[2]:.0f} s at that "
+            f"rate, {left(90)} s are paid for")
+        if steps < int(plan["steps"]):
+            # The purchase sends a transaction, so this run holds the lock again while it does.
+            held = relock(lk, cfg["rungLockWaitSeconds"])
+            more, more_usdg, tx = buy_minutes(cfg, plan, rate, left(90), instance_id, texel, store, log)
+            if held:
+                unlock(lk)
+            if more:
+                minutes += more
+                paid_usdg += more_usdg
+                extra_txs.append(tx)
+                log.append({"at": now(), "what": "instance", "value": mask(json.dumps(texel.get(instance_id))[:800])})
+            steps, tries, seconds = fit_walk(cfg, plan, rate, left(90))
+        say(f"  walking {steps} steps ({'the plan' if steps == int(plan['steps']) else 'what the time holds'}), "
+            f"up to {tries} walk(s) of about {seconds:.0f} s each")
         # The walk may not outlast the minutes already paid for: the machine stops when they run out.
-        walk_seconds = min(plan.get("timeout", 3600), max(60, left(90)))
-        remote_plan = {"program": ["./ecbench", "gpudp"], "walkers": plan["walkers"], "steps": plan["steps"],
+        walk_seconds = max(60, left(90))
+        remote_plan = {"program": ["./ecbench", "gpudp"], "walkers": plan["walkers"], "steps": steps,
                        "dpBits": plan["dpBits"], "stepsPerLaunch": plan.get("stepsPerLaunch", 1024),
-                       "tries": plan.get("tries", 6), "work": "work"}
+                       "tries": tries, "work": "work"}
         say(f"  walking for at most {walk_seconds} s of the {minutes} minutes paid for")
         code, out, err = r.run(
             "cd ~/tenny && cat > plan.json <<'JSON'\n" + json.dumps(remote_plan) + "\nJSON\n"
@@ -243,10 +350,11 @@ def solve_on_gpu(cfg, index, bits, plan, work, payer, store, log, keep, lk=None)
         if not line:
             raise Stop("the rented machine printed no answer")
         answer = json.loads(line[0][len("SOLVED "):])
-        rate = [l for l in out.splitlines() if l.startswith("attempt")]
+        walked = [l for l in out.splitlines() if l.startswith("attempt")]
         where = {"where": "texel", "instance": instance_id, "gpu": cfg["texelGpu"], "minutes": minutes,
-                 "usdg": paid["payment"]["value"], "fundingTx": paid["fundingTx"],
-                 "rate": rate[-1] if rate else ""}
+                 "usdg": paid_usdg, "fundingTx": paid["fundingTx"], "extraTxs": extra_txs, "steps": steps,
+                 "walkers": int(plan["walkers"]), "limbs": limbs, "addsPerSecond": rate,
+                 "rate": walked[-1] if walked else ""}
         keep(answer, where)
         return answer, where
     finally:
@@ -396,7 +504,9 @@ def solve(cfg, rpc, chain, sender, store, lk=None):
     rung = retry(lambda: chain.rung(index))
     record = {"day": day, "at": now(), "rung": index, "bits": bits, "seconds": answer.get("seconds"),
               "attempts": answer.get("attempts"), "where": where.get("where"), "gpu": where.get("gpu"),
-              "usdg": where.get("usdg", 0), "fundingTx": where.get("fundingTx"), "rate": where.get("rate"),
+              "usdg": where.get("usdg", 0), "fundingTx": where.get("fundingTx"), "extraTxs": where.get("extraTxs"),
+              "steps": where.get("steps"), "walkers": where.get("walkers"), "limbs": where.get("limbs"),
+              "addsPerSecond": where.get("addsPerSecond"), "rate": where.get("rate"),
               "fell": bool(rung["k"]), "recipient": rung["recipient"], **sent}
     store.append("gpu.jsonl", record)
     st = store.load()

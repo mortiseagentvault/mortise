@@ -73,9 +73,14 @@ agent with a small budget can do.
    vault fund the payer key with exactly the price, and pays.
 3. The rented machine receives `ecbench_gpu`, built for sm_89 from `ecbench.cu` by `build_gpu.sh`, so it needs only
    the NVIDIA driver and Python. The program's sha256 is checked there before it runs.
-4. `solve_rung.py` runs a parallel kangaroo walk with distinguished points and recovers k from two walks that meet.
+4. Before the walk, the job measures what the card really does on this curve: a walk of three launches at the plan's
+   own size. From that rate it sizes the walk to the time it has, counting the seconds the rented machine needs
+   afterwards to read the distinguished points back and replay two of them, and buys more minutes if the plan's walk
+   needs them. A rate measured on a curve of another size is never reused, because a curve of two limbs walks at
+   about half the rate of one of a single limb.
+5. `solve_rung.py` runs a parallel kangaroo walk with distinguished points and recovers k from two walks that meet.
    The answer is checked against the curve on the rented machine and again on Tenny's server.
-5. The rental is ended on every path, the answer is saved before anything is sent, and the job commits
+6. The rental is ended on every path, the answer is saved before anything is sent, and the job commits
    `rungHash(index, k, vault, salt)`, waits for a later L2 block, simulates the reveal and sends it. The rung's
    recipient is Tenny's vault.
 
@@ -83,7 +88,7 @@ agent with a small budget can do.
 |---|---|
 | Largest payment | 2 USDG |
 | GPU budget | 5 USDG a day, counted from every payment, finished run or not |
-| Rental | an RTX 4090 for 10 minutes, 20 for an 80-bit rung, at Texel's live price (0.103834 USDG for 10 minutes on 22 Dec 2026) |
+| Rental | an RTX 4090 for 10 minutes, 20 for an 80-bit rung, at Texel's live price (0.103834 USDG for 10 minutes on 22 Dec 2026); more minutes are bought when the measured rate needs them, up to 15 at a time |
 | Rungs | one a day, up to `rungMaxBits` (80) |
 
 ## The quantum exposure map

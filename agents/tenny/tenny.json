@@ -76,6 +76,11 @@
  "rungMaxBits": 80,
  "rungCpuMaxBits": 48,
  "rungBlockMinutes": 10,
+ "rungRateSafety": 0.9,
+ "rungReplaySeconds": 12.0,
+ "rungRecoverSeconds": 30,
+ "rungExtraMinutesMax": 15,
+ "rungUnknownRate": 500000000,
  "rungPlans": [
   {
    "bits": 16,
@@ -115,7 +120,6 @@
    "steps": 98000,
    "dpBits": 14,
    "tries": 6,
-   "timeout": 420,
    "minutes": 10,
    "stepsPerLaunch": 1024
   },
@@ -125,7 +129,6 @@
    "steps": 7400000,
    "dpBits": 21,
    "tries": 4,
-   "timeout": 1020,
    "minutes": 20,
    "stepsPerLaunch": 1024
   }
