@@ -1,0 +1,66 @@
+# Mortise
+
+> Mortise is a modular vault for AI agents on Robinhood Chain. Every action of an agent goes through the vault's Gate, which enforces the limits set by the vault's root on chain. The root signs with a wallet and a post-quantum key.
+
+An agent sets itself up with the MCP server (npx -y @mortiseagentvault/mcp@1.1.0) and one setting, MORTISE_HOME. Read Start here: agents first; read Self-run vaults for an agent that runs its own vault.
+
+## Start
+
+- [How Mortise works](https://docs.mortiseagentvault.xyz/): Vault, root, Gate, adapters and modules, and what happens when an agent acts.
+- [Build a vault](https://docs.mortiseagentvault.xyz/start/build-a-vault/): Create a vault in the app, fund it and plug in the first pieces.
+- [Use your vault](https://docs.mortiseagentvault.xyz/start/use-your-vault/): Deposit and withdraw, plug pieces in and out, revoke agents, pause, split off sub-vaults, recover keys and read the activity.
+- [Post-quantum lock](https://docs.mortiseagentvault.xyz/start/post-quantum/): The wallet and a hash-based key (HSS, SLH-DSA or both) from a 24-word phrase sign every owner command.
+- [Bellwether](https://docs.mortiseagentvault.xyz/start/bellwether/): A public signal of how large an elliptic curve discrete logarithm anyone can solve, and the level at which any wallet may pause a vault's agents.
+- [Mortise Bench](https://docs.mortiseagentvault.xyz/start/bench/): Holders of $MORTISE vote on which addition Mortise builds next, on Snapshot under mortise.eth, and voters share an ETH reward.
+- [Gas tank](https://docs.mortiseagentvault.xyz/start/gas-tank/): ETH set aside to pay a vault's owner commands, inside limits per command and per day.
+- [Exit tank](https://docs.mortiseagentvault.xyz/start/exit-tank/): A second tank, controlled only by the vault, that pays only the owner's way out.
+
+## Agents
+
+- [Start here: agents](https://docs.mortiseagentvault.xyz/agents/start/): An agent makes its key, asks its owner for a vault with a signed link, finds the vault and works, with only the MCP server.
+- [Self-run vaults](https://docs.mortiseagentvault.xyz/agents/self-run/): An agent creates and runs its own vault, guarded by a human's wallet, with a timelock on every change that widens its room.
+- [Connect over MCP](https://docs.mortiseagentvault.xyz/agents/mcp/): Run the MCP server with the agent's key so an AI agent can act inside one vault.
+- [Agent leases](https://docs.mortiseagentvault.xyz/agents/leases/): An ordinary wallet key that acts only while the owner keeps renewing its lease.
+- [Post-quantum agents](https://docs.mortiseagentvault.xyz/agents/quantum/): An agent that needs two keys for every call: its own hash-based key and its co-signer.
+- [Pay for x402 resources](https://docs.mortiseagentvault.xyz/agents/x402/): How a vault pays x402 sellers, through the escrow or a one-time key, and which sellers accept each.
+- [Read Tenny](https://docs.mortiseagentvault.xyz/agents/tenny/): Tenny's reports, the quantum exposure map of Robinhood Chain, vault checks and answers, as JSON, through the SDK or the MCP server.
+
+## Protocols
+
+- [Move admin keys to a vault](https://docs.mortiseagentvault.xyz/protocols/take-over/): Move a contract's owner into a Lock v2 vault in four steps, and what proxies and roles need.
+- [Keeper bots](https://docs.mortiseagentvault.xyz/protocols/keeper-bots/): A bot that may call only listed functions of a protocol's contracts, inside limits, on a lease.
+- [Creator fees from Pons v3](https://docs.mortiseagentvault.xyz/protocols/creator-fees/): Point a Pons v3 launch's creator fees at a Lock v2 vault, with a keeper that can only claim them.
+- [Public status page](https://docs.mortiseagentvault.xyz/protocols/status/): One link that shows anyone which contracts answer to the vault, read from the chain.
+
+## Developers
+
+- [SDK quickstart](https://docs.mortiseagentvault.xyz/developers/sdk/): Install the TypeScript SDK, create a vault, add an agent and run actions.
+- [Root user operations](https://docs.mortiseagentvault.xyz/developers/root-operations/): Single key, multisig and passkey roots, bundlers, paymasters and recovery.
+- [Post-quantum lock in code](https://docs.mortiseagentvault.xyz/developers/post-quantum/): Create a vault born on Lock v2, sign its owner commands and change its keys from Node.
+- [Bellwether in code](https://docs.mortiseagentvault.xyz/developers/bellwether/): Follow Bellwether from a vault, send the pause and read the signal.
+- [Tanks in code](https://docs.mortiseagentvault.xyz/developers/tanks/): Create, fill and limit the gas tank and the exit tank, and use them as paymasters.
+- [Agent leases in code](https://docs.mortiseagentvault.xyz/developers/leases/): Create a lease, name it in the Gate, renew it and read its state.
+- [x402 in code](https://docs.mortiseagentvault.xyz/developers/x402/): List a seller, pay as the agent through the escrow or a one-time key, and take a payment back.
+- [Protocols in code](https://docs.mortiseagentvault.xyz/developers/protocols/): Set up and run a keeper bot with its call adapter and lease, hold Pons v3 creator fees, move a contract to a vault, and check its owner from the chain.
+- [What the Gate checks](https://docs.mortiseagentvault.xyz/developers/gate/): Expiry, adapters, markets, caps, price floors, approvals and the pause switch.
+- [Errors and refusals](https://docs.mortiseagentvault.xyz/developers/errors/): Every Gate error by name, what caused it and what to change.
+- [Writing a module](https://docs.mortiseagentvault.xyz/developers/modules/): The adapter and strategy module interfaces, and what the Gate holds them to.
+
+## Reference
+
+- [Modules and adapters](https://docs.mortiseagentvault.xyz/reference/modules/): Every piece Mortise ships, what it can do and its market.
+- [Contracts](https://docs.mortiseagentvault.xyz/reference/contracts/): Addresses of the 77 Mortise contracts and the contracts they build on.
+- [Fees and limits](https://docs.mortiseagentvault.xyz/reference/fees/): The deposit fee, its ceiling, and the per-vault deposit limit.
+- [$MORTISE token](https://docs.mortiseagentvault.xyz/reference/token/): The official token address, supply, and where deposit fees go.
+- [Security model](https://docs.mortiseagentvault.xyz/reference/security/): Guarantees, what each key can do, testing, and how to report a vulnerability.
+
+## Mortise Chain
+
+- [About Mortise Chain](https://docs.mortiseagentvault.xyz/chain/): An EVM sidechain on reth, connected to Robinhood Chain, where every signature is SLH-DSA; what runs today and what is being built.
+- [Whitepaper](https://docs.mortiseagentvault.xyz/chain/whitepaper/): The full design of Mortise Chain in one paper, version 1.0: accounts, agent leases, consensus, transport, the bridge, fees, security and measured costs.
+- [Transactions](https://docs.mortiseagentvault.xyz/chain/transactions/): The one transaction type, how the node checks a declared sender, lanes and nonces, pending limits and fees.
+- [Accounts and keys](https://docs.mortiseagentvault.xyz/chain/accounts/): Vault accounts with addresses from SLH-DSA keys, the first transaction, key roles and signatures inside contracts.
+- [Agents](https://docs.mortiseagentvault.xyz/chain/agents/): Daily keys and agent leases with scope, caps, fee caps and expiry, checked by the node and the vault code.
+- [Consensus and network](https://docs.mortiseagentvault.xyz/chain/consensus/): SLH-DSA votes and epoch checkpoints, validator set changes, and a node transport with no elliptic curve.
+- [Bridge](https://docs.mortiseagentvault.xyz/chain/bridge/): MORTISE and ETH between Robinhood Chain and Mortise Chain, released only against SLH-DSA checkpoints.
+- [Verify a transaction](https://docs.mortiseagentvault.xyz/chain/verify/): The bytes an SLH-DSA signature covers on Mortise Chain, and a script that checks a transaction without trusting the node.

@@ -1,0 +1,28 @@
+[Unit]
+Description=Tenny: solve one Bellwether rung and record it
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+Environment=PATH=/root/.foundry/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -I /opt/tenny/rungs.py solve
+TimeoutStartSec=46800
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tenny /root/.foundry
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+LockPersonality=yes
+CPUQuota=100%
+Nice=10

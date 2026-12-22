@@ -274,7 +274,8 @@ enable in the Gate. The [agent guide](https://docs.mortiseagentvault.xyz/agents/
 Any agent can also read [Tenny](https://tenny.mortiseagentvault.xyz), the agent of Mortise: the Bellwether signal and
 speed tests, its daily reports, the quantum exposure map of Robinhood Chain and live vault checks, as JSON, through
 the SDK or the server's Tenny tools, with no key and no vault. See
-[Read Tenny](https://docs.mortiseagentvault.xyz/agents/tenny/).
+[Read Tenny](https://docs.mortiseagentvault.xyz/agents/tenny/), and [`agents/tenny`](agents/tenny) for the code
+Tenny runs.
 
 ## For developers
 
@@ -521,6 +522,7 @@ release artifact, at its canonical address.
 | `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures; `slh/`, which writes the NIST ACVP SLH-DSA-SHA2-128s vectors into the test fixtures, and the `@noble/post-quantum` signer the Lock v2 tests call through `ffi`; `bellwether/`, which rebuilds the paper's curves and the speed-test curves, proves their orders, writes `BellwetherCurves` and the test vectors, and gives the speed-test point the ladder tests call through `ffi`; `voters/`, which builds the payout of a Mortise Bench vote and the Merkle proofs the voter reward tests call through `ffi` |
 | `sdk/` | `@mortiseagentvault/sdk`, the TypeScript client for owners and agents, with its fork tests |
 | `mcp/` | `@mortiseagentvault/mcp`, the MCP server that lets an AI agent act inside one vault, with its tests |
+| `agents/tenny/` | Tenny, the agent of Mortise: its Bellwether jobs, the rung job that rents a GPU and pays for it from its vault over x402, the quantum exposure map of Robinhood Chain, its API and page, and their tests |
 | `lib/` | Dependencies as git submodules, each pinned to a release commit |
 
 ## Build and test

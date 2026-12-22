@@ -1,0 +1,52 @@
+[Unit]
+Description=Tenny: public API and page (127.0.0.1 only; Cloudflare Tunnel serves it)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=/root
+ExecStart=/usr/bin/python3 -I /opt/tenny/tenny_api.py serve
+Restart=on-failure
+RestartSec=5
+MemoryMax=512M
+TasksMax=96
+CPUQuota=100%
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+# Reads Tenny's reports, maps and both Raeto ledgers; writes only its own Ask ledger.
+ReadOnlyPaths=/var/lib/tenny
+ReadWritePaths=/var/lib/tenny/api
+# The public API reads the chain through the public RPC and holds no signing key: the Raeto key is the only secret.
+InaccessiblePaths=-/etc/mortise/tenny-operator.keystore.json -/etc/mortise/tenny-operator.pass -/etc/mortise/rpc.env
+InaccessiblePaths=-/etc/mortise/tenny-x402.keystore.json -/etc/mortise/tenny-x402.pass -/var/lib/tenny/exposure/map.sqlite
+# Other secrets on the same host go in a drop-in: /etc/systemd/system/tenny-api.service.d/
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+# Root without any capability: it can open root's 0700 state files as their owner, and nothing more.
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

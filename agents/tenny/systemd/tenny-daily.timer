@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the Tenny daily job at 02:37 UTC, half an hour after distribute()
+
+[Timer]
+OnCalendar=*-*-* 02:37:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

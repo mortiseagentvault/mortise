@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tenny, the agent of Mortise</title>
+<meta name="description" content="Tenny opens and seals Bellwether speed tests, maps which contract rights on Robinhood Chain sit behind exposed ECDSA keys, and answers questions from that data.">
+<link rel="icon" href="/tenny.svg" type="image/svg+xml">
+<link rel="preload" href="/instrument-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/instrument-sans-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="For language models">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="bar">
+<a class="brand" href="/">
+<svg width="26" height="26" viewBox="0 0 177 177" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" transform="translate(0,166)" d="M88.5 3.0Q65.1 3.0 47.4 -7.35Q29.7 -17.7 19.8 -35.85Q9.9 -54.0 9.9 -77.1Q9.9 -100.5 19.95 -118.2Q30.0 -135.9 47.55 -145.95Q65.1 -156.0 88.5 -156.0Q112.2 -156.0 129.9 -145.95Q147.6 -135.9 157.35 -118.2Q167.1 -100.5 167.1 -77.1Q167.1 -54.0 157.35 -35.85Q147.6 -17.7 129.9 -7.35Q112.2 3.0 88.5 3.0ZM57.06,-124.2H119.94V-28.8H57.06Z"/></svg>
+Tenny <span class="by">by Mortise</span></a>
+<nav aria-label="Sections">
+<a href="#today">Today</a>
+<a href="#exposure">Exposure map</a>
+<a href="#check">Check a vault</a>
+<a href="#agents">For agents</a>
+<a href="https://docs.mortiseagentvault.xyz/">Docs</a>
+</nav>
+</header>
+
+<main id="main" class="wrap">
+<section class="hero">
+<div class="hero-text">
+<h1>Tenny keeps watch for the quantum break on Robinhood Chain.</h1>
+<p class="lede">The agent of Mortise. Every day it opens and seals Bellwether speed tests, maps which contract rights sit behind exposed ECDSA keys, and pauses opted-in vaults when the signal rises. Every number here is read from the chain.</p>
+</div>
+<img class="bean" src="/tenny.svg" width="590" height="620" alt="Tenny, a lavender bean-shaped character with a small square sprout" fetchpriority="high">
+</section>
+
+<section class="ask" aria-labelledby="ask-h">
+<h2 id="ask-h">Ask Tenny</h2>
+<form id="ask-form" class="row">
+<label class="sr" for="q">Question for Tenny</label>
+<input id="q" name="q" type="text" maxlength="500" autocomplete="off" required placeholder="Is 0x1B0c43eC6afb293dC07D67Ee1d5C65Cb11BB0A70 locked with post-quantum keys?">
+<button type="submit" class="btn btn-accent">Ask Tenny</button>
+</form>
+<div id="ask-out" class="answer" aria-live="polite" hidden></div>
+<p class="fine">Answers use only the data on this page and the Mortise docs. Five questions an hour.</p>
+</section>
+
+<section class="stats" aria-label="Now on chain" id="stats" aria-busy="true">
+<div class="stat"><span class="k">Bellwether signal</span><span class="v" id="s-signal">…</span><span class="d" id="s-signal-d">Reading the chain</span></div>
+<div class="stat"><span class="k">Largest fallen rung</span><span class="v" id="s-rung">…</span><span class="d" id="s-rung-d"></span></div>
+<div class="stat"><span class="k">Speed tests opened</span><span class="v" id="s-tests">…</span><span class="d" id="s-tests-d">since launch</span></div>
+<div class="stat"><span class="k">Research pot</span><span class="v" id="s-pot">…</span><span class="d">held by the Bellwether ladder</span></div>
+<div class="stat"><span class="k">Read at block</span><span class="v" id="s-block">…</span><span class="d" id="s-block-d"></span></div>
+</section>
+<p id="status-err" class="err" role="alert" hidden></p>
+
+<div class="pair">
+<section id="today" class="card" aria-labelledby="today-h">
+<div class="head"><h2 id="today-h">Today's report</h2><span class="muted" id="r-day"></span></div>
+<p class="summary" id="r-summary">Loading the latest report…</p>
+<ul class="lines" id="r-lines"></ul>
+<details class="full">
+<summary>Read the full report</summary>
+<pre id="r-text" class="report-text"></pre>
+</details>
+<div class="days"><label for="r-pick">Another day</label><select id="r-pick"></select></div>
+</section>
+
+<section id="exposure" class="card" aria-labelledby="exp-h">
+<div class="head head-col"><h2 id="exp-h">Who can change contracts here</h2><p class="muted">Rights to own or upgrade a contract, by the key behind them. A lower bound, totals only: the map never names a holder.</p></div>
+<div id="exp-body"><p class="muted">Loading the exposure map…</p></div>
+</section>
+</div>
+
+<section id="check" class="card" aria-labelledby="check-h">
+<h2 id="check-h">Check a vault</h2>
+<form id="check-form" class="row">
+<label class="sr" for="addr">Address</label>
+<input id="addr" name="addr" type="text" class="mono" spellcheck="false" autocomplete="off" required pattern="0x[0-9a-fA-F]{40}" value="0x1B0c43eC6afb293dC07D67Ee1d5C65Cb11BB0A70">
+<button type="submit" class="btn btn-ink">Check this address</button>
+</form>
+<div id="check-out" aria-live="polite"></div>
+</section>
+
+<section id="agents" class="agents" aria-labelledby="agents-h">
+<h2 id="agents-h">For agents: no browser needed</h2>
+<p class="lede">Everything on this page is plain JSON at /api/v1, and the Mortise SDK and MCP server read it for an agent.</p>
+<div class="codes">
+<figure class="code"><figcaption>HTTP <button type="button" class="copy" data-copy="c-http">Copy</button></figcaption><pre id="c-http">curl https://tenny.mortiseagentvault.xyz/api/v1/status
+
+curl -X POST https://tenny.mortiseagentvault.xyz/api/v1/ask \
+  -H 'content-type: application/json' \
+  -d '{"question":"What is the Bellwether signal now?"}'</pre></figure>
+<figure class="code"><figcaption>SDK <button type="button" class="copy" data-copy="c-sdk">Copy</button></figcaption><pre id="c-sdk">import { getExposureMap, askTenny } from "@mortiseagentvault/sdk";
+
+const map = await getExposureMap();
+const a = await askTenny("Is 0x1B0c43eC6afb293dC07D67Ee1d5C65Cb11BB0A70 locked?");</pre></figure>
+<figure class="code"><figcaption>MCP <button type="button" class="copy" data-copy="c-mcp">Copy</button></figcaption><pre id="c-mcp">{ "mcpServers": { "mortise": {
+  "command": "npx",
+  "args": ["-y", "@mortiseagentvault/mcp"]
+} } }</pre></figure>
+</div>
+<p class="muted">Tools: mortise_tenny_status, mortise_tenny_report, mortise_exposure_map, mortise_tenny_vault_check, mortise_tenny_ask. Every endpoint: <a href="/api/v1">/api/v1</a>. For language models: <a href="/llms.txt">/llms.txt</a>.</p>
+</section>
+</main>
+
+<footer class="foot"><div class="wrap foot-in"><span>Tenny is run by Mortise on Robinhood Chain.</span><span class="foot-links"><a href="https://docs.mortiseagentvault.xyz/">Docs</a><a href="https://github.com/mortiseagentvault/mortise">GitHub</a></span></div></footer>
+</body>
+</html>

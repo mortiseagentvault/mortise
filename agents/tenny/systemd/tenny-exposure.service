@@ -1,0 +1,40 @@
+[Unit]
+Description=Tenny: quantum exposure map of Robinhood Chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/bin/python3 -I /opt/tenny/exposure.py scan
+TimeoutStartSec=43200
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=2G
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/tenny/exposure
+InaccessiblePaths=-/etc/mortise/tenny-operator.keystore.json -/etc/mortise/tenny-operator.pass -/etc/mortise/raeto-tenny.key
+InaccessiblePaths=-/etc/mortise/tenny-x402.keystore.json -/etc/mortise/tenny-x402.pass
+# Other secrets on the same host go in a drop-in: /etc/systemd/system/tenny-exposure.service.d/
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+LockPersonality=yes

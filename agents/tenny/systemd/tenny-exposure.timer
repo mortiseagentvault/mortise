@@ -1,0 +1,9 @@
+[Unit]
+Description=Tenny: daily quantum exposure map (before the 02:37 UTC report)
+
+[Timer]
+OnCalendar=*-*-* 01:47:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

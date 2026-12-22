@@ -1,0 +1,9 @@
+[Unit]
+Description=Tenny: one Bellwether rung a day, before the exposure scan at 01:47 and the daily report at 02:37 UTC
+
+[Timer]
+OnCalendar=*-*-* 00:19:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
