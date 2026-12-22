@@ -4,6 +4,7 @@ import {
   encodeFunctionData,
   getAddress,
   isAddressEqual,
+  keccak256,
   parseAbi,
   toFunctionSelector,
   zeroAddress,
@@ -12,10 +13,11 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { agentLeaseV2Abi, automationAbi, compoundAbi, gateAbi, rebalanceAbi, subVaultsAbi } from "./abis.ts";
-import { callAdapterInfo, callAdapterVersion } from "./callAdapter.ts";
+import { agentLeaseV2Abi, automationAbi, callAdapterFactoryV2Abi, compoundAbi, gateAbi, rebalanceAbi, subVaultsAbi } from "./abis.ts";
+import { CALL_ADAPTER_V2_RESERVED, callAdapterInfo, callAdapterVersion, type CallAdapterFunction } from "./callAdapter.ts";
 import { deployBlock, mortise, retiredAdapters } from "./addresses.ts";
 import { isMortiseLease } from "./lease.ts";
+import { QUANTUM_AGENT_CODE_HASHES } from "./quantumAgent.ts";
 import { contractSaidNo } from "./reverted.ts";
 import { decodeRootCall, readSchedule, timelocksOf, type Call, type RootCall } from "./userop.ts";
 
@@ -555,4 +557,152 @@ async function keptPoolFunctions(client: PublicClient, adapter: Address, pool: A
     }
   }
   return markets;
+}
+
+const GRANT = { setAgent: sig("setAgent(address,uint64)") };
+const RESERVED_TARGETS = new Set(CALL_ADAPTER_V2_RESERVED.map((a) => a.toLowerCase()));
+const GATE_VIEW = "0x17a90943"; // GATE()
+const TANKS_VIEW = "0x30a02777"; // TANKS()
+
+/** Whether a failed eth_call carries the node's own sign of a revert; any other failure means the chain did not answer. */
+function nodeReverted(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e && typeof e === "object" && depth < 20; depth++, e = (e as { cause?: unknown }).cause) {
+    const x = e as { code?: unknown; details?: unknown; shortMessage?: unknown; message?: unknown };
+    if (x.code === 3 || [x.details, x.shortMessage, x.message].some((m) => typeof m === "string" && /execution reverted/i.test(m))) return true;
+  }
+  return false;
+}
+
+/** The address a view with no arguments returns, or undefined when it reverts or returns anything else (as the V2 adapter reads it). */
+async function readsAddress(client: PublicClient, target: Address, view: Hex): Promise<Address | undefined> {
+  let data: Hex | undefined;
+  try {
+    data = (await client.call({ to: target, data: view })).data;
+  } catch (e) {
+    if (nodeReverted(e)) return undefined;
+    throw e;
+  }
+  if (!data || data.length !== 66 || !/^0x0{24}/.test(data)) return undefined;
+  return getAddress(`0x${data.slice(26)}`);
+}
+
+/**
+ * The functions of a call adapter from the first factory (MortiseCallAdapterFactory) that call a Mortise contract:
+ * one the V2 factory reserves, one that names the Mortise Gate as its GATE (an adapter, a lease, an agent), or a tank
+ * of a reserved tank factory. Such a function runs as the vault against a contract that trusts the vault as its
+ * caller, such as BellwetherGuard or MortisePauseGuard, so the V2 factory refuses to list it. Empty for a V2 adapter
+ * or any other contract.
+ */
+export async function v1MortiseFunctions(client: PublicClient, adapter: Address): Promise<CallAdapterFunction[]> {
+  if (MORTISE_CONTRACTS.has(adapter.toLowerCase()) || (await callAdapterVersion(client, adapter)) !== 1) return [];
+  const info = await callAdapterInfo(client, adapter);
+  const found: CallAdapterFunction[] = [];
+  for (const f of info.functions) {
+    if (RESERVED_TARGETS.has(f.target.toLowerCase())) {
+      found.push(f);
+      continue;
+    }
+    const gateOf = await readsAddress(client, f.target, GATE_VIEW);
+    if (gateOf && isAddressEqual(gateOf, mortise.gate)) {
+      found.push(f);
+      continue;
+    }
+    const tanks = await readsAddress(client, f.target, TANKS_VIEW);
+    if (tanks && RESERVED_TARGETS.has(tanks.toLowerCase())) found.push(f);
+  }
+  return found;
+}
+
+/** Whether `agent` is a quantum agent v1 (MortiseQuantumAgent), read from its code. */
+async function isQuantumAgentV1(client: PublicClient, agent: Address): Promise<boolean> {
+  const code = await client.getCode({ address: agent });
+  return !!code && code !== "0x" && keccak256(code) === QUANTUM_AGENT_CODE_HASHES.v1;
+}
+
+const FACTORY_CREATE = sig("create((address,bytes4,uint8,uint256,uint32,(uint8,uint8,bytes32)[])[],address[],bytes32)");
+
+/**
+ * Keeps grants off a vault that the contracts still accept but Mortise does not sign:
+ * - a call adapter from the first factory that lists a function calling a Mortise contract (v1MortiseFunctions):
+ *   a root call is not signed when it gives an actor such an adapter or turns one of those functions on;
+ * - an adapter with no code yet: access to it, or one of its functions, is given only in the operation that creates
+ *   it through MortiseCallAdapterFactoryV2, whose list cannot call a Mortise contract;
+ * - any call to the first call adapter factory: new adapters come from the V2 factory (createCallAdapter);
+ * - a quantum agent v1, which acts on its HSS signature alone: a root call that names one as an agent is not signed.
+ *   Name a co-signed agent (v1.1), or move an agent v1's place to one with moveAgentCalls. An address with no code yet
+ *   cannot show what will be deployed there, so naming one is signed: make agents with createCosignedAgent, and use
+ *   agentCalls with the agent's key and co-signer to prove such an address before naming it.
+ * Calls that only take access away read nothing. Calls are read as assertAaveV3Separation reads them: the vault's own,
+ * its sub-vaults', and what it schedules.
+ */
+export async function assertSafeGrants(client: PublicClient, vault: Address, c: RootCall, hook: Address = zeroAddress): Promise<void> {
+  const ownTimelocks = timelocksOf(hook);
+  const timelocks = timelocksOf(zeroAddress);
+  // Every call of the operation, schedules included, read first: an adapter may be created after its grant in a batch.
+  const all: Call[] = [];
+  const queue: { vault: Address; calls: Call[]; depth: number }[] = [{ vault, calls: topCalls(c), depth: 0 }];
+  while (queue.length) {
+    const run = queue.shift()!;
+    for (const g of callsByVault(run.vault, run.calls)) {
+      for (const x of g.calls) {
+        if ((isAddressEqual(g.vault, vault) ? ownTimelocks : timelocks).has(x.to.toLowerCase())) {
+          const later = readSchedule(x, run.depth);
+          if (later) {
+            queue.push({ vault: g.vault, calls: topCalls(later), depth: run.depth + 1 });
+            continue;
+          }
+        }
+        all.push(x);
+      }
+    }
+  }
+  const made = new Set<string>();
+  for (const x of all) {
+    if (isAddressEqual(x.to, mortise.callAdapters)) {
+      throw new Error("the operation calls the first call adapter factory; new call adapters come from MortiseCallAdapterFactoryV2 (createCallAdapter)");
+    }
+    if (isAddressEqual(x.to, mortise.callAdaptersV2) && sel(x.data) === FACTORY_CREATE) {
+      const a = argsOf<readonly [readonly unknown[], readonly Address[], Hex]>(callAdapterFactoryV2Abi, x.data!);
+      if (!a) continue;
+      const adapter = await client.readContract({ address: mortise.callAdaptersV2, abi: callAdapterFactoryV2Abi, functionName: "predict", args: a as never });
+      made.add(adapter.toLowerCase());
+    }
+  }
+  const read = new Map<string, Promise<CallAdapterFunction[]>>();
+  const unsafeOf = (adapter: Address) => {
+    const key = adapter.toLowerCase();
+    if (!read.has(key)) read.set(key, v1MortiseFunctions(client, adapter));
+    return read.get(key)!;
+  };
+  const refuse = (adapter: Address, f: CallAdapterFunction) =>
+    new Error(`call adapter ${adapter} comes from the first factory and its function ${f.index} calls Mortise contract ${f.target}, which trusts the vault as its caller; a V2 adapter cannot list it, and the vault does not give it to an actor`);
+  const assertCode = async (adapter: Address) => {
+    if (made.has(adapter.toLowerCase())) return;
+    const code = await client.getCode({ address: adapter });
+    if (!code || code === "0x") {
+      throw new Error(`${adapter} has no code yet; give access to a new call adapter only in the operation that creates it through MortiseCallAdapterFactoryV2 (createCallAdapter)`);
+    }
+  };
+  for (const x of all) {
+    if (!isAddressEqual(x.to, mortise.gate)) continue;
+    const s = sel(x.data);
+    if (s === GRANT.setAgent) {
+      const a = argsOf<readonly [Address, bigint]>(gateAbi, x.data!);
+      if (a && a[1] !== 0n && (await isQuantumAgentV1(client, a[0]))) {
+        throw new Error(`${a[0]} is a quantum agent v1, which acts on its HSS signature alone; name a co-signed agent (v1.1) instead, or move its place to one with moveAgentCalls`);
+      }
+    } else if (s === GATE.setAdapterAccess) {
+      const a = argsOf<readonly [Address, Address, boolean]>(gateAbi, x.data!);
+      if (!a || !a[2]) continue;
+      await assertCode(a[1]);
+      const [first] = await unsafeOf(a[1]);
+      if (first) throw refuse(a[1], first);
+    } else if (s === GATE.setMarket) {
+      const a = argsOf<readonly [Address, Hex, boolean]>(gateAbi, x.data!);
+      if (!a || !a[2]) continue;
+      await assertCode(a[0]);
+      const hit = (await unsafeOf(a[0])).find((f) => f.market.toLowerCase() === a[1].toLowerCase());
+      if (hit) throw refuse(a[0], hit);
+    }
+  }
 }

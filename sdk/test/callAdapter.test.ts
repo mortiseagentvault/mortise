@@ -50,6 +50,7 @@ import {
   simulateActions,
   singleKeyRoot,
   takeover,
+  v1MortiseFunctions,
   type CallSpec,
   type Root,
   type RootCall,
@@ -361,4 +362,47 @@ test("the live test protocol is handed over to the new vault in two steps", asyn
   assert.equal(after.owner, vault);
   assert.equal(after.pendingOwner, undefined);
   assert.equal(after.held, true);
+});
+
+test("a first-factory adapter that calls a Mortise contract is never given to an actor; the live keeper adapter still is", async () => {
+  // The first factory still accepts a list the V2 factory refuses: BellwetherGuard.setLevel under a lone signed bound,
+  // and a read of the live lease, a contract that names the Gate as its GATE.
+  const listed = [
+    callSpec({ target: mortise.bellwetherGuard, signature: "setLevel(uint8)", rules: [{ arg: 0, check: "SignedAtMost", value: 127n }] }),
+    callSpec({ target: G6_LEASE, signature: "ended()" }),
+  ];
+  const args = [listed.map((x) => ({ ...x, args: x.args.map((r) => ({ index: r.index, check: CALL_CHECK[r.check], value: r.value })) })), [], KEEPER_SALT] as const;
+  const { request, result: bad } = await f.client.simulateContract({ address: mortise.callAdapters, abi: callAdapterFactoryAbi, functionName: "create", args, account: f.wallets[0]!.account! });
+  assert.equal((await f.client.waitForTransactionReceipt({ hash: await f.wallets[0]!.writeContract(request) })).status, "success");
+  assert.deepEqual(
+    (await v1MortiseFunctions(f.client, bad)).map((x) => [x.index, x.target]),
+    [
+      [0, mortise.bellwetherGuard],
+      [1, G6_LEASE],
+    ],
+  );
+  assert.deepEqual(await v1MortiseFunctions(f.client, G6_ADAPTER), []);
+  assert.deepEqual(await v1MortiseFunctions(f.client, mortise.weth), []);
+
+  const actor = f.accounts[2]!.address;
+  const build = (call: RootCall) => buildRootOp(f.client, vault, call, { root: ownerRoot, signers: [ownerSigner] });
+  await assert.rejects(build({ kind: "single", call: gate.setAdapterAccess(actor, bad, true) }), /comes from the first factory and its function 0 calls Mortise contract/);
+  await assert.rejects(build({ kind: "single", call: gate.setMarket(bad, callMarket(1, G6_LEASE, listed[1]!.selector), true) }), /its function 1 calls Mortise contract/);
+  // Taking access away reads nothing and is signed; so is giving the live keeper adapter, whose target is not Mortise's.
+  await build({ kind: "single", call: gate.setAdapterAccess(actor, bad, false) });
+  await build({ kind: "single", call: gate.setMarket(bad, callMarket(0, mortise.bellwetherGuard, listed[0]!.selector), false) });
+  await build({ kind: "single", call: gate.setAdapterAccess(actor, G6_ADAPTER, true) });
+
+  // An adapter not deployed yet: the first factory is refused even in the operation that would create it, and access to
+  // an address with no code is given only where the same operation creates it through the V2 factory.
+  const fresh = [callSpec({ target: WETH, signature: "deposit()", maxValue: parseEther("0.01") })];
+  const firstArgs = [fresh.map((x) => ({ ...x, args: [] })), [], KEEPER_SALT] as const;
+  const firstNext = await f.client.readContract({ address: mortise.callAdapters, abi: callAdapterFactoryAbi, functionName: "predict", args: firstArgs });
+  const firstCreate = { to: mortise.callAdapters, value: 0n, data: encodeFunctionData({ abi: callAdapterFactoryAbi, functionName: "create", args: firstArgs }) };
+  await assert.rejects(build({ kind: "execute", calls: [firstCreate, gate.setAdapterAccess(actor, firstNext, true)] }), /first call adapter factory/);
+  await assert.rejects(build({ kind: "single", call: gate.setAdapterAccess(actor, firstNext, true) }), /has no code yet/);
+  const v2Next = await predictCallAdapter(f.client, fresh);
+  assert.equal(await f.client.getCode({ address: v2Next }), undefined);
+  await assert.rejects(build({ kind: "single", call: gate.setMarket(v2Next, callMarket(0, WETH, fresh[0]!.selector), true) }), /has no code yet/);
+  await build({ kind: "execute", calls: [...callAdapterSetup({ actor, adapter: v2Next, specs: fresh, enable: [0] }), createCallAdapter(fresh)] });
 });

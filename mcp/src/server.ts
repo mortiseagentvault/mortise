@@ -114,7 +114,7 @@ const resendUntil = (arrived: number) => arrived + WRITE_BUDGET_MS - 8_000;
 const actionList = z.array(actionSchema).min(1).max(16);
 
 /** The MCP server for one agent key in one vault. Every limit is enforced on-chain by the Gate, not here. */
-export const SERVER_INFO = { name: "mortise", version: "1.2.0" };
+export const SERVER_INFO = { name: "mortise", version: "1.3.0" };
 
 export function createServer(c: Connection, hide: (s: string) => string, o: { selfRun?: boolean } = {}) {
   const server = new McpServer({ ...SERVER_INFO });

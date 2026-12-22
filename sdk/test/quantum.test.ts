@@ -24,6 +24,7 @@ import {
   createCosignedAgent,
   isQuantumAgent,
   createQuantumAgent,
+  quantumAgentFactoryAbi,
   createTank,
   createVault,
   ecdsaRootSigner,
@@ -389,8 +390,12 @@ test("a quantum agent acts through its relayer within the vault's limits", async
     ],
   });
   assert.equal(setup.res.success, true);
-  assert.deepEqual(await createQuantumAgent(f.client, f.wallets[0]!, key.publicKey()), { agent, created: true });
-  assert.deepEqual(await createQuantumAgent(f.client, f.wallets[0]!, key.publicKey()), { agent, created: false });
+  // The SDK no longer makes an agent v1; one made straight from the factory still acts.
+  await assert.rejects(createQuantumAgent(f.client, f.wallets[0]!, key.publicKey()), /no longer makes one/);
+  const { request } = await f.client.simulateContract({ address: mortise.quantumAgents, abi: quantumAgentFactoryAbi, functionName: "create", args: [key.publicKey().quantumId, key.publicKey().quantumRoot], account: f.wallets[0]!.account! });
+  assert.equal((await f.client.waitForTransactionReceipt({ hash: await f.wallets[0]!.writeContract(request) })).status, "success");
+  // Once it exists, no root call names it again: it acts on its HSS signature alone.
+  await assert.rejects(lockedOp({ kind: "single", call: gate.setAgent(agent, NEVER) }), /quantum agent v1/);
   const store = fileIndexStore(join(dir, "keys"), key.publicKey().quantumId);
   await initIndex(store, { contract: agent });
   const relayer = f.wallets[3]!;
@@ -485,7 +490,7 @@ test("a co-signed agent needs both keys, takes over from a v1 agent in one root 
   await assert.rejects(sendAsQuantumAgent(f.client, f.wallets[3]!, v1, { signer: v1Key, store: v1Store }, wrap), /NotAgent/);
   // The co-signed agent's key is known to belong to it, so no other agent or vault can take it.
   assert.deepEqual(await hssKeyHolders(f.client, key.publicKey().quantumId), [agent]);
-  await assert.rejects(createQuantumAgent(f.client, f.wallets[0]!, key.publicKey()), /already belongs/);
+  await assert.rejects(createCosignedAgent(f.client, f.wallets[0]!, f.wallets[6]!.account.address, key.publicKey()), /already belongs/);
 });
 
 // --- migration ------------------------------------------------------------------------------------------------

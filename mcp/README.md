@@ -77,7 +77,7 @@ the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp@1.2.0"],
+      "args": ["-y", "@mortiseagentvault/mcp@1.3.0"],
       "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }

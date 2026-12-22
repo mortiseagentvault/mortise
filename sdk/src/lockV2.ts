@@ -39,7 +39,7 @@ import {
   type RootOpOptions,
   type UserOperation,
 } from "./userop.ts";
-import { assertAaveV3Separation } from "./review.ts";
+import { assertAaveV3Separation, assertSafeGrants } from "./review.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
 
@@ -499,6 +499,7 @@ export async function buildLockV2RootOp(client: PublicClient, vault: Address, ro
   const hook = await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" });
   assertScheduledUninstallTypes(vault, rootCall, hook);
   await assertAaveV3Separation(client, vault, rootCall, hook);
+  await assertSafeGrants(client, vault, rootCall, hook);
   await assertNoFirstLockGuardian(client, rootCall, hook);
   const keyChange = isLockV2KeyChange(rootCall, hook);
   if (hasHss(pq) && nextIndex >= HSS.capacity - HSS.reserved && !keyChange) {

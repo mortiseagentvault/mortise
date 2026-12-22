@@ -25,7 +25,7 @@ import {
 import { accountAbi, entryPointAbi, factoryAbi, safe7579Abi } from "./abis.ts";
 import { external, mortise, robinhood } from "./addresses.ts";
 import { decodeMortiseError, revertData } from "./errors.ts";
-import { assertAaveV3Separation } from "./review.ts";
+import { assertAaveV3Separation, assertSafeGrants } from "./review.ts";
 import { encodePasskeySignature, encodeRoot, encodeRootSignature, type Root } from "./root.ts";
 
 /** One call the vault makes. */
@@ -442,6 +442,7 @@ export async function buildRootOp(client: PublicClient, vault: Address, call: Ro
   // A new vault has no hook yet and no debt; an existing one is read for what it schedules.
   const hook = exists ? await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" }) : zeroAddress;
   await assertAaveV3Separation(client, vault, call, hook);
+  await assertSafeGrants(client, vault, call, hook);
   // Without code at the vault the call cannot be simulated, so a first userOp gets a fixed call gas limit.
   const callGas = o.gas?.callGasLimit ?? (exists ? ((await simulateRootCall(client, vault, callData)) * 13n) / 10n + 50_000n : 3_000_000n);
   const block = await client.getBlock();

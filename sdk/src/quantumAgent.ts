@@ -25,6 +25,7 @@ import { headBlock, releaseIndex, signWithStore, type HssIndexStore } from "./hs
 import { restoreState, type RestoreCounter } from "./restore.ts";
 import { assertKeyFree } from "./quantum.ts";
 import { gate } from "./calls.ts";
+import { v1MortiseFunctions } from "./review.ts";
 import type { Call } from "./userop.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
@@ -116,28 +117,13 @@ export async function quantumAgentVersion(client: PublicClient, agent: Address):
 }
 
 /**
- * Deploys a quantum agent v1 for this key (anyone may pay), after checking no other contract ever held the key. `created` is
- * true only when this call's own transaction deployed it, not when it existed or another transaction got there first.
+ * Refused: a quantum agent v1 acts on its HSS signature alone, so the SDK no longer makes one. Make a co-signed agent
+ * with createCosignedAgent, and move an existing agent v1's place in the Gate to it with moveAgentCalls. A vault's
+ * root call that names an agent v1 is not signed (assertSafeGrants).
+ * @deprecated Use createCosignedAgent.
  */
-export async function createQuantumAgent(client: PublicClient, wallet: Wallet, key: { quantumId: Hex; quantumRoot: Hex }): Promise<{ agent: Address; created: boolean }> {
-  const agent = await predictQuantumAgent(client, key);
-  await assertKeyFree(client, key.quantumId, agent);
-  const code = await client.getCode({ address: agent });
-  if (code && code !== "0x") return { agent, created: false };
-  const { request } = await client.simulateContract({ ...F, account: wallet.account, functionName: "create", args: [key.quantumId, key.quantumRoot] });
-  const hash = await wallet.writeContract(request);
-  const r = await client.waitForTransactionReceipt({ hash });
-  if (r.status !== "success") throw new Error(`creating the quantum agent reverted in ${hash}`);
-  const created = r.logs.some((log) => {
-    if (log.address.toLowerCase() !== mortise.quantumAgents.toLowerCase()) return false;
-    try {
-      const ev = decodeEventLog({ abi: quantumAgentFactoryAbi, data: log.data, topics: log.topics });
-      return ev.eventName === "AgentCreated" && ev.args.agent.toLowerCase() === agent.toLowerCase();
-    } catch {
-      return false;
-    }
-  });
-  return { agent, created };
+export async function createQuantumAgent(_client: PublicClient, _wallet: Wallet, _key: { quantumId: Hex; quantumRoot: Hex }): Promise<{ agent: Address; created: boolean }> {
+  throw new Error("a quantum agent v1 acts on its HSS signature alone, so the SDK no longer makes one; use createCosignedAgent");
 }
 
 function gateCallData(c: GateCall): Hex {
@@ -373,7 +359,9 @@ export async function setAgentCosigner(client: PublicClient, cosigner: Wallet, a
  * to its co-signed successor: the new agent is named until `until` with the old one's adapters, open markets, caps and
  * open floor (read from the Gate for the adapters and tokens given), then the old one is removed. The new agent's caps
  * start a fresh window, so in the window of the move it may spend a full cap on top of what the old one spent. A module
- * that names the old agent as its keeper keeps it until the owner changes that module's settings.
+ * that names the old agent as its keeper keeps it until the owner changes that module's settings. A call adapter from
+ * the first factory that calls a Mortise contract is not passed on (assertSafeGrants): the old agent's access to it
+ * ends with the old agent.
  */
 export async function moveAgentCalls(
   client: PublicClient,
@@ -391,6 +379,7 @@ export async function moveAgentCalls(
       client.readContract({ ...g, functionName: "canUse", args: [vault, from, adapter] }),
       client.readContract({ ...g, functionName: "hasOpenMarkets", args: [vault, from, adapter] }),
     ]);
+    if ((canUse || open) && (await v1MortiseFunctions(client, adapter)).length > 0) continue;
     if (canUse) calls.push(gate.setAdapterAccess(to, adapter, true));
     if (open) calls.push(gate.setOpenMarkets(to, adapter, true));
   }

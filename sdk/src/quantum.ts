@@ -37,7 +37,7 @@ import {
   type RootOpOptions,
   type UserOperation,
 } from "./userop.ts";
-import { assertAaveV3Separation } from "./review.ts";
+import { assertAaveV3Separation, assertSafeGrants } from "./review.ts";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
 
@@ -342,6 +342,7 @@ export async function buildLockedRootOp(client: PublicClient, vault: Address, ca
   const hook = await client.readContract({ address: vault, abi: safe7579Abi, functionName: "getActiveHook" });
   assertScheduledUninstallTypes(vault, call, hook);
   await assertAaveV3Separation(client, vault, call, hook);
+  await assertSafeGrants(client, vault, call, hook);
   const rotation = isLockRotation(call, hook);
   // A new HSS key must never have signed for another contract, a Lock v2 vault included.
   for (const id of lockKeysSet(call, hook)) if (!same(id, key.quantumId)) await assertKeyFree(client, id, vault);

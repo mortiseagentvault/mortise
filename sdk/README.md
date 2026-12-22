@@ -8,8 +8,8 @@ TypeScript client for [Mortise](../README.md) vaults on Robinhood Chain (chain i
 - **Agent side.** Actions for every adapter, simulation, execution through the Gate, module triggers and a
   read of what an agent may still do.
 - **Post-quantum.** Vaults under the quantum lock, whose root operations need the owner's keys and a
-  hash-based HSS signature (RFC 8554, NIST SP 800-208), and quantum agents signed by an HSS key alone. The
-  SDK signs HSS itself and keeps every one-time key used once.
+  hash-based HSS signature (RFC 8554, NIST SP 800-208), and quantum agents that need an HSS key and a co-signer.
+  The SDK signs HSS itself and keeps every one-time key used once.
 - **Gas tanks.** A vault's own paymaster: the vault's root operations paid from ETH set aside for gas, within
   caps per operation and per day.
 
@@ -237,6 +237,12 @@ callSpec({ target: PROTOCOL, signature: "setRoute(address[])", shape: [[TOKEN_A,
 A list given as raw words is checked word by word only: its author pins each dynamic argument's offset and length
 word with an `Equal` rule, since `checkCallSpecs` cannot tell a raw word from an offset. `callAdapterInfo` and `callAdaptersOf` read adapters of
 either factory; `version` tells which one made it.
+
+From 1.3.0 every root operation is checked before it is signed (`assertSafeGrants`), scheduled calls and sub-vaults
+included. The SDK does not give an actor a first-factory adapter that calls a Mortise contract
+(`v1MortiseFunctions` lists those functions), does not call the first factory, and gives access to an adapter with no
+code yet only in the operation that creates it through `MortiseCallAdapterFactoryV2`. Calls that only take access
+away pass this check.
 
 `callStepFor` refuses a signature whose selector differs from the listed one and a wrong number of words, since
 the adapter puts the listed selector in front of whatever words it gets. `takeover.propose` and
@@ -551,7 +557,11 @@ The Gate call is simulated as the agent before it is signed, so a call the Gate 
 (`MortiseQuantumAgent`, v1) as well; `quantumAgentVersion` tells them apart. To move a vault from a v1 agent to a
 co-signed one, `moveAgentCalls(client, vault, oldAgent, newAgent, { until, adapters, tokens })` gives the calls
 for one root operation: the new agent named with the old one's adapters, open markets, caps and open floor, and
-the old one removed. The new agent's caps start a fresh window.
+the old one removed. The new agent's caps start a fresh window. A first-factory call adapter that calls a Mortise
+contract is left behind.
+
+From 1.3.0 the SDK makes only co-signed agents: `createQuantumAgent` throws, and a root operation that names a
+deployed v1 agent is not signed. A v1 agent already named keeps working until its end date; move it before then.
 
 ## Upgrading from 0.3
 
