@@ -1,0 +1,12 @@
+[package]
+name = "keystore"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+leanvm_guest = { path = "../../leanvm/sdk" }
+stateproof = { path = "../../leanvm/programs/stateproof/guest" }
+thiserror = { version = "2", default-features = false }
+
+[workspace]

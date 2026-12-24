@@ -1,0 +1,174 @@
+{
+  "batch_shapes": [
+    {
+      "depth": 23,
+      "lanes": 53,
+      "leaf": 64,
+      "point": 6,
+      "queries": 56,
+      "rows": 6685
+    },
+    {
+      "depth": 22,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 32,
+      "rows": 3713
+    },
+    {
+      "depth": 21,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 23,
+      "rows": 2589
+    },
+    {
+      "depth": 20,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 18,
+      "rows": 2001
+    },
+    {
+      "depth": 19,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 14,
+      "rows": 1481
+    },
+    {
+      "depth": 19,
+      "lanes": 48,
+      "leaf": 64,
+      "point": 6,
+      "queries": 56,
+      "rows": 5585
+    },
+    {
+      "depth": 18,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 32,
+      "rows": 3201
+    },
+    {
+      "depth": 17,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 23,
+      "rows": 2197
+    },
+    {
+      "depth": 16,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 17,
+      "rows": 1621
+    },
+    {
+      "depth": 22,
+      "lanes": 35,
+      "leaf": 64,
+      "point": 6,
+      "queries": 56,
+      "rows": 5457
+    },
+    {
+      "depth": 21,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 32,
+      "rows": 3585
+    },
+    {
+      "depth": 20,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 23,
+      "rows": 2493
+    },
+    {
+      "depth": 19,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 18,
+      "rows": 1917
+    },
+    {
+      "depth": 18,
+      "lanes": 0,
+      "leaf": 16,
+      "point": 4,
+      "queries": 14,
+      "rows": 1445
+    }
+  ],
+  "batches": 14,
+  "code_bytes": 396662,
+  "code_hash": "0x19b3493908725e7b30f8f0c8428a91bc3e7c2f8cc764006c8a5e7d6baac74703",
+  "deployment_hash": "0xad071e6d0e6c120bb212686ced80278618a8ee540c866c73f27320e649d36e7f",
+  "ops": 34160,
+  "registers": 2063,
+  "segments": [
+    {
+      "estimate": 23627438,
+      "length": 107806,
+      "load": 0,
+      "messages": 2816,
+      "save": 449,
+      "sums": 0
+    },
+    {
+      "estimate": 21369140,
+      "length": 49253,
+      "load": 449,
+      "messages": 261,
+      "save": 646,
+      "sums": 5
+    },
+    {
+      "estimate": 25989826,
+      "length": 123722,
+      "load": 646,
+      "messages": 2904,
+      "save": 402,
+      "sums": 4
+    },
+    {
+      "estimate": 21924670,
+      "length": 52097,
+      "load": 402,
+      "messages": 243,
+      "save": 258,
+      "sums": 5
+    },
+    {
+      "estimate": 11917896,
+      "length": 63784,
+      "load": 258,
+      "messages": 0,
+      "save": 0,
+      "sums": 0
+    }
+  ],
+  "starts": [
+    0,
+    107806,
+    157059,
+    280781,
+    332878,
+    396662
+  ],
+  "statement": 100,
+  "values": 102
+}

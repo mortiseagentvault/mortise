@@ -1,0 +1,6 @@
+# leanVM, fetched and patched by setup-leanvm.sh
+/leanvm/
+target/
+out/
+cache/
+foundry.lock

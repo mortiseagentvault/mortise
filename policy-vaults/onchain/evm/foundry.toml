@@ -1,0 +1,23 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["../../../lib"]
+auto_detect_remappings = false
+remappings = ["forge-std/=../../../lib/forge-std/src/"]
+solc_version = "0.8.28"
+evm_version = "cancun"
+via_ir = true
+optimizer = true
+optimizer_runs = 50000
+bytecode_hash = "none"
+cbor_metadata = false
+gas_limit = "18446744073709551615"
+memory_limit = 4294967296
+# A test's `new` stays a CREATE, so that `vm.expectRevert` checks the creation itself and the test runs on after it.
+dynamic_test_linking = false
+fs_permissions = [
+    { access = "read", path = "./fixture" },
+    { access = "read", path = "./fixture2" },
+    { access = "read", path = "./fixture-ops" },
+]

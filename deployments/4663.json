@@ -16,6 +16,117 @@
     "deployer": "0xF6c99129c1B2e2988CD4D15d67Cb2dd26a8e9501",
     "operator": "0x4acCf55Cef4fb9668d90fe475D41248e0555b455"
   },
+  "policyVaults": {
+    "source": "policy-vaults/",
+    "firstBlock": 145589875,
+    "lastBlock": 145589993,
+    "deployer": "0xF6c99129c1B2e2988CD4D15d67Cb2dd26a8e9501",
+    "storeDeployer": "0x6C97480FAac0b454534d7350fE83bD91Ae7CcEDc",
+    "deploymentHash": "0xad071e6d0e6c120bb212686ced80278618a8ee540c866c73f27320e649d36e7f",
+    "programSha256": "f436f3529ad46c491cd004982cd06db8f8ca6c4e750b0c1ca7f32608f01d64d4",
+    "contracts": {
+      "rootCheck": {
+        "address": "0xC70A3D2614eb3815A24DD1A12E048CD0267468c1",
+        "transaction": "0x09109babbefde29cc02026acca85723fb756992878261c227df962ca7cc23009",
+        "block": 145589875
+      },
+      "rootSettle": {
+        "address": "0x802b205AA6111384CBf7C543AcE03490107a4927",
+        "transaction": "0x6691ea9efab29d4773c10e44ac7d6ec908c092fd22df65710462dd7115e9e4c8",
+        "block": 145589896
+      },
+      "policyStore": {
+        "address": "0xDa0bf42bf807cb09Ad50ee9f25aa2FB11cbA4d65",
+        "transaction": "0x73fef08f1869acceeb2222cb179f73513e290a924c8c18e7886224023e537e0a",
+        "block": 145589926
+      },
+      "policyKey": {
+        "address": "0x46E3249bF0939Ce587C4c339f63448f5aA9298bb",
+        "transaction": "0xf014a363644daa422b8a2e31be72d723b33219cedbd9d6a6466d2e7a20cd7209",
+        "block": 145589947
+      },
+      "policySetup": {
+        "address": "0x4782fF1d0Ee5cBB5081B8e863C8ea9952F449f98",
+        "transaction": "0x8a95e2ff7c07e174d776bb3197be8cdcb327baf69b1e8829196b65345724a0a5",
+        "block": 145589971
+      },
+      "factory": {
+        "address": "0x58Cc78ea3baB5fDDEeb67d82bC831B899B858Dca",
+        "transaction": "0x9453fc2bc915c44e2ca6ae60a6a26691fcb818a344bfee7aad8f408aabbbba30",
+        "block": 145589993
+      }
+    },
+    "chunks": [
+      {
+        "address": "0xa7b1Bd11BDfBCB4313C777D7954f4704068754dc",
+        "transaction": "0xdc84347eb4d760474c78af3f41dc9bafd9db49ff7547e2c2d75e00b3a717df1d"
+      },
+      {
+        "address": "0xDC937c85111889170427F88FA8E4dd7FCd57D587",
+        "transaction": "0xf082cabade36f081283877e9746746fd5d0c4276f1989751ca7e99fc9c46c86f"
+      },
+      {
+        "address": "0x906a99D9d034596b2d7055544CE4F6D1Cfe7854F",
+        "transaction": "0x18db77f14f145da28a04b92a93a8c946e0c4e324dd3c6e174160309e853186db"
+      },
+      {
+        "address": "0x9591D83f486Ea7A7cEC0cBb82e0f3daa7b5CF2cC",
+        "transaction": "0xc45fd3312d70f9871deeea419c110e95442f4d715cb46d910eb66e78065e1869"
+      },
+      {
+        "address": "0x64DdB573c5cEb82FDf768b5df9f8559033e24332",
+        "transaction": "0x86bcdb9148790ad647cce62a4f19446e0c5fe2e2e4e80b033aaa2380a5b5c86a"
+      },
+      {
+        "address": "0xa3c27b222E283d24ed5592a15c11875609507697",
+        "transaction": "0x5420d0b2721e7c620b1b6466dfc1004076785af4454e773c0ad81dfdea8e0c55"
+      },
+      {
+        "address": "0x8a6bC71A28B77700D729F9d61a3cEBF1E2e56CCe",
+        "transaction": "0xc0ae60cd30e13b76321a34e7790b334201546f575c992c35d5a2cac641ccc3dd"
+      },
+      {
+        "address": "0xdAe150649123A34095597E37ff00B3E0659843E9",
+        "transaction": "0x3532d48085287fa32b31eafa29aba8637299c141a9ba0a9c4ce54f4494baeef6"
+      },
+      {
+        "address": "0x6F38D34Cc5eD200176Ae2b7d2e8e70fD9eaD5CeF",
+        "transaction": "0x3677e1db6922ced5748c1393d9f99274cda16df97765da1ac2b3126efb7a223c"
+      },
+      {
+        "address": "0x76b5f2F6c0A615e2616570e22E2d1758CE6F8ECE",
+        "transaction": "0xf84dcb3ed9bb32b175b0f7f0020670b230ff8e0d03940e5ddaebbd10df1ca755"
+      },
+      {
+        "address": "0x4AEbF3C13B11EA244e2C6243B26A346d98C310F0",
+        "transaction": "0x27b46b7dfbf7b0926beff2a1886674170e16d2226a4b2b29046a5ffc9f0bd880"
+      },
+      {
+        "address": "0x46aD8F55b2495C41f95c76C46a8B3Bd61D056195",
+        "transaction": "0xddd81260a20d502770bdd2ccdc47756faa31242e54a6cb2777c5659fe386113b"
+      },
+      {
+        "address": "0xb2921151aAe746f2855c39AE7e75fF7f3C9af14A",
+        "transaction": "0x67d23d549e0e2c90c69b8dde20d9c16d2b39627aa1d1acd3485dac807bcab139"
+      },
+      {
+        "address": "0x30896E90F3074066E1F9ac627416D77D1589c891",
+        "transaction": "0xf2f859cc266d304bc38732d507e5d21f3f090934f5f33bf5551edadf76613f15"
+      },
+      {
+        "address": "0x0BBf5B0bB58C9d3d667257BD0B8C7f65b39339B1",
+        "transaction": "0xc32efcd75d8ec50811d8c19953d0995faf28b623654e9844c2057fc25dbe6774"
+      },
+      {
+        "address": "0xFD3AE9B960230C09d549e8e59C665328d9ca5786",
+        "transaction": "0x55c911c1f760cdf39b351767123b02cda2efcd650333bef6845cdf89aaffcc96"
+      },
+      {
+        "address": "0xf67B8470627997247785c1D1E107D36c2ED67024",
+        "transaction": "0x01e8c28babc1d3949c1e7c456f91a622f00c3dcca253afecfe779e93bd347fe5"
+      }
+    ]
+  },
   "contracts": {
     "rootValidator": "0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC",
     "gate": "0x5713DF62cFa2dACe935fc207543817dd6348b567",

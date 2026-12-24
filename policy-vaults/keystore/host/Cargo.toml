@@ -1,0 +1,28 @@
+[package]
+name = "keystore-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# Lets a test choose what hides the parts' links. A proof made so may hide nothing.
+known-blinds = []
+
+[dev-dependencies]
+keystore-host = { path = ".", features = ["known-blinds"] }
+
+[dependencies]
+keystore = { path = "../keystore" }
+policy = { path = "../policy" }
+leansphincs = { path = "../../leanvm/programs/leansphincs/guest" }
+stateproof = { path = "../../leanvm/programs/stateproof/guest" }
+leanvm = { path = "../../leanvm/crates/leanvm_core" }
+leanvm_guest = { path = "../../leanvm/sdk" }
+rand_core = { version = "0.9", features = ["os_rng"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+debug = 1
+
+[workspace]

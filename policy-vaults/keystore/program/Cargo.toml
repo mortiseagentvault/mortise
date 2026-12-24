@@ -1,0 +1,20 @@
+[package]
+name = "program"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+keystore = { path = "../keystore" }
+leanvm_guest = { path = "../../leanvm/sdk" }
+leanvm = { path = "../../leanvm/crates/leanvm_core" }
+stateproof = { path = "../../leanvm/programs/stateproof/guest" }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = true
+codegen-units = 1
+debug = "line-tables-only"

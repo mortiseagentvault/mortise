@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
-  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-78%20contracts%20verified-5E5CE6" alt="78 contracts verified on Sourcify"></a>
+  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-84%20contracts%20verified-5E5CE6" alt="84 contracts verified on Sourcify"></a>
   <a href="#the-post-quantum-lock"><img src="https://img.shields.io/badge/post--quantum-HSS%20%2B%20SLH--DSA-5E5CE6" alt="Post-quantum: HSS (NIST SP 800-208) and SLH-DSA (FIPS 205)"></a>
   <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-10142E" alt="ERC-7579"></a>
   <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-131%20checks%20passing-5E5CE6" alt="Halmos: 131 checks passing"></a>
@@ -26,6 +26,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#the-post-quantum-lock">Post-quantum lock</a> ·
+  <a href="#policy-vaults">Policy vaults</a> ·
   <a href="#bellwether">Bellwether</a> ·
   <a href="#modules">Modules</a> ·
   <a href="#for-agents">For agents</a> ·
@@ -45,18 +46,22 @@ A Lock v2 vault can change its scheme later without moving the funds.
 - **Modular.** 46 modules are live on mainnet: swaps on Uniswap, PancakeSwap, Aero and 1inch, launch curves, lending, borrowing, fixed
   yield, liquidity, yield vaults, bridges, x402 payments, perps margin, DCA, scheduled tasks, rebalancing,
   auto-compounding, keeper calls to a protocol's own contracts, sub-vaults and the controls that keep the vault
-  the owner's. Each one plugs into any vault and comes out the same way.
+  the owner's. Each one plugs into any vault with the Gate and comes out the same way.
 - **Post-quantum.** The lock adds a hash-based signature to every root operation: HSS, which NIST approved in
   SP 800-208, SLH-DSA from FIPS 205, or both at once, and a Lock v2 vault can switch schemes in place. Public contracts,
   `MortiseQuantumCheck` and `MortiseQuantumCheckV2`, answer on chain whether a vault is locked. Agents can sign
   with their own post-quantum key too.
+- **Private.** Policy vaults keep their key in one private store, after the draft ERC "Private Policy Keystore".
+  Many vaults can follow one policy of hash-based keys without the chain showing which, and every spend rests on
+  zero-knowledge proofs that the policy in force approved it.
 - **Bellwether.** A public measure on chain of how large an elliptic curve discrete logarithm anyone can solve:
   20 fixed challenges from 6 bits up to secp256k1 itself, timed speed tests on fresh points, and a reward pot. Its
   signal, a level from 0 to 3, can pause the vaults that chose to follow it.
 - **Built for agents.** An agent acts through the MCP server or the TypeScript SDK with its own key and never
   holds the owner's. One policy engine, the Mortise Gate, checks every action it takes against the owner's
   settings and limits, and anything outside them fails as a whole.
-- **Deployed once.** 78 contracts on Robinhood Chain mainnet, every one verified on Sourcify. No Mortise
+- **Deployed once.** 84 contracts on Robinhood Chain mainnet, every one verified on Sourcify, and the 17 code
+  chunks of the policy vaults' verifier, which its constructor checks against its deployment hash. No Mortise
   contract sits behind a proxy or has an upgrade path, and no admin key can reach a vault.
 
 ## How it works
@@ -96,8 +101,9 @@ owner command is an ERC-4337 user operation through EntryPoint v0.7. The layers,
 | Layer | Contracts | Standard | Role |
 |---|---|---|---|
 | Account | Safe 1.4.1 (SafeL2) proxy with Safe7579 v2.0.0 | ERC-4337, ERC-7579 | Holds the funds. Its only Safe owner is a sealed address with no key, so only the root validator can sign for it |
-| Creation | `MortiseFactory`, `MortiseSetup`, and a pair for each quantum lock | Safe setup | Creates each vault at an address fixed by its root and a salt, with Safe7579, the root and the Gate installed |
+| Creation | `MortiseFactory`, `MortiseSetup`, and a pair for each quantum lock and for policy vaults | Safe setup | Creates each vault at an address fixed by its root and a salt, with Safe7579 and the root installed, and the Gate on every vault but a policy vault, whose key is its only module |
 | Root | `MortiseRootValidator`, or `MortiseQuantumLock` or `MortiseQuantumLockV2` on a locked vault | ERC-7579 validator | Validates owner commands: one to ten ECDSA keys or passkeys with a threshold, plus the vault's hash-based signatures on a locked vault (HSS, SLH-DSA or both on Lock v2); guardians and recovery |
+| Policy root | `MortisePolicyKey` with `PolicyStore`, `RootCheck` and `RootSettle`, on a policy vault | ERC-7579 validator, draft ERC "Private Policy Keystore" | Runs an operation once a leanVM proof over zero-knowledge proofs shows that the policy in force in the store approved it |
 | Messages | `MortiseSigner` | ERC-7579 validator and fallback, ERC-1271, ERC-7739 | Optional message signing by the root, each signature bound to one vault |
 | Policy | `MortiseGate` | ERC-7579 executor | The executor every agent and strategy module goes through: checks every call, limit, swap rate and approval |
 | Pieces | 34 adapters, 4 strategy modules | Mortise adapter and module interfaces (`IMortise`) | Adapters turn an action into exact calls; strategy modules propose actions on their own. Both plug into the Gate |
@@ -162,6 +168,28 @@ sub-vault, cancelling schedules, and the calls that end a pause or a pending rec
 run. Only the vault sets its caps and takes ETH out of it, its ETH goes only to the vault, and no pauser, guardian
 or stranger can freeze or empty it, so a pause cannot stop it paying the owner's exit.
 
+## Policy vaults
+
+A policy vault keeps its key in one private store, after the draft ERC "Private Policy Keystore"
+([ethereum/ERCs#2413](https://github.com/ethereum/ERCs/pull/2413)) and
+[Private account abstraction](https://ethresear.ch/t/private-account-abstraction/26517), built for ERC-4337 accounts:
+the proof is verified on chain beforehand and the vault reads the result. Any number of vaults can follow one policy,
+and one update replaces it for all of them. A vault holds only a salted hash of the policy's key, so the chain does
+not show which vaults share a policy.
+
+| | |
+|---|---|
+| Policy | A program run in leanVM: by default a threshold of leanSPHINCS keys, a hash-based signature scheme, to spend, and another threshold of them to replace the policy. Every proof also opens the policy with the owner's secret, so the secret and the policy's keys together make every spend and every replacement |
+| Proof | Each spend rests on one leanVM proof over three zero-knowledge proofs, that the policy in force at the key approved the operation under a state root of Robinhood Chain at most 768 seconds old |
+| Verifier | `RootCheck` runs the proof's root checks, which the patched leanVM (`policy-vaults/leanvm.patch`) records from its Rust verifier as EVM code, one segment per transaction, and `RootSettle` settles the query batches over Keccak Merkle paths and marks the statement proven. On mainnet a proof took 14 transactions, each within the chain's 32M gas limit |
+| Vault key | `MortisePolicyKey`, an ERC-7579 validator and the vault's only module, runs an operation once its statement is proven, the block's header checked against the history contract. Every approval is an operation the policy proves, so a policy vault signs no off-chain messages, and no approval can change the vault's modules, key, code or delegation |
+| Store | `PolicyStore` has no owner: only the policy in force replaces itself. An operation the old policy approved under a root from before the change stays valid until that root is 768 seconds old |
+| Escape hatch | Without a state proof, an operation names the key and the vault reads the store directly. Such a spend shows which key the vault follows, so a wallet keeps it for when no state proof can be had |
+
+An operation's validation reads the verifier, the history contract and, for the escape hatch, the store, so it goes
+straight to the EntryPoint's `handleOps`, which any address can call, or to a bundler that accepts those reads. The keystore program, the verifier, the contracts and how to
+build and test them are in [`policy-vaults/`](policy-vaults).
+
 ## Bellwether
 
 ECDSA on Ethereum rests on the elliptic curve discrete logarithm problem over secp256k1, and a large enough
@@ -200,7 +228,7 @@ and each voter's balance from the chain, and `merkle.mjs` builds the tree the co
 
 ## Modules
 
-Each module plugs into any vault and comes out in one owner command. Adapters carry an agent's actions to a
+Each module plugs into any vault with the Gate and comes out in one owner command. Adapters carry an agent's actions to a
 protocol; strategy modules propose actions on their own, through the same Gate.
 
 | Job | Module | Venues | What it does |
@@ -296,8 +324,8 @@ how a new adapter plugs into the Gate.
 
 ## Proven on mainnet
 
-Every part below ran on Robinhood Chain mainnet with real funds, through Alchemy's bundler where a user operation
-was involved.
+Every part below ran on Robinhood Chain mainnet with real funds. User operations went through Alchemy's bundler,
+the policy vaults' straight to the EntryPoint from an ordinary account.
 
 | Run | What happened |
 |---|---|
@@ -309,6 +337,7 @@ was involved.
 | App with the post-quantum key | Vault [`0xf63F…0dBb`](https://robinhoodchain.blockscout.com/address/0xf63F1b66C411878494CA4Bf2BDBf50319d910dBb), created from the app with a wallet key and a post-quantum key, its setup in the same operation: withdrawals paid by its gas tank, the phrase restored on a second device and back in the browser with each restore retiring the other, a key change, and a guardian recovery cancelled from the app |
 | Lock v2 | From the SDK 0.5.0 through Alchemy's bundler, vault [`0x60a1…42f4`](https://robinhoodchain.blockscout.com/address/0x60a14d23c2723a5A0a423d4f16b52645e80d42f4) ran root operations paid by its v2 gas tank, and proposed and cancelled a key change. From the app, vault [`0x98bA…4B8c`](https://robinhoodchain.blockscout.com/address/0x98bADE46917c5e71d1Ff01F7566c07aF80D84B8c) was created with a wallet key, HSS and SLH-DSA, its setup in the same operation ([tx](https://robinhoodchain.blockscout.com/tx/0xdb75002c18fc5df38b02858e2c2cb9508c18aceed578e232c381a8113defb603)); a withdrawal signed by all three keys was paid by its gas tank ([tx](https://robinhoodchain.blockscout.com/tx/0x1734a136f4d54403e9d3bb7e8881ab13eba390c3e63ced032715da0ec115e2b2)); a change to HSS alone was proposed ([tx](https://robinhoodchain.blockscout.com/tx/0x3d1ec38e044c7e20bd375bb24df7eb16b1ee94cb520157e72fe52717f244d168)) and cancelled ([tx](https://robinhoodchain.blockscout.com/tx/0x8f0a80a0365b700b404c793036e7df2c2374ec23a81f0e231e65eb0a0420a0d7)) |
 | Protocol admin | `MortiseTestProtocol` [`0xCd63…775F`](https://robinhoodchain.blockscout.com/address/0xCd63640Db7B89424D38b1E9dEb265Ef28CF6775F), an Ownable2Step contract verified on Sourcify, handed its owner rights in two steps to the Lock v2 vault [`0x98bA…4B8c`](https://robinhoodchain.blockscout.com/address/0x98bADE46917c5e71d1Ff01F7566c07aF80D84B8c) from the app ([start](https://robinhoodchain.blockscout.com/tx/0x3a2f74c00d03595271fa9b6469ab739c7e2fc59a5d7b08bfbcfbc281a4afbf3e), [accept](https://robinhoodchain.blockscout.com/tx/0x59a77521b30989a80772509441d388f359110dd7f5227c66343e5ffc14457188)). Also from the app, the vault listed one keeper function, `report(uint256)` at most 100000, in a call adapter and gave it to a bot through an agent lease ([tx](https://robinhoodchain.blockscout.com/tx/0x5c7eee9a9f2d39ec4cf7f37a858cc7ab00aa8a30fb7decbca6713fbf1ee57f73)); the bot's first report went through the lease ([tx](https://robinhoodchain.blockscout.com/tx/0xe294b552017349a46820d7fce92d4159c2d27e8c459c57f63b160481867f0d15)), and `MortiseCallAdapterLive.t.sol` checks that state at its block. The lease was then renewed for a day from the app with the next value of its chain, sent from an ordinary wallet ([tx](https://robinhoodchain.blockscout.com/tx/0x553ce893502a029a9b92fbb80f201d142f0314f040178c5e741174c097f363f5)) |
+| Policy vaults | Vault [`0x8f4C…D77a`](https://robinhoodchain.blockscout.com/address/0x8f4C51184595a1DFBA6bD3dbeb13B785C0FBD77a), created by its first operation, spent under a policy of one leanSPHINCS key ([tx](https://robinhoodchain.blockscout.com/tx/0x642f92ff4094cd8a7c4475732f0bceeec9c3bf4e28029c1bbe2a6c58d5cff599)); that policy was replaced at its key by a two-of-three policy ([proof](https://robinhoodchain.blockscout.com/tx/0xe90a823f2cc38b26b79cd362f43f013d91a1e8b5a2d88cfea96bf96bafd8270d), [update](https://robinhoodchain.blockscout.com/tx/0xab865417aee0fef7330a618adfbb4e2bcb0b1205d05f044c7c07d766815f42b9)); a second vault, [`0xEBA9…A5E9`](https://robinhoodchain.blockscout.com/address/0xEBA9713F3c019663256388870e97BE23Cf0EA5E9), spent with two of the three keys ([tx](https://robinhoodchain.blockscout.com/tx/0x26a4360e355b52c683f868ca3d4e5b393ef6aea25bd75e9262e7b0873dc387e5)); the old policy's operation was refused once its root had expired, and the first vault spent through the escape hatch ([tx](https://robinhoodchain.blockscout.com/tx/0xdc893539f5a6ddf491148dd30ad4ba29fa8ca83b1dac5477d76e457c35b2b6d4)). Each proof reached the verifier in 14 transactions |
 
 ## What the owner controls
 
@@ -434,6 +463,12 @@ of each one, Safe7579 included, is verified on [Sourcify](https://sourcify.dev).
 | MortiseCallAdapterFactoryV2 | Creates call adapters that refuse the Gate, its adapters and the other Mortise contracts on its list as targets | [`0xaeBed45522ed82333Def55E4eB530948039391F5`](https://robinhoodchain.blockscout.com/address/0xaeBed45522ed82333Def55E4eB530948039391F5) |
 | MortiseQuantumCheckV2 (second instance) | Answers on chain whether a Lock v2 vault is locked, counting only Lock v2 guardians; the SDK and the app read it | [`0x7E10Eb55c35FA565A0aDE2F0D88592358e9E9ecc`](https://robinhoodchain.blockscout.com/address/0x7E10Eb55c35FA565A0aDE2F0D88592358e9E9ecc) |
 | MortiseVoterRewards | Pays the Mortise Bench voter reward from 10% of each MORTISE creator fee claim | [`0xcd708C3B47E20Bc494a02f85d9Eb41976d6C4aeb`](https://robinhoodchain.blockscout.com/address/0xcd708C3B47E20Bc494a02f85d9Eb41976d6C4aeb) |
+| RootCheck | Runs the root checks of a keystore proof, segment by segment | [`0xC70A3D2614eb3815A24DD1A12E048CD0267468c1`](https://robinhoodchain.blockscout.com/address/0xC70A3D2614eb3815A24DD1A12E048CD0267468c1) |
+| RootSettle | Settles a keystore proof's query batches and marks its statement proven | [`0x802b205AA6111384CBf7C543AcE03490107a4927`](https://robinhoodchain.blockscout.com/address/0x802b205AA6111384CBf7C543AcE03490107a4927) |
+| PolicyStore | The policy in force at each key of the policy vaults | [`0xDa0bf42bf807cb09Ad50ee9f25aa2FB11cbA4d65`](https://robinhoodchain.blockscout.com/address/0xDa0bf42bf807cb09Ad50ee9f25aa2FB11cbA4d65) |
+| MortisePolicyKey | The key of every policy vault | [`0x46E3249bF0939Ce587C4c339f63448f5aA9298bb`](https://robinhoodchain.blockscout.com/address/0x46E3249bF0939Ce587C4c339f63448f5aA9298bb) |
+| MortisePolicySetup | Sets up policy vaults with that key and no other module | [`0x4782fF1d0Ee5cBB5081B8e863C8ea9952F449f98`](https://robinhoodchain.blockscout.com/address/0x4782fF1d0Ee5cBB5081B8e863C8ea9952F449f98) |
+| MortiseFactory (policy vaults) | Creates policy vaults | [`0x58Cc78ea3baB5fDDEeb67d82bC831B899B858Dca`](https://robinhoodchain.blockscout.com/address/0x58Cc78ea3baB5fDDEeb67d82bC831B899B858Dca) |
 
 `script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every Mortise contract, through the Safe singleton
 factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its constructor
@@ -450,7 +485,10 @@ blocks 131087713 to 131087750, Lock v2 with its SLH-DSA verifier, check and tank
 commit `ce9700e` in block 134520342, the second 1inch adapter, agent lease factory and call adapter factory from
 commit `e010b17` in blocks 135363448 to 135363505, and the second instance of Lock v2's check from commit `842d700`
 in block 135640344, all by the same script; `MortiseVoterRewards` went live from commit `3b1e63f` in block
-139584343, deployed directly by the deployer. The deposit router's
+139584343, deployed directly by the deployer. The policy vault contracts went live in blocks 145589875 to 145589993,
+after the 17 code chunks `RootCheck` runs, deployed directly by the deployer except `PolicyStore`, which the first
+transaction of `0x6C97480FAac0b454534d7350fE83bD91Ae7CcEDc` created; their sources are in
+[`policy-vaults/`](policy-vaults), and the record lists them under `policyVaults`. The deposit router's
 fees go to the fee splitter `0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`. The router was deployed to
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and the fee splitter and buyback burner to
 `0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three were handed over, in two steps, to a first admin vault
@@ -523,6 +561,7 @@ release artifact, at its canonical address.
 | `sdk/` | `@mortiseagentvault/sdk`, the TypeScript client for owners and agents, with its fork tests |
 | `mcp/` | `@mortiseagentvault/mcp`, the MCP server that lets an AI agent act inside one vault, with its tests |
 | `agents/tenny/` | Tenny, the agent of Mortise: its Bellwether jobs, the rung job that rents a GPU and pays for it from its vault over x402, the quantum exposure map of Robinhood Chain, its API and page, and their tests |
+| `policy-vaults/` | Policy vaults: the keystore program and its policies on leanVM, the owner's prover, `PolicyStore`, `MortisePolicyKey` and `MortisePolicySetup`, and `RootCheck` and `RootSettle`, the proof's verifier in EVM code, with their tests |
 | `lib/` | Dependencies as git submodules, each pinned to a release commit |
 
 ## Build and test
@@ -679,6 +718,10 @@ npm run check:packages
 | `mcp/test/actions.test.ts` | The call action's typed values encoded exactly as the signature takes them, and values that do not fit refused; 1inch through `OneInchAdapterV2` with its `swap` call only, and Sushi no longer an action; addresses in the wrong letter case refused |
 | `sdk/test/tenny.test.ts`, `mcp/test/tenny.test.ts` | Tenny's API through the SDK and through the server started with no vault settings: the status, reports and exposure map read, a day with no data refused, a vault check, a question answered; a bad Tenny URL leaving the Tenny tools out of setup mode |
 | `mcp/test/quantum.test.ts` | The server as a co-signed quantum agent: created on first start, acting through its relayer inside its limits, a refused call spending no index, refusing to start without the key's record unless restoring, a restore numbered on chain, a relayer key that is not the co-signer or is a root key refused |
+
+Policy vaults build and test from [`policy-vaults/`](policy-vaults#build-and-test): leanVM fetched at its commit with
+the patch over it, `forge test` for the vault contracts and for the verifier on the real proof, `cargo test --release`
+for the keystore program, and `e2e.py` for a vault's whole life on a local chain with real proofs.
 
 ## Components in detail
 
@@ -1118,8 +1161,11 @@ npm run check:packages
 
 - 9 Certora rules on the Gate and 131 Halmos symbolic properties across the contracts pass on this code. The
   contracts are also tested on a fork of Robinhood Chain mainnet against the real protocols they reach, a red
-  team suite of attacks and fuzz tests included, and the deployment test finds every contract at the address its
+  team suite of attacks and fuzz tests included, and the deployment test finds every contract the deployment script made at the address its
   current code gives, by CREATE2 or through the quantum lock that creates it, so its code is unchanged.
+- The policy vaults' verifier runs the checks the patched leanVM records from its Rust verifier, and its tests hold it to that
+  code: 94 runs with one input word changed and 84 changed rows, each refused where the Rust code refuses, and 45
+  programs of single ops against the Rust code's own run.
 - Every Mortise contract is immutable and verified on Sourcify, so the code anyone reads here is the code that
   runs.
 - To report a vulnerability, open a [private security advisory](https://github.com/mortiseagentvault/mortise/security/advisories/new)
