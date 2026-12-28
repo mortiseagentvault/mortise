@@ -550,18 +550,19 @@ release artifact, at its canonical address.
 
 | Path | What it is |
 |---|---|
-| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, `MortiseFeeSplitter` and `MortiseBuybackBurner` for its fees, `MortiseGasTanks` and `MortiseExitTanks`, the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseCosignedAgent`, `MortiseRestoreCounter` and `MortiseQuantumCheck`, Lock v2: `SlhDsaVerifier`, `MortiseQuantumLockV2` and `MortiseQuantumCheckV2`, `MortiseAgentLease` and `MortiseAgentLeaseV2`, and Bellwether: `BellwetherLadder`, `BellwetherCurves`, `BellwetherCheck`, `BellwetherGuard` and `CreatorFeeSplitter`, and `MortiseVoterRewards` for the Mortise Bench voter reward |
-| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `OneInchAdapterV2`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter`, `X402Adapter`, `X402PayerAdapter`, `MortiseCallAdapter`, `MortiseCallAdapterV2` |
+| `src/` | The core: `MortiseFactory`, `MortiseSetup`, `MortiseRootValidator`, `MortiseGate`, `MortiseSubVaults`, the optional `MortiseTimelock` hook, `MortiseSigner` and `MortisePauseGuard`, `MortiseX402Escrow` for x402 payments, `MortiseDepositRouter`, `MortiseFeeSplitter` and `MortiseBuybackBurner` for its fees, `MortiseGasTanks` and `MortiseExitTanks`, the quantum lock: `LmsVerifier`, `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseCosignedAgent`, `MortiseRestoreCounter` and `MortiseQuantumCheck`, Lock v2: `SlhDsaVerifier`, `MortiseQuantumLockV2` and `MortiseQuantumCheckV2`, `MortiseAgentLease` and `MortiseAgentLeaseV2`, and Bellwether: `BellwetherLadder`, `BellwetherCurves`, `BellwetherCheck`, `BellwetherGuard` and `CreatorFeeSplitter`, `MortiseVoterRewards` for the Mortise Bench voter reward, and `MortiseCreditPool` with its hash, `Blake2s`, for private AI credit |
+| `src/adapters/` | `UniswapV3Adapter`, `UniswapV3LiquidityAdapter`, `UniswapV4Adapter`, `UniswapV4LiquidityAdapter`, `PonsV2Adapter`, `FlapAdapter`, `MorphoBlueAdapter`, `Erc4626Adapter`, `TransferAdapter`, `WethAdapter`, `AcrossAdapter`, `FamilyTransferAdapter`, `UniswapV2Adapter`, `PancakeV3Adapter`, `PancakeInfinityAdapter`, `AeroSlipstreamAdapter`, `OneInchAdapter`, `OneInchAdapterV2`, `SushiAdapter`, `ListaLendingAdapter`, `AaveV3Adapter`, `PriorsAdapter`, `BeefyAdapter`, `PendleAdapter`, `AeroLiquidityAdapter`, `LighterAdapter`, `LayerZeroOftAdapter`, `CcipAdapter`, `MorphoBorrowAdapter`, `Erc8004Adapter`, `X402Adapter`, `X402PayerAdapter`, `MortiseCallAdapter`, `MortiseCallAdapterV2`, `CreditAdapter` |
 | `src/modules/` | `AutomationModule`, `RebalanceModule`, `DcaModule`, `CompoundModule`, and the `ChainlinkPrice` and `ModuleBudget` libraries they share |
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals`, `IPqVerifier` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
 | `certora/` | Certora specification, harnesses and configuration for the Gate |
 | `script/` | `MortiseDeploy.s.sol`, which deploys Safe7579 v2.0.0 and every Mortise contract through CREATE2, and `Feeds.sol`, the Chainlink feeds the deposit router starts with |
-| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures; `slh/`, which writes the NIST ACVP SLH-DSA-SHA2-128s vectors into the test fixtures, and the `@noble/post-quantum` signer the Lock v2 tests call through `ffi`; `bellwether/`, which rebuilds the paper's curves and the speed-test curves, proves their orders, writes `BellwetherCurves` and the test vectors, and gives the speed-test point the ladder tests call through `ffi`; `voters/`, which builds the payout of a Mortise Bench vote and the Merkle proofs the voter reward tests call through `ffi` |
+| `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures; `slh/`, which writes the NIST ACVP SLH-DSA-SHA2-128s vectors into the test fixtures, and the `@noble/post-quantum` signer the Lock v2 tests call through `ffi`; `bellwether/`, which rebuilds the paper's curves and the speed-test curves, proves their orders, writes `BellwetherCurves` and the test vectors, and gives the speed-test point the ladder tests call through `ffi`; `voters/`, which builds the payout of a Mortise Bench vote and the Merkle proofs the voter reward tests call through `ffi`; `credit/`, which signs the notes of the credit pool's tests |
 | `sdk/` | `@mortiseagentvault/sdk`, the TypeScript client for owners and agents, with its fork tests |
 | `mcp/` | `@mortiseagentvault/mcp`, the MCP server that lets an AI agent act inside one vault, with its tests |
 | `agents/tenny/` | Tenny, the agent of Mortise: its Bellwether jobs, the rung job that rents a GPU and pays for it from its vault over x402, the quantum exposure map of Robinhood Chain, its API and page, and their tests |
 | `policy-vaults/` | Policy vaults: the keystore program and its policies on leanVM, the owner's prover, `PolicyStore`, `MortisePolicyKey` and `MortisePolicySetup`, and `RootCheck` and `RootSettle`, the proof's verifier in EVM code, with their tests |
+| `private-credit/` | Private AI credit: the rules a session proves and their leanVM program, the prover, `creditd`, the pool's server, and `credit`, the agent, with their tests |
 | `lib/` | Dependencies as git submodules, each pinned to a release commit |
 
 ## Build and test
@@ -586,14 +587,15 @@ the live WETH/USDG pool has since lost its WETH side.
 `MortiseUniswapV2`, `MortisePancakeV3`, `MortiseAeroSlipstream`, `MortiseOneInch`,
 `MortiseSushi`, `MortiseListaLending`, `MortiseAaveV3`, `MortisePriors`, `MortiseBeefy`, `MortisePendle`,
 `MortiseAeroLiquidity`, `MortiseLighter`, `MortiseLayerZeroOft`, `MortiseCcip`, `MortiseMorphoBorrow`,
-`MortiseErc8004`, `MortisePauseGuard`, `MortiseX402`, `MortiseX402Payer`, `MortiseCompound` and `MortiseOneInchV2` fork `FORK_BLOCK` when it is set,
+`MortiseErc8004`, `MortisePauseGuard`, `MortiseX402`, `MortiseX402Payer`, `MortiseCompound`, `MortiseOneInchV2` and `MortiseCredit` fork `FORK_BLOCK` when it is set,
 otherwise the block pinned in each suite. `MortiseQuantumLock`, `MortiseQuantumAgent`, `MortiseQuantumCheck`,
 `MortiseGasTanks`, `MortiseFeeBurn`, `MortiseAgentLease`, `MortiseExitTank`, `MortiseCosignedAgent`,
 `MortiseQuantumLockV2`, `MortiseQuantumCheckV2`, `MortiseTanksV2`, `BellwetherLadder`, `BellwetherGuard`,
 `CreatorFeeSplitter`, `MortiseCallAdapterFork`, `MortiseAgentLeaseV2`, `MortiseCallAdapterV2Fork`, `MortisePonsCreatorVault` and `MortiseVoterRewards` fork `FORK_BLOCK`;
 `MortisePonsAnyLaunch` forks `FORK_BLOCK` and takes the Pons v3 launch to test in `PONS_TOKEN`; `MortiseCallAdapterLive` always forks block
 134754112, the block of its bot's first report; `MortiseLms`, `MortiseRestoreCounter`,
-`SlhDsaVerifier`, `MortiseCallAdapter`, `MortiseCallAdapterV2`, `BellwetherCheck` and `MortiseVoterTree` need no fork. The Lock v2 suites sign SLH-DSA
+`SlhDsaVerifier`, `MortiseCallAdapter`, `MortiseCallAdapterV2`, `BellwetherCheck`, `MortiseVoterTree`, `MortiseCreditPool`,
+`MortiseCreditPoolGas` and `MortiseCreditPoolInvariant` need no fork. The Lock v2 suites sign SLH-DSA
 messages with `tools/slh/sign.mjs` through `ffi`,
 so run `npm install` first; the `BellwetherLadder` suite calls `python3` the same way. The URL may carry an API
 key; nothing in the tests prints it.
@@ -722,6 +724,9 @@ npm run check:packages
 Policy vaults build and test from [`policy-vaults/`](policy-vaults#build-and-test): leanVM fetched at its commit with
 the patch over it, `forge test` for the vault contracts and for the verifier on the real proof, `cargo test --release`
 for the keystore program, and `e2e.py` for a vault's whole life on a local chain with real proofs.
+
+Private AI credit builds and tests from [`private-credit/`](private-credit#running), with the same leanVM: the rules and
+their proofs, and the server and the agent against the pool on a local chain.
 
 ## Components in detail
 

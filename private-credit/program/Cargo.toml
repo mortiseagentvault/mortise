@@ -1,0 +1,17 @@
+[package]
+name = "credit-program"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+credit = { path = "../rules" }
+leanvm_guest = { path = "../../policy-vaults/leanvm/sdk" }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = true
+codegen-units = 1

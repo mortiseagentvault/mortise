@@ -1,0 +1,11 @@
+[package]
+name = "credit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+leanvm_guest = { path = "../../policy-vaults/leanvm/sdk" }
+leansphincs = { path = "../../policy-vaults/leanvm/programs/leansphincs/guest" }
+
+[workspace]

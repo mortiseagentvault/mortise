@@ -1,0 +1,132 @@
+# Private credit
+
+Prepaid AI credit for the agent of a vault. The vault deposits USDG once, the agent pays for many sessions with it, and
+nobody, the server included, can tell which deposit paid for which session. Everything it rests on is a hash function:
+the deposits' tree, the proof, and both of the server's signatures.
+
+| | |
+|---|---|
+| Note | A deposit in [`MortiseCreditPool`](../src/MortiseCreditPool.sol). The vault owns it, and the pool pays it back to no other address. The vault's agent buys and closes notes through the Gate with [`CreditAdapter`](../src/adapters/CreditAdapter.sol), within the cap the owner gave it |
+| State | What is left of a note, held by the agent and signed by the server. Each state has a one-time secret, and is spent once |
+| Proof | A zero-knowledge proof in leanVM that some note of the pool, in a state the server signed, covers a session. It takes about 0.3 s on two cores and is about 274 KB. Every request is proven at the same shape and names the same cap and hour, so none stands out |
+| Session | A key the server gives, good for an hour and for the pool's cap. The agent calls the models with it at the server's chat completions API. The server passes each call on, keeps neither prompt nor answer, and does not know whose note pays |
+| Signatures | The server signs what is left twice: with leanSPHINCS, which the next proof checks, and with SLH-DSA-SHA2-128s (FIPS 205), which the pool checks if the vault leaves without the server |
+
+## A session
+
+1. The agent proves that a note covers a session. The server checks the proof and accepts the state, once.
+2. The agent shows the state's secret. The server now has evidence that the state was spent, and opens the session.
+3. The agent calls the models with the session's key. Before a call goes out the server holds the most it can cost, so
+   calls sent together cannot pass the cap. What a call did not cost comes back with its answer.
+4. The agent ends the session, or lets it run out. Once its calls are over the server adds the fee, rounds the cost up
+   to a cent, and signs what is left. The note is then good for the next session.
+5. The agent checks both signatures and the cost, and holds the new state.
+
+## Leaving
+
+With the server: the agent asks to close the note, the server signs what is left, and the vault takes it from the pool.
+
+Without it: the vault opens its latest state at the pool, and is paid after the pool's window. In that window the
+server can answer with a secret it was shown. The secret of a later state cancels the escape, and the secret of the
+same state takes one session's cap off the payout. What a cancelled escape cost stays off whatever the note pays later:
+the server closes such a note only once less than that is left of it.
+
+## Layout
+
+| | |
+|---|---|
+| `rules` | What a spend proves: every hash and every rule |
+| `program` | The leanVM program that checks the rules, built into `elf/program.elf` by `build.sh` |
+| `host` | The proof, the pool's tree and a note's states, shared by both sides |
+| `server` | `creditd`, the pool's server, and `credit`, the agent |
+
+## Running
+
+The proofs need leanVM, which `../policy-vaults/setup-leanvm.sh` puts in place, and Rust 1.97.0. The server's tests run
+against a pool on a local chain with the code USDG and the SLH-DSA verifier have on Robinhood Chain. They need Foundry,
+and `forge build` at the repository's root.
+
+```sh
+. ../policy-vaults/env.sh
+(cd host && cargo test --release)
+(cd server && cargo test --release)
+```
+
+`creditd keygen <seed file>` makes the server's keys and prints the two the pool's constructor takes.
+`creditd serve <config.json>` runs the server. Its config names the files of its secrets and holds none:
+
+```json
+{
+  "listen": "127.0.0.1:8790",
+  "pool": "0x…",
+  "fromBlock": 147000000,
+  "store": "/var/lib/creditd/credit.db",
+  "seed": "/etc/creditd/seed",
+  "rpc": "/etc/creditd/rpc",
+  "openrouterKey": "/etc/creditd/openrouter",
+  "models": ["openai/gpt-4o-mini"],
+  "sender": { "keystore": "/etc/creditd/sender.json", "password": "/etc/creditd/sender.pass" },
+  "fee": 6
+}
+```
+
+`fromBlock` is a block no later than the pool's own. The server refuses to start when its keys are not the pool's, a
+secret's file can be read by others, `cast` is missing, or the sender has ether for fewer than ten answers to escapes.
+`fee` is what a session pays on top of what its calls cost, in percent, since the provider takes a part of each payment
+to it. The calls may cost what the cap leaves room for: 1.88 USD at a cap of 2 and a fee of 6. A session keeps the fee
+it began with. The pool's cap must be a whole number of cents, and cannot be changed once the pool is there. Three
+things are its operator's to see to:
+
+- The RPC must serve the pool's state at past blocks, on both sides: that is how a deposit it leaves out is noticed.
+- The server speaks plain HTTP, to 256 callers and as many calls to models at once, for a proxy in front of it that does
+  TLS, limits callers and takes in a call whole before it passes it on. The server may have a thousand files open.
+- What calls cost past the cap, or never tell, is the server's loss. While it lost `mostLost` in a day it accepts no
+  more requests. Open sessions, settling, closing and escaping go on. `mostLost` is in millionths of a dollar, and
+  20000000, or 20 USDG, unless the config says otherwise.
+
+Without OpenRouter the server starts all the same, offers no model until it can read the prices, and does all else.
+Told to stop, it takes no more calls and waits up to 75 seconds for those under way. What the others cost it asks for
+after it is started again.
+
+### Calls to the models
+
+`POST /v1/chat/completions` takes text and function tools, streamed or whole, for the models in the config. It refuses
+what costs an amount no one can work out before the call: searches, images, files, other models to fall back on. A call
+that does not say `max_tokens` gets 4096. It goes only to providers within the listed prices that OpenRouter lists as
+keeping nothing of a call and collecting no prompts.
+
+A call is up to 1 MiB. A session has up to 16 under way, and up to 64 whose cost is not told yet. A caller that does not
+read its answer for 20 seconds is cut off, and pays for the call all the same. One that fails without an answer costs
+nothing, unless OpenRouter says it did.
+
+An answer that breaks off may not tell what it cost. The server then asks OpenRouter for it, and signs the session once
+it is told, or after an hour at most. What was not told by then is the server's loss. A call whose answer came to its
+end, and that OpenRouter does not know ten minutes later, cost nothing. The agent did not hear of a cost told so, and
+`settle` may tell of it as more than was seen. A model whose call cost more than was worked out is not offered for a
+day.
+
+`GET /v1/models` lists the models and their prices, and `GET /v1/key` tells what a session has left.
+
+`credit` prints the calls the vault makes, both as the adapter takes them and as the pool does, and does the rest with
+the server:
+
+```sh
+credit seed /etc/agent/credit.seed
+credit config.json deposit 25000000   # the call that buys a 25 USDG note
+credit config.json session            # {"note":0,"url":"https://…/v1","key":"sk-mortise-…","ends":…,"limit":1880000}
+credit config.json end 0 734200       # what the answers said they cost, in millionths
+credit config.json settle 0           # takes the server's signature of what is left
+credit config.json close 0            # the call that closes the note at what is left
+credit config.json escape 0           # the call that leaves without the server
+credit config.json recover            # finds every note again from the seed
+```
+
+The agent's state file holds the server's signatures. Back it up with the seed after every `settle`: from both, a note
+can be left without the server. An escape from an older state costs a cap, so `escape` first asks the server, if it
+still answers, for what it signed since. The agent takes a charge from the server only with evidence that the server
+has the secret of the session it is for, so one that refused a session cannot charge for it.
+
+When the state is lost, `recover` finds the notes from the seed. One the server does not answer for is held as unsure:
+it can still be escaped from, as it was deposited, and asked for again. How far a note found this way was spent rests on
+the server's word, so compare its `sessions` with your own records, which `settle` tells each time. If an escape from it
+is cancelled there is a later state, and `escape` does not give the same call again unless told to with `insist`.

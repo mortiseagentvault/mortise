@@ -1,0 +1,16 @@
+[package]
+name = "credit-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+credit = { path = "../rules" }
+leansphincs = { path = "../../policy-vaults/leanvm/programs/leansphincs/guest" }
+leanvm = { path = "../../policy-vaults/leanvm/crates/leanvm_core" }
+leanvm_guest = { path = "../../policy-vaults/leanvm/sdk" }
+
+[profile.release]
+debug = 0
+
+[workspace]
