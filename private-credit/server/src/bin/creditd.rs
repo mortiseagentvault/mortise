@@ -58,6 +58,7 @@ async fn serve(config: Config) -> Result<()> {
     let listener = TcpListener::bind(config.listen).await.with_context(|| config.listen.to_string())?;
     let store = Store::open(&config.store, &pool.domain)?;
     let Config { session, idle, fee, most_lost, from_block, log_blocks, .. } = config;
+    let poll = Duration::from_secs(config.poll);
     let terms = Terms { session, idle, again: 60, fee, most_lost, from_block, log_blocks };
     let service = Arc::new(Service::new(pool, terms, keys, chain.clone(), config.sender, provider, store)?);
     service.follow().await.context("reading the chain")?;
@@ -67,14 +68,17 @@ async fn serve(config: Config) -> Result<()> {
     let (follow, act) = (service.clone(), service.clone());
     loops.spawn(async move {
         loop {
-            told("reading the chain", follow.follow().await);
-            sleep(Duration::from_secs(5)).await;
+            let read = follow.follow().await;
+            // No session opens on a chain read a minute ago, so another try comes sooner.
+            let wait = if read.is_ok() { poll } else { poll.min(Duration::from_secs(5)) };
+            told("reading the chain", read);
+            sleep(wait).await;
         }
     });
     loops.spawn(async move {
         loop {
             told("the pool's duties", act.act().await);
-            sleep(Duration::from_secs(5)).await;
+            sleep(poll).await;
         }
     });
     // Before any session can end, since a cost is given up once it is an hour old.

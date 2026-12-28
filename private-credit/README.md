@@ -78,6 +78,8 @@ it began with. The pool's cap must be a whole number of cents, and cannot be cha
 things are its operator's to see to:
 
 - The RPC must serve the pool's state at past blocks, on both sides: that is how a deposit it leaves out is noticed.
+  The server looks at the chain every `poll` seconds, 20 unless the config says otherwise. A deposit counts once its
+  block is final on Ethereum, about 17 minutes later on Robinhood Chain.
 - The server speaks plain HTTP, to 256 callers and as many calls to models at once, for a proxy in front of it that does
   TLS, limits callers and takes in a call whole before it passes it on. The server may have a thousand files open.
 - What calls cost past the cap, or never tell, is the server's loss. While it lost `mostLost` in a day it accepts no
@@ -87,6 +89,25 @@ things are its operator's to see to:
 Without OpenRouter the server starts all the same, offers no model until it can read the prices, and does all else.
 Told to stop, it takes no more calls and waits up to 75 seconds for those under way. What the others cost it asks for
 after it is started again.
+
+### The pool and its server on Robinhood Chain
+
+`script/CreditDeploy.s.sol` deploys the pool and its adapter: a cap of 2 USDG a session, 25 USDG a note, notes that live
+30 days, and a window of 7 days, which is longer than the four days for which the chain's sequencer can keep a
+transaction out: an answer it holds back can still be sent through Ethereum in time. A note opens sessions in about its
+first 23 days. Close it, or escape from it, before its 30 days are over: the pool then gives what is left of it to the
+server.
+
+```sh
+CREDIT_SIGNING_KEY=<key> CREDIT_PROOF_KEY=<key> CREDIT_SERVER=<the vault that receives what notes spend> \
+  forge script script/CreditDeploy.s.sol --rpc-url <rpc-url> --broadcast
+```
+
+[`creditd.service`](creditd.service) runs the server under systemd as a user of its own, `creditd`, with its store in
+`/var/lib/creditd`. `creditd` and Foundry's `cast` go into `/opt/creditd`, which root owns. The config and the files of
+its secrets go into `/etc/creditd`, which only that user can open. Back up the seed once, and the store as long as notes
+are out, with SQLite's own `.backup`, since a copy of the file alone misses the latest writes. The store holds every
+state that was spent, so do not serve from a copy older than the last session or closing.
 
 ### Calls to the models
 

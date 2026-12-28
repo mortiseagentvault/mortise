@@ -322,6 +322,7 @@ async fn an_answer_never_told() {
         (world.provider.lock().unwrap().cut, world.provider.lock().unwrap().fails) = (cut, fails);
         let said = world.say(&key, json!({ "stream": true })).await;
         assert_eq!(said.is_err(), cut || fails.is_some());
+        world.booked().await;
         let free = reached && !cut;
         lost += if free { 0 } else { world.service.left(&key).unwrap().2.most };
         world.service.end(note.secret(0)).await.unwrap();
@@ -380,6 +381,7 @@ async fn calls_that_failed() {
         (world.provider.lock().unwrap().fails, world.provider.lock().unwrap().usd) =
             (Some((status, named)), Some(0.12));
         assert!(!world.say(&key, json!({})).await.unwrap_err().why.contains("luck"));
+        world.booked().await;
         let held = world.service.left(&key).unwrap().2;
         assert_eq!(held.calls, u64::from(paid > 0 || unknown), "{status} {named}");
         lost += if unknown { held.most } else { 0 };

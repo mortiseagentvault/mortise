@@ -1,0 +1,49 @@
+[Unit]
+Description=creditd: the server of the Mortise credit pool (127.0.0.1 only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=creditd
+Group=creditd
+Environment=HOME=/var/lib/creditd PATH=/opt/creditd:/usr/bin:/bin
+ExecStart=/opt/creditd/creditd serve /etc/creditd/config.json
+Restart=always
+RestartSec=10
+# It waits for the calls under way when it is told to stop.
+TimeoutStopSec=90
+StateDirectory=creditd
+StateDirectoryMode=0700
+LimitNOFILE=4096
+LimitCORE=0
+MemoryMax=1G
+TasksMax=128
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

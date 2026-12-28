@@ -65,7 +65,7 @@ impl Files {
             "listen": self.listen, "pool": self.world.address, "fromBlock": 0, "store": self.at("server.db"),
             "seed": self.at("seed"), "rpc": self.at("rpc"), "openrouter": self.world.provider_url,
             "openrouterKey": self.at("openrouter"), "models": [world::MODEL],
-            "fee": 6,
+            "fee": 6, "poll": 1,
             "sender": { "keystore": self.at("sender"), "password": self.at("password") },
         });
         changes.as_object().unwrap().iter().for_each(|(name, value)| config[name] = value.clone());
@@ -108,7 +108,7 @@ async fn a_session_outlives_a_killed_server() {
     files.world.call(0, &deposit["call"]).unwrap();
     files.world.pass(0);
 
-    // The server reads the chain every five seconds.
+    // The server reads the chain every second.
     let mut opened = files.credit(&["session"]);
     for _ in 0..40 {
         if opened.is_ok() {
@@ -180,6 +180,8 @@ async fn a_server_that_must_not_start() {
     refused("no models to call");
     files.server_config(json!({ "fee": 600 }));
     refused("a fee of 600 percent");
+    files.server_config(json!({ "poll": 60 }));
+    refused("poll is 1 to 20 seconds");
     files.server_config(json!({ "sesion": 60 }));
     refused("unknown field");
     let other = files.at("other.seed");

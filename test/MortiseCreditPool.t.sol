@@ -526,8 +526,8 @@ contract MortiseCreditPoolTest is CreditPoolLocal {
         _refused(TOKEN, SLH_DSA, server, k, k, CAP, CAP - 1, TERM, WINDOW);
         _refused(TOKEN, SLH_DSA, server, k, k, CAP, LIMIT, WINDOW, WINDOW);
         _refused(TOKEN, SLH_DSA, server, k, k, CAP, LIMIT, 365 days + 1, WINDOW);
-        _refused(TOKEN, SLH_DSA, server, k, k, CAP, LIMIT, TERM, 2 days - 1);
-        new MortiseCreditPool(TOKEN, SLH_DSA, server, k, k, CAP, CAP, 365 days, 2 days);
+        _refused(TOKEN, SLH_DSA, server, k, k, CAP, LIMIT, TERM, 5 days - 1);
+        new MortiseCreditPool(TOKEN, SLH_DSA, server, k, k, CAP, CAP, 365 days, 5 days);
     }
 
     function _refused(

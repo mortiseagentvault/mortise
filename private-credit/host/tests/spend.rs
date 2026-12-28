@@ -23,7 +23,7 @@ struct World {
 /// The fifth note of eight, after some sessions.
 fn after(spends: u64) -> World {
     let (key, server) = key_gen([1; 32]);
-    let pool = Pool { domain: DOMAIN, server, cap: CAP, window: 3 * 86_400 };
+    let pool = Pool { domain: DOMAIN, server, cap: CAP, window: 7 * 86_400 };
     let mut tree = Tree::default();
     let notes: Vec<_> = (0..8)
         .map(|index| {

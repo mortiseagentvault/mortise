@@ -16,6 +16,9 @@ pub struct Config {
     /// The most blocks one eth_getLogs may span.
     #[serde(default = "log_blocks")]
     pub log_blocks: u64,
+    /// How often the chain is looked at, in seconds.
+    #[serde(default = "poll")]
+    pub poll: u64,
     pub store: PathBuf,
     pub seed: PathBuf,
     /// A file with the RPC's URL.
@@ -44,6 +47,9 @@ pub struct Config {
 fn log_blocks() -> u64 {
     10_000
 }
+fn poll() -> u64 {
+    20
+}
 fn openrouter() -> String {
     "https://openrouter.ai/api/v1".into()
 }
@@ -64,6 +70,8 @@ impl Config {
         ensure!(!config.models.is_empty(), "no models to call");
         ensure!((60..=86_400).contains(&config.session), "a session lasts a minute to a day");
         ensure!(config.log_blocks > 0, "logBlocks is 0");
+        // No session is opened once the chain was not read for a minute.
+        ensure!((1..=20).contains(&config.poll), "poll is 1 to 20 seconds");
         Ok(config)
     }
 

@@ -556,7 +556,7 @@ release artifact, at its canonical address.
 | `src/interfaces/` | `IMortise` (actions, plans, call rules, the adapter and module interfaces), `ISafe`, `IApprovals`, `IPqVerifier` |
 | `test/` | Foundry tests on a fork of Robinhood Chain mainnet, the red team suite, fuzz tests and the Halmos properties |
 | `certora/` | Certora specification, harnesses and configuration for the Gate |
-| `script/` | `MortiseDeploy.s.sol`, which deploys Safe7579 v2.0.0 and every Mortise contract through CREATE2, and `Feeds.sol`, the Chainlink feeds the deposit router starts with |
+| `script/` | `MortiseDeploy.s.sol`, which deploys Safe7579 v2.0.0 and the Mortise contracts through CREATE2, `CreditDeploy.s.sol`, which deploys the credit pool and its adapter the same way, and `Feeds.sol`, the Chainlink feeds the deposit router starts with |
 | `tools/` | Scripts that pinned the dependencies and measured the chain's markets: Morpho bytecode check, market discovery, Uniswap v4 pool ranking; and `check-packages.mjs`, which installs the packed SDK and MCP server in an empty folder and fails unless `npm audit` finds nothing; `lms/`, the Python LMS/HSS reference that reproduces the RFC 8554 test cases and writes the test fixtures; `slh/`, which writes the NIST ACVP SLH-DSA-SHA2-128s vectors into the test fixtures, and the `@noble/post-quantum` signer the Lock v2 tests call through `ffi`; `bellwether/`, which rebuilds the paper's curves and the speed-test curves, proves their orders, writes `BellwetherCurves` and the test vectors, and gives the speed-test point the ladder tests call through `ffi`; `voters/`, which builds the payout of a Mortise Bench vote and the Merkle proofs the voter reward tests call through `ffi`; `credit/`, which signs the notes of the credit pool's tests |
 | `sdk/` | `@mortiseagentvault/sdk`, the TypeScript client for owners and agents, with its fork tests |
 | `mcp/` | `@mortiseagentvault/mcp`, the MCP server that lets an AI agent act inside one vault, with its tests |
@@ -594,7 +594,7 @@ otherwise the block pinned in each suite. `MortiseQuantumLock`, `MortiseQuantumA
 `CreatorFeeSplitter`, `MortiseCallAdapterFork`, `MortiseAgentLeaseV2`, `MortiseCallAdapterV2Fork`, `MortisePonsCreatorVault` and `MortiseVoterRewards` fork `FORK_BLOCK`;
 `MortisePonsAnyLaunch` forks `FORK_BLOCK` and takes the Pons v3 launch to test in `PONS_TOKEN`; `MortiseCallAdapterLive` always forks block
 134754112, the block of its bot's first report; `MortiseLms`, `MortiseRestoreCounter`,
-`SlhDsaVerifier`, `MortiseCallAdapter`, `MortiseCallAdapterV2`, `BellwetherCheck`, `MortiseVoterTree`, `MortiseCreditPool`,
+`SlhDsaVerifier`, `MortiseCallAdapter`, `MortiseCallAdapterV2`, `BellwetherCheck`, `MortiseVoterTree`, `MortiseCreditPool`, `MortiseCreditDeploy`,
 `MortiseCreditPoolGas` and `MortiseCreditPoolInvariant` need no fork. The Lock v2 suites sign SLH-DSA
 messages with `tools/slh/sign.mjs` through `ffi`,
 so run `npm install` first; the `BellwetherLadder` suite calls `python3` the same way. The URL may carry an API

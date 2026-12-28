@@ -78,8 +78,8 @@ contract MortiseCreditPool {
     uint64 public immutable LIMIT;
     /// @notice How long a note lasts. A session needs the note to outlive it by WINDOW.
     uint48 public immutable TERM;
-    /// @notice How long the server has to answer an escape. It must outlast the time the sequencer can keep a
-    /// transaction out.
+    /// @notice How long the server has to answer an escape. It outlasts the time the sequencer can keep a transaction
+    /// out, 28,800 blocks of Ethereum or about four days on Robinhood Chain.
     uint48 public immutable WINDOW;
 
     mapping(uint256 index => Note) private _notes;
@@ -135,7 +135,7 @@ contract MortiseCreditPool {
     ) {
         if (
             token == address(0) || verifier == address(0) || server == address(0) || signingKey == 0 || proofKey == 0
-                || cap == 0 || limit < cap || window < 2 days || term <= window || term > 365 days
+                || cap == 0 || limit < cap || window < 5 days || term <= window || term > 365 days
         ) revert BadConfig();
         TOKEN = token;
         VERIFIER = IPqVerifier(verifier);

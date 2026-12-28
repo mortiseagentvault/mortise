@@ -35,7 +35,7 @@ abstract contract CreditNotes is Test {
     uint64 internal constant CAP = 2e6;
     uint64 internal constant LIMIT = 100e6;
     uint48 internal constant TERM = 30 days;
-    uint48 internal constant WINDOW = 3 days;
+    uint48 internal constant WINDOW = 7 days;
     uint256 internal constant START_TIME = 1_800_000_000;
     // The last state of each note.
     uint256 internal constant LAST = 4;

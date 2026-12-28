@@ -41,7 +41,7 @@ pub const TERMS: Terms =
     Terms { session: 600, idle: 0, again: 0, fee: 0, most_lost: 1_000_000, from_block: 0, log_blocks: 7 };
 pub const AMOUNT: u64 = 25_000_000;
 pub const CAP: u64 = 2_000_000;
-pub const WINDOW: u64 = 3 * 86_400;
+pub const WINDOW: u64 = 7 * 86_400;
 pub const TERM: u64 = 30 * 86_400;
 pub const PROVIDER_KEY: &str = "provider-key";
 pub const MODEL: &str = "test/model";
@@ -303,6 +303,14 @@ impl World {
     /// The server's file, to move a time in it.
     pub fn file(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.folder.path().join("credit.db")).unwrap()
+    }
+
+    /// Waits until the server wrote down how every call ended, which a caller may hear first.
+    pub async fn booked(&self) {
+        let open = "SELECT count(*) FROM calls WHERE over IS NULL";
+        while self.file().query_row(open, [], |row| row.get::<_, u64>(0)).unwrap() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Moves a spend's time by some seconds into the past.
