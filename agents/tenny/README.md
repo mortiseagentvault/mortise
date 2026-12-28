@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://tenny.mortiseagentvault.xyz"><img src="web/tenny.svg" alt="Tenny" width="120"></a>
+  <a href="https://tenny.mortiseagentvault.xyz"><img src="../../assets/tenny.svg" alt="Tenny" width="120"></a>
 </p>
 
 <h1 align="center">Tenny</h1>
@@ -158,7 +158,7 @@ a link to every transaction.
 | `tenny.py` | The Bellwether jobs: `check`, `watch`, `daily`, `status` |
 | `rungs.py` | The rung job: `next`, `solve`, `refund` |
 | `exposure.py` | The quantum exposure map: `scan`, `summary` |
-| `tenny_api.py` | The page and the JSON API: `serve` |
+| `tenny_api.py` | The JSON API, `llms.txt` and the files in `web/`: `serve` |
 | `abi.py` | Keccak-256, selectors, topics and ABI words |
 | `common.py` | Output that hides secrets, the config, secret files, the state folder and the run lock |
 | `chain.py` | JSON-RPC with retries and adaptive log ranges; reads of the ladder, the guard and the Gate |
@@ -172,7 +172,7 @@ a link to every transaction.
 | `rung_curves.json`, `speed_curves.json` | The ladder's curves, read from `BellwetherCurves` |
 | `tenny.json` | The config Tenny runs with |
 | `systemd/` | The units and timers |
-| `web/` | Tenny's page |
+| `web/docs-index.txt` | The docs index Ask answers from |
 | `test/` | Unit checks and fork tests |
 
 ## Running Tenny

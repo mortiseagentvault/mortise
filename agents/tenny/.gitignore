@@ -1,3 +1,5 @@
 ecbench_cpu
 ecbench_gpu
 __pycache__/
+web/*
+!web/docs-index.txt
