@@ -1,0 +1,46 @@
+[Unit]
+Description=creditd's public address: a Cloudflare Tunnel to its front, with post-quantum key exchange
+After=network-online.target creditd-front.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=creditd-front
+Group=creditd-front
+ExecStart=/usr/bin/cloudflared --no-autoupdate --config /etc/creditd-front/tunnel.yml tunnel --grace-period 85s run --post-quantum
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+# Told to stop, it gives the calls under way 85 seconds to end.
+TimeoutStopSec=90
+PrivateTmp=yes
+LimitCORE=0
+MemoryMax=512M
+TasksMax=128
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

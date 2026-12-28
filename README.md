@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://robinhoodchain.blockscout.com"><img src="https://img.shields.io/badge/Robinhood%20Chain-4663-10142E" alt="Robinhood Chain 4663"></a>
-  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-84%20contracts%20verified-5E5CE6" alt="84 contracts verified on Sourcify"></a>
+  <a href="#deployed-contracts"><img src="https://img.shields.io/badge/Sourcify-86%20contracts%20verified-5E5CE6" alt="86 contracts verified on Sourcify"></a>
   <a href="#the-post-quantum-lock"><img src="https://img.shields.io/badge/post--quantum-HSS%20%2B%20SLH--DSA-5E5CE6" alt="Post-quantum: HSS (NIST SP 800-208) and SLH-DSA (FIPS 205)"></a>
   <a href="https://eips.ethereum.org/EIPS/eip-7579"><img src="https://img.shields.io/badge/ERC--7579-modular%20account-10142E" alt="ERC-7579"></a>
   <a href="test/MortiseHalmos.t.sol"><img src="https://img.shields.io/badge/Halmos-131%20checks%20passing-5E5CE6" alt="Halmos: 131 checks passing"></a>
@@ -54,13 +54,16 @@ A Lock v2 vault can change its scheme later without moving the funds.
 - **Private.** Policy vaults keep their key in one private store, after the draft ERC "Private Policy Keystore".
   Many vaults can follow one policy of hash-based keys without the chain showing which, and every spend rests on
   zero-knowledge proofs that the policy in force approved it.
+- **Private AI credit.** A vault prepays USDG once and its agent pays for sessions with AI models out of it. A
+  zero-knowledge proof shows that some deposit covers the session, and does not show which, to the server or to anyone
+  else. The proof and the server's signatures rest on hash functions alone.
 - **Bellwether.** A public measure on chain of how large an elliptic curve discrete logarithm anyone can solve:
   20 fixed challenges from 6 bits up to secp256k1 itself, timed speed tests on fresh points, and a reward pot. Its
   signal, a level from 0 to 3, can pause the vaults that chose to follow it.
 - **Built for agents.** An agent acts through the MCP server or the TypeScript SDK with its own key and never
   holds the owner's. One policy engine, the Mortise Gate, checks every action it takes against the owner's
   settings and limits, and anything outside them fails as a whole.
-- **Deployed once.** 84 contracts on Robinhood Chain mainnet, every one verified on Sourcify, and the 17 code
+- **Deployed once.** 86 contracts on Robinhood Chain mainnet, every one verified on Sourcify, and the 17 code
   chunks of the policy vaults' verifier, which its constructor checks against its deployment hash. No Mortise
   contract sits behind a proxy or has an upgrade path, and no admin key can reach a vault.
 
@@ -338,6 +341,7 @@ the policy vaults' straight to the EntryPoint from an ordinary account.
 | Lock v2 | From the SDK 0.5.0 through Alchemy's bundler, vault [`0x60a1…42f4`](https://robinhoodchain.blockscout.com/address/0x60a14d23c2723a5A0a423d4f16b52645e80d42f4) ran root operations paid by its v2 gas tank, and proposed and cancelled a key change. From the app, vault [`0x98bA…4B8c`](https://robinhoodchain.blockscout.com/address/0x98bADE46917c5e71d1Ff01F7566c07aF80D84B8c) was created with a wallet key, HSS and SLH-DSA, its setup in the same operation ([tx](https://robinhoodchain.blockscout.com/tx/0xdb75002c18fc5df38b02858e2c2cb9508c18aceed578e232c381a8113defb603)); a withdrawal signed by all three keys was paid by its gas tank ([tx](https://robinhoodchain.blockscout.com/tx/0x1734a136f4d54403e9d3bb7e8881ab13eba390c3e63ced032715da0ec115e2b2)); a change to HSS alone was proposed ([tx](https://robinhoodchain.blockscout.com/tx/0x3d1ec38e044c7e20bd375bb24df7eb16b1ee94cb520157e72fe52717f244d168)) and cancelled ([tx](https://robinhoodchain.blockscout.com/tx/0x8f0a80a0365b700b404c793036e7df2c2374ec23a81f0e231e65eb0a0420a0d7)) |
 | Protocol admin | `MortiseTestProtocol` [`0xCd63…775F`](https://robinhoodchain.blockscout.com/address/0xCd63640Db7B89424D38b1E9dEb265Ef28CF6775F), an Ownable2Step contract verified on Sourcify, handed its owner rights in two steps to the Lock v2 vault [`0x98bA…4B8c`](https://robinhoodchain.blockscout.com/address/0x98bADE46917c5e71d1Ff01F7566c07aF80D84B8c) from the app ([start](https://robinhoodchain.blockscout.com/tx/0x3a2f74c00d03595271fa9b6469ab739c7e2fc59a5d7b08bfbcfbc281a4afbf3e), [accept](https://robinhoodchain.blockscout.com/tx/0x59a77521b30989a80772509441d388f359110dd7f5227c66343e5ffc14457188)). Also from the app, the vault listed one keeper function, `report(uint256)` at most 100000, in a call adapter and gave it to a bot through an agent lease ([tx](https://robinhoodchain.blockscout.com/tx/0x5c7eee9a9f2d39ec4cf7f37a858cc7ab00aa8a30fb7decbca6713fbf1ee57f73)); the bot's first report went through the lease ([tx](https://robinhoodchain.blockscout.com/tx/0xe294b552017349a46820d7fce92d4159c2d27e8c459c57f63b160481867f0d15)), and `MortiseCallAdapterLive.t.sol` checks that state at its block. The lease was then renewed for a day from the app with the next value of its chain, sent from an ordinary wallet ([tx](https://robinhoodchain.blockscout.com/tx/0x553ce893502a029a9b92fbb80f201d142f0314f040178c5e741174c097f363f5)) |
 | Policy vaults | Vault [`0x8f4C…D77a`](https://robinhoodchain.blockscout.com/address/0x8f4C51184595a1DFBA6bD3dbeb13B785C0FBD77a), created by its first operation, spent under a policy of one leanSPHINCS key ([tx](https://robinhoodchain.blockscout.com/tx/0x642f92ff4094cd8a7c4475732f0bceeec9c3bf4e28029c1bbe2a6c58d5cff599)); that policy was replaced at its key by a two-of-three policy ([proof](https://robinhoodchain.blockscout.com/tx/0xe90a823f2cc38b26b79cd362f43f013d91a1e8b5a2d88cfea96bf96bafd8270d), [update](https://robinhoodchain.blockscout.com/tx/0xab865417aee0fef7330a618adfbb4e2bcb0b1205d05f044c7c07d766815f42b9)); a second vault, [`0xEBA9…A5E9`](https://robinhoodchain.blockscout.com/address/0xEBA9713F3c019663256388870e97BE23Cf0EA5E9), spent with two of the three keys ([tx](https://robinhoodchain.blockscout.com/tx/0x26a4360e355b52c683f868ca3d4e5b393ef6aea25bd75e9262e7b0873dc387e5)); the old policy's operation was refused once its root had expired, and the first vault spent through the escape hatch ([tx](https://robinhoodchain.blockscout.com/tx/0xdc893539f5a6ddf491148dd30ad4ba29fa8ca83b1dac5477d76e457c35b2b6d4)). Each proof reached the verifier in 14 transactions |
+| Private AI credit | Vault [`0x2B66…19e5`](https://robinhoodchain.blockscout.com/address/0x2B66E32e14D20337F3d3a1de7858030a7ec019e5): its agent bought a note of 5 USDG through the Gate ([tx](https://robinhoodchain.blockscout.com/tx/0xb473a9dc21a5be904ee539226d352732563b5f01aa8fd3b14a335c180ed4bddb)), proved to the server that some note covers a session, asked seven models a question with it, and closed the note at what was left ([tx](https://robinhoodchain.blockscout.com/tx/0x801166d5a8418e1fd61a49be73000988ef903f748ddedc3723d2bd1e2439e315)). It then did the same with a second note ([bought](https://robinhoodchain.blockscout.com/tx/0xa27c2d22a7b6b4a6ebe31b7565ef1547a9fc8ce3a2c0f074564bd5c60d25fd6b), [closed](https://robinhoodchain.blockscout.com/tx/0xed7adae12e57fa5cdc486572e28668b80645639b94c4668c8bad79ea343ff2bd)) at `https://credit.mortiseagentvault.xyz`, where the server is open to the agent of any vault |
 
 ## What the owner controls
 
@@ -469,8 +473,10 @@ of each one, Safe7579 included, is verified on [Sourcify](https://sourcify.dev).
 | MortisePolicyKey | The key of every policy vault | [`0x46E3249bF0939Ce587C4c339f63448f5aA9298bb`](https://robinhoodchain.blockscout.com/address/0x46E3249bF0939Ce587C4c339f63448f5aA9298bb) |
 | MortisePolicySetup | Sets up policy vaults with that key and no other module | [`0x4782fF1d0Ee5cBB5081B8e863C8ea9952F449f98`](https://robinhoodchain.blockscout.com/address/0x4782fF1d0Ee5cBB5081B8e863C8ea9952F449f98) |
 | MortiseFactory (policy vaults) | Creates policy vaults | [`0x58Cc78ea3baB5fDDEeb67d82bC831B899B858Dca`](https://robinhoodchain.blockscout.com/address/0x58Cc78ea3baB5fDDEeb67d82bC831B899B858Dca) |
+| MortiseCreditPool | Holds the deposits of private AI credit and pays what is left of a closed note to its vault | [`0xBf9D8893432b55744c4B5bd6447C76D421b7B8e7`](https://robinhoodchain.blockscout.com/address/0xBf9D8893432b55744c4B5bd6447C76D421b7B8e7) |
+| CreditAdapter | Buys and closes notes of that pool for a vault | [`0xCb8Edf7506D51c80A49F55738EeE19c44f37c245`](https://robinhoodchain.blockscout.com/address/0xCb8Edf7506D51c80A49F55738EeE19c44f37c245) |
 
-`script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every Mortise contract, through the Safe singleton
+`script/MortiseDeploy.s.sol` deploys Safe7579 v2.0.0 first, then every contract the record lists under `contracts`, through the Safe singleton
 factory (`0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7`). Each address depends only on the code, its constructor
 arguments and the salt, so it is the same whoever sends the transactions. The contracts are built without a
 metadata hash, so comments and file paths never change an address and a rebuild of this repository gives the same
@@ -488,7 +494,9 @@ in block 135640344, all by the same script; `MortiseVoterRewards` went live from
 139584343, deployed directly by the deployer. The policy vault contracts went live in blocks 145589875 to 145589993,
 after the 17 code chunks `RootCheck` runs, deployed directly by the deployer except `PolicyStore`, which the first
 transaction of `0x6C97480FAac0b454534d7350fE83bD91Ae7CcEDc` created; their sources are in
-[`policy-vaults/`](policy-vaults), and the record lists them under `policyVaults`. The deposit router's
+[`policy-vaults/`](policy-vaults), and the record lists them under `policyVaults`. The credit pool and its adapter
+went live from commit `9b5a0d8` in blocks 148319439 to 148319461, deployed by `script/CreditDeploy.s.sol`; what notes
+spend goes to the admin vault, and the record lists them under `privateCredit`. The deposit router's
 fees go to the fee splitter `0xFbEF697601ad89DaA81cd228dF7d0fdAf8fb34c1`. The router was deployed to
 `0x7441f34bE1d3aCD537c62f8F1a524FF258147E32`, and the fee splitter and buyback burner to
 `0x3479aD05eA7f405859F0835ACba7016DeEEbBb64`; all three were handed over, in two steps, to a first admin vault
@@ -1087,8 +1095,8 @@ their proofs, and the server and the agent against the pool on a local chain.
   the agent's limits.
 - `MortiseCallAdapterV2` and `MortiseCallAdapterFactoryV2`: the same call adapter with more checks at creation. The
   factory holds a list, fixed when it was deployed, of the Mortise contracts no instance may target: every contract
-  in `deployments/4663.json` except the factory itself, the buyback burner and the fee splitter, the last two left
-  off so that a vault owning them can list keeper calls to them. An instance also refuses any contract that names
+  then in `deployments/4663.json` except the factory itself, the buyback burner and the fee splitter, the last two
+  left off so that a vault owning them can list keeper calls to them. An instance also refuses any contract that names
   its Gate as its `GATE`, such as an adapter or a lease, and any tank made by a listed tank factory. Signed bounds
   come as ranges, a lower and an upper bound on the same word, and 96 common functions that move or hand over
   assets, votes, ownership, roles, modules or upgrades, change another adapter's settings, or wrap other calls, are

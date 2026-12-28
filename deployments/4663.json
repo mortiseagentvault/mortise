@@ -127,6 +127,33 @@
       }
     ]
   },
+  "privateCredit": {
+    "source": "src/",
+    "commit": "9b5a0d8",
+    "firstBlock": 148319439,
+    "lastBlock": 148319461,
+    "deployer": "0xF6c99129c1B2e2988CD4D15d67Cb2dd26a8e9501",
+    "server": "0xf2c7a012FC08f1643B238D3B26FbE3EA7F5dA50C",
+    "url": "https://credit.mortiseagentvault.xyz",
+    "terms": {
+      "cap": 2000000,
+      "limit": 25000000,
+      "term": 2592000,
+      "window": 604800
+    },
+    "contracts": {
+      "pool": {
+        "address": "0xBf9D8893432b55744c4B5bd6447C76D421b7B8e7",
+        "transaction": "0x09ea938c2a270393fd61d652ac09d9b86ec5291cf6b91b5a63f4f48854ca8aa0",
+        "block": 148319439
+      },
+      "adapter": {
+        "address": "0xCb8Edf7506D51c80A49F55738EeE19c44f37c245",
+        "transaction": "0x7a8d64c0c11c6ad7fb52938d88dcc369bca532ffaade856f832d98334a55e7bd",
+        "block": 148319461
+      }
+    }
+  },
   "contracts": {
     "rootValidator": "0xD10b7D017C00f078F4b39c348Ba50Af9422FC6cC",
     "gate": "0x5713DF62cFa2dACe935fc207543817dd6348b567",

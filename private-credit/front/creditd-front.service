@@ -1,0 +1,49 @@
+[Unit]
+Description=creditd's front: it limits callers (127.0.0.1 only)
+After=creditd.service
+
+[Service]
+Type=exec
+User=creditd-front
+Group=creditd-front
+ExecStart=/usr/sbin/nginx -e stderr -c /etc/creditd-front/nginx.conf
+KillSignal=SIGQUIT
+Restart=always
+RestartSec=5
+# Told to stop, it gives the calls under way this long to end.
+TimeoutStopSec=90
+RuntimeDirectory=creditd-front
+RuntimeDirectoryMode=0700
+PrivateTmp=yes
+LimitNOFILE=8192
+LimitCORE=0
+MemoryMax=768M
+MemorySwapMax=0
+TasksMax=16
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,8 +1,8 @@
 # Private credit
 
-Prepaid AI credit for the agent of a vault. The vault deposits USDG once, the agent pays for many sessions with it, and
-nobody, the server included, can tell which deposit paid for which session. Everything it rests on is a hash function:
-the deposits' tree, the proof, and both of the server's signatures.
+Prepaid AI credit for the agent of a vault. The vault deposits USDG once and the agent pays for many sessions with it.
+What the agent shows the server for a session does not tell which deposit pays. The credit rests on hash functions: the
+deposits' tree, the proof, and both of the server's signatures.
 
 | | |
 |---|---|
@@ -11,6 +11,9 @@ the deposits' tree, the proof, and both of the server's signatures.
 | Proof | A zero-knowledge proof in leanVM that some note of the pool, in a state the server signed, covers a session. It takes about 0.3 s on two cores and is about 274 KB. Every request is proven at the same shape and names the same cap and hour, so none stands out |
 | Session | A key the server gives, good for an hour and for the pool's cap. The agent calls the models with it at the server's chat completions API. The server passes each call on, keeps neither prompt nor answer, and does not know whose note pays |
 | Signatures | The server signs what is left twice: with leanSPHINCS, which the next proof checks, and with SLH-DSA-SHA2-128s (FIPS 205), which the pool checks if the vault leaves without the server |
+
+The pool is live on Robinhood Chain at [`0xBf9D8893432b55744c4B5bd6447C76D421b7B8e7`](https://robinhoodchain.blockscout.com/address/0xBf9D8893432b55744c4B5bd6447C76D421b7B8e7),
+and its server at `https://credit.mortiseagentvault.xyz`. A session costs at most 2 USDG, a note holds up to 25.
 
 ## A session
 
@@ -82,6 +85,11 @@ things are its operator's to see to:
   block is final on Ethereum, about 17 minutes later on Robinhood Chain.
 - The server speaks plain HTTP, to 256 callers and as many calls to models at once, for a proxy in front of it that does
   TLS, limits callers and takes in a call whole before it passes it on. The server may have a thousand files open.
+  [`front/`](front) is that proxy: nginx as the service `creditd-front`, reached through a Cloudflare Tunnel with
+  post-quantum key exchange, the service `creditd-tunnel`. nginx passes to `creditd` what a call says and the key it is
+  made with, and nothing that tells who made it. Cloudflare gives up on an answer that does not begin within about two
+  minutes, so ask for a stream where one may take longer, and do not have a client repeat a call by itself: the first
+  one is paid for.
 - What calls cost past the cap, or never tell, is the server's loss. While it lost `mostLost` in a day it accepts no
   more requests. Open sessions, settling, closing and escaping go on. `mostLost` is in millionths of a dollar, and
   20000000, or 20 USDG, unless the config says otherwise.
@@ -140,6 +148,54 @@ credit config.json settle 0           # takes the server's signature of what is 
 credit config.json close 0            # the call that closes the note at what is left
 credit config.json escape 0           # the call that leaves without the server
 credit config.json recover            # finds every note again from the seed
+```
+
+### Using the live pool
+
+The vault's owner allows the agent to use the pool. These are owner commands to the Gate,
+`0x5713DF62cFa2dACe935fc207543817dd6348b567`, and the SDK has each of them under `gate`:
+
+```
+setAgent(<agent>, <until>)
+setAdapterAccess(<agent>, 0xCb8Edf7506D51c80A49F55738EeE19c44f37c245, true)
+setMarket(0xCb8Edf7506D51c80A49F55738EeE19c44f37c245, 0x000000000000000000000000Bf9D8893432b55744c4B5bd6447C76D421b7B8e7, true)
+setCap(<agent>, 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168, 25000000, 86400)
+```
+
+The last one is what the agent may spend in a day, here 25 USDG. The agent's config:
+
+```json
+{
+  "server": "https://credit.mortiseagentvault.xyz",
+  "pool": "0xBf9D8893432b55744c4B5bd6447C76D421b7B8e7",
+  "vault": "<vault>",
+  "fromBlock": 148319439,
+  "rpc": "/etc/agent/rpc",
+  "seed": "/etc/agent/credit.seed",
+  "state": "/etc/agent/credit.state",
+  "fee": 6
+}
+```
+
+`seed` is the file `credit seed` makes. `rpc` is a file with the URL of an RPC that serves the pool's state at past
+blocks. Only the agent's own user may read either.
+
+`deposit` and `close` print a call as `call.adapter`. The agent sends it to the Gate:
+`execute(<vault>, [(0xCb8Edf7506D51c80A49F55738EeE19c44f37c245, <call.adapter>)])`. Once the deposit is final on Ethereum
+the agent can open a session, and any client of the chat completions API works with what `credit config.json session`
+prints:
+
+```python
+import json, subprocess
+from openai import OpenAI
+
+session = json.loads(subprocess.check_output(["credit", "config.json", "session"]))
+client = OpenAI(base_url=session["url"], api_key=session["key"], max_retries=0)
+stream = client.chat.completions.create(
+    model="openai/gpt-4o-mini", messages=[{"role": "user", "content": "Hello"}], stream=True)
+for part in stream:
+    if part.choices:
+        print(part.choices[0].delta.content or "", end="")
 ```
 
 The agent's state file holds the server's signatures. Back it up with the seed after every `settle`: from both, a note
