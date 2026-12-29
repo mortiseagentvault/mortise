@@ -6,9 +6,10 @@ use credit_host::{hex, to_bytes};
 use private_credit::{
     chain::Chain,
     config::{Config, secret},
+    guard::Guard,
     http,
     keys::Keys,
-    provider::OpenRouter,
+    provider::{Provider, Providers},
     service::{Service, Terms, chargeable},
     store::Store,
 };
@@ -48,9 +49,13 @@ async fn serve(config: Config) -> Result<()> {
         "the pool names other keys than the seed's"
     );
     chargeable(pool.cap, config.fee)?;
-    let provider = OpenRouter::new(&config.openrouter, secret(&config.openrouter_key)?, config.models)?;
-    // Without the provider no model is offered, and all else goes on.
-    let mut read = provider.read_prices().await;
+    let guard = config.guard.map(|guarded| Guard::load(guarded.models, &guarded.words)).transpose()?;
+    let providers = config.providers.into_iter();
+    let providers = providers.map(|one| Provider::new(one.kind, &one.name, &one.url, secret(&one.key)?, one.models));
+    let provider = Providers::new(providers.collect::<Result<_>>()?, guard.unwrap_or_default())?;
+    // Without a provider its models are not offered, and all else goes on.
+    let read = timeout(Duration::from_secs(45), provider.read_prices()).await;
+    let mut read = read.unwrap_or_else(|_| bail!("a provider is slow"));
     let sender = chain.sender(&config.sender).await?;
     let answers = chain.answers(&sender).await?;
     ensure!(answers >= FEW, "the sender {sender} has ether for {answers} answers to escapes, too few");
@@ -83,7 +88,7 @@ async fn serve(config: Config) -> Result<()> {
     });
     // Before any session can end, since a cost is given up once it is an hour old.
     let asked = timeout(Duration::from_secs(60), service.ask()).await;
-    told("asking what calls cost", asked.unwrap_or_else(|_| bail!("OpenRouter is slow")));
+    told("asking what calls cost", asked.unwrap_or_else(|_| bail!("the provider is slow")));
     let settle = service.clone();
     loops.spawn(async move {
         loop {

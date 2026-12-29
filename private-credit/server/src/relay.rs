@@ -2,7 +2,7 @@
 //! what it did not cost comes back once its answer tells.
 
 use crate::{
-    provider::{Call, Told, plain},
+    provider::Call,
     service::{Service, allowance, lock, now},
     store::{Held, Spend, Store, Untold},
 };
@@ -22,10 +22,10 @@ pub const PLACES: usize = 256;
 pub const CALLS: usize = 16;
 /// The most calls a session has whose cost was not told yet, those under way included.
 const UNPAID: u64 = 64;
-/// A call the provider knows nothing of this long after its answer's end cost nothing, in seconds: it books a call within
-/// half a minute, and charges nothing for one that failed. One that was cut off may run on there and be booked later. Its
-/// cost, or one that cannot be asked for, is given up after an hour.
-const UNKNOWN: u64 = 600;
+/// A call that its provider knows nothing of this long after cost nothing, in seconds, if it failed before its answer began.
+/// So did one whose answer came to its end, where the provider names calls: it books them within half a minute. One that
+/// was cut off may run on there and be booked later. Its cost, or one that cannot be asked for, is given up after an hour.
+pub const UNKNOWN: u64 = 600;
 pub const GIVEN_UP: u64 = 3600;
 /// How many calls the provider is asked about at once.
 const ASKED: usize = 16;
@@ -45,7 +45,7 @@ pub struct Refused {
 /// A model's answer as it comes in.
 #[derive(Debug)]
 pub struct Answer {
-    pub kind: String,
+    pub kind: &'static str,
     pub body: mpsc::Receiver<Part>,
 }
 
@@ -153,14 +153,23 @@ impl Service {
     }
 
     /// Makes a call.
-    pub async fn call(self: &Arc<Self>, place: &Arc<Place>, body: &[u8]) -> Result<Answer, Refused> {
-        let call = self.provider.take(body).map_err(|why| refused(StatusCode::BAD_REQUEST, why))?;
-        let unpaid = self.hold(&place.key, call.most)?;
+    pub async fn call(self: &Arc<Self>, place: &Arc<Place>, body: impl Into<Bytes>) -> Result<Answer, Refused> {
         let (head, answer) = oneshot::channel();
         // It runs to its end even if the caller hangs up, since the provider charges for it all the same.
-        let (service, place) = (self.clone(), place.clone());
+        let (service, place, body) = (self.clone(), place.clone(), body.into());
         tokio::spawn(async move {
-            let last = service.carry(&call, unpaid, head).await;
+            let last = match service.admit(&place, body).await {
+                // It was not sent yet, and nobody waits for it.
+                Ok((call, mut unpaid)) if head.is_closed() => {
+                    service.pay(&call, &mut unpaid, 0);
+                    None
+                }
+                Ok((call, unpaid)) => service.carry(&call, unpaid, head).await,
+                Err(refused) => {
+                    _ = head.send(Err(refused));
+                    None
+                }
+            };
             if let Err(error) = service.finish(&place.nullifier).await {
                 eprintln!("finishing a session: {error:#}");
             }
@@ -168,6 +177,26 @@ impl Service {
             drop((last, place));
         });
         answer.await.unwrap_or_else(|_| Err(refused(StatusCode::BAD_GATEWAY, "the server failed")))
+    }
+
+    /// Reads a call, and has its session hold the most it can cost. A call takes many times its size once it is read, and
+    /// a long one takes a while to look through, so few are at once, whether their callers wait or not.
+    async fn admit(self: &Arc<Self>, place: &Place, body: Bytes) -> Result<(Call, Unpaid), Refused> {
+        let reading = self.reading.clone().acquire_owned().await.expect("never closed");
+        let (service, key) = (self.clone(), place.key.clone());
+        let admitted = tokio::task::spawn_blocking(move || {
+            let _reading = reading;
+            let call = service.provider.take(&body).map_err(|why| refused(StatusCode::BAD_REQUEST, why))?;
+            let mut unpaid = service.hold(&key, call.most)?;
+            if service.provider.lets(&call) {
+                return Ok((call, unpaid));
+            }
+            service.pay(&call, &mut unpaid, 0);
+            eprintln!("the guard refused a call");
+            let why = "this model's guard refused the call: it reads as sexualizing children";
+            Err(refused(StatusCode::FORBIDDEN, why))
+        });
+        admitted.await.map_err(|error| failed(&error.into()))?
     }
 
     /// Sends a call, passes its answer on, and has the session pay what it cost. Returns what keeps the answer open.
@@ -180,7 +209,7 @@ impl Service {
         let mut answer = match self.provider.send(call).await {
             Ok(answer) => answer,
             Err(error) => {
-                eprintln!("a call to OpenRouter: {error}");
+                eprintln!("a call to the provider: {error}");
                 if error.is_connect() {
                     self.pay(call, &mut unpaid, 0);
                 }
@@ -188,41 +217,45 @@ impl Service {
                 return None;
             }
         };
-        let said = |name: &str| answer.headers().get(name).and_then(|said| said.to_str().ok()).map(String::from);
-        let name = said("x-generation-id");
+        let name = self.provider.name(call, &answer);
         // Kept at once, so that the cost can be asked for even after a crash.
         name.iter().for_each(|name| self.name(&unpaid, name));
         let status = answer.status();
         if !status.is_success() {
-            // One the provider failed on may have cost something. It is asked if it gave the call a name. One without a
-            // name cost nothing, unless what is in front of the provider gave up on it: it may run on there.
+            // One the provider failed on, or that took too long, may have cost something. It is asked if it gave the call a
+            // name. One without a name cost nothing, unless what is in front of the provider gave up on it: it may run on
+            // there.
             let runs_on = matches!(status.as_u16(), 504 | 520 | 524);
-            if !status.is_server_error() || (name.is_none() && !runs_on) {
+            let failed = status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT;
+            if !failed || (name.is_none() && !runs_on) {
                 self.pay(call, &mut unpaid, 0);
             }
             let text = answer.text().await;
             unpaid.whole = text.is_ok();
-            _ = head.send(Err(told(status, &text.unwrap_or_default())));
+            _ = head.send(Err(self.told(call, status, &text.unwrap_or_default())));
             return None;
         }
-        let kind = said(CONTENT_TYPE.as_str()).unwrap_or_else(|| "application/json".into());
         // An error may come whole where a stream was asked for.
-        let stream = call.stream && !kind.contains("json");
+        let kind = answer.headers().get(CONTENT_TYPE).and_then(|kind| kind.to_str().ok());
+        let stream = call.stream && kind.is_some_and(|kind| !kind.contains("json"));
+        let kind = if stream { "text/event-stream" } else { "application/json" };
         let (send, body) = mpsc::channel(PARTS + 1);
         // A place kept for the last word, so that a caller learns of an answer cut short however far behind it is.
         let mut last = send.clone().try_reserve_owned().ok();
         let mut cut = || _ = last.take().map(|last| last.send(Err(io::ErrorKind::ConnectionReset.into())));
         _ = head.send(Ok(Answer { kind, body }));
-        let (mut told, mut caller) = (Told::new(stream), Some(send));
+        let (mut told, mut caller) = (self.provider.told(call, stream), Some(send));
         loop {
             let (part, over) = match answer.chunk().await {
                 Ok(Some(part)) => (told.take(&part), false),
                 Ok(None) => {
-                    unpaid.whole = true;
-                    (told.end(), true)
+                    let last = told.end();
+                    // One that names every request does not tell so that a call it answered cost nothing.
+                    unpaid.whole = self.provider.names_calls(call) || (told.failed && !told.answered);
+                    (last, true)
                 }
                 Err(error) => {
-                    eprintln!("an answer of OpenRouter: {}", error.without_url());
+                    eprintln!("an answer of the provider: {}", error.without_url());
                     cut();
                     break;
                 }
@@ -237,13 +270,30 @@ impl Service {
                 break;
             }
         }
-        match (told.cost, told.id) {
+        let names_calls = self.provider.names_calls(call);
+        // One that says so with an error may not have reckoned it yet.
+        let cost = told.cost.filter(|cost| *cost > 0 || !told.failed || names_calls);
+        match (cost, told.id) {
             (Some(cost), _) => self.pay(call, &mut unpaid, cost),
+            _ if !names_calls => {}
             (None, Some(id)) if name.is_none() => self.name(&unpaid, &id),
             (None, None) if name.is_none() && told.failed => self.pay(call, &mut unpaid, 0),
             _ => {}
         }
         last
+    }
+
+    /// What a caller is told of the provider's refusal. What concerns the server's own account stays here.
+    fn told(&self, call: &Call, status: StatusCode, text: &str) -> Refused {
+        let said: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let why = self.provider.plain(call, &said["error"]["message"]);
+        match status.as_u16() {
+            400 | 404 | 408 | 413 | 422 | 429 => refused(status, format!("the model provider: {why}")),
+            _ => {
+                eprintln!("the provider of {} answered {status}: {why}", call.model);
+                refused(StatusCode::BAD_GATEWAY, "the model provider failed")
+            }
+        }
     }
 
     fn name(&self, unpaid: &Unpaid, name: &str) {
@@ -287,18 +337,5 @@ impl Service {
             }
         }
         Ok(())
-    }
-}
-
-/// What a caller is told of the provider's refusal. What concerns the server's own account stays here.
-fn told(status: StatusCode, text: &str) -> Refused {
-    let said: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    let why = plain(&said["error"]["message"]);
-    match status.as_u16() {
-        400 | 404 | 408 | 413 | 422 | 429 => refused(status, format!("the model provider: {why}")),
-        _ => {
-            eprintln!("OpenRouter answered {status}: {why}");
-            refused(StatusCode::BAD_GATEWAY, "the model provider failed")
-        }
     }
 }

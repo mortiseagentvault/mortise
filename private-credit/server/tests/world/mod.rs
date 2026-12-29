@@ -1,5 +1,5 @@
 //! A pool on a local chain that runs the code USDG and the SLH-DSA verifier have on Robinhood Chain, its server, and
-//! owners with real proofs. Only the model provider is played, by the calls of OpenRouter the server makes.
+//! owners with real proofs. Only the model providers are played, by the calls the server makes to them.
 //!
 //! Needs anvil and cast, and the pool built: `forge build` at the repository's root.
 #![allow(dead_code)]
@@ -7,7 +7,7 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -15,8 +15,9 @@ use axum::{
 use credit_host::{Hash, Note, Pool, Tree, bytes, from_bytes, from_hex, hex, prove, seed, start, to_bytes, words};
 use private_credit::{
     chain::{Chain, Sender},
+    guard::{Guard, Words},
     keys::Keys,
-    provider::OpenRouter,
+    provider::{self, Kind, Providers},
     relay::Refused,
     service::{Failure, Service, Terms, now},
     store::{Declined, Spend, Stage, Store},
@@ -44,7 +45,11 @@ pub const CAP: u64 = 2_000_000;
 pub const WINDOW: u64 = 7 * 86_400;
 pub const TERM: u64 = 30 * 86_400;
 pub const PROVIDER_KEY: &str = "provider-key";
+pub const OTHER_KEY: &str = "other-key";
 pub const MODEL: &str = "test/model";
+/// Two of the other provider's, the second of them guarded.
+pub const OPEN: &str = "open/model";
+pub const GUARDED: &str = "open/uncensored";
 const NOTE: &str = "noteOf(uint256)((address,uint48,uint64,uint64,bytes32))";
 const ESCAPE: &str = "escapeOf(uint256)((uint48,uint64,bytes32,bytes32))";
 
@@ -59,7 +64,7 @@ fn number(field: &str) -> u64 {
     field.trim_start_matches('(').split(' ').next().unwrap().trim_end_matches(')').parse().unwrap()
 }
 
-/// OpenRouter as it is played: what it is asked, and how it answers.
+/// The model provider as it is played: what it is asked, and how it answers.
 #[derive(Default)]
 pub struct Provider {
     /// The calls to models it took.
@@ -73,6 +78,8 @@ pub struct Provider {
     pub slow: u64,
     /// It answers with an error and names no call.
     pub nameless: bool,
+    /// Such an answer says it cost nothing.
+    pub free: bool,
     /// It fails with this status, and names the call or not.
     pub fails: Option<(u16, bool)>,
     /// The answer's connection breaks before its end.
@@ -115,7 +122,7 @@ async fn chat(State(played): State<Played>, headers: HeaderMap, Json(call): Json
     tokio::time::sleep(Duration::from_millis(slow)).await;
     let mut provider = played.lock().unwrap();
     if headers["authorization"] != format!("Bearer {PROVIDER_KEY}").as_str() || provider.down {
-        let error = json!({ "error": { "code": 403, "message": "manage it at https://openrouter.ai/secret" } });
+        let error = json!({ "error": { "code": 403, "message": "manage it at https://provider.example/secret" } });
         return (StatusCode::FORBIDDEN, Json(error)).into_response();
     }
     let asked = call["messages"].to_string().len() as f64 * 0.000002;
@@ -124,7 +131,7 @@ async fn chat(State(played): State<Played>, headers: HeaderMap, Json(call): Json
     provider.costs.insert(id.clone(), usd);
     if provider.nameless {
         provider.calls.push(call);
-        let error = json!({ "code": 502, "message": "see https://openrouter.ai/settings for why" });
+        let error = json!({ "code": 502, "message": "see https://provider.example/settings for why" });
         return Json(json!({ "error": error, "user_id": "user_1" })).into_response();
     }
     let stream = call["stream"] == true;
@@ -146,7 +153,7 @@ async fn chat(State(played): State<Played>, headers: HeaderMap, Json(call): Json
         if provider.cut {
             return ([("content-type", "text/event-stream"), ("x-generation-id", &id)], cut()).into_response();
         }
-        let body = format!(": OPENROUTER PROCESSING\n\ndata: {said}\n\n{long}{end}");
+        let body = format!(": PROVIDER AT WORK\n\ndata: {said}\n\n{long}{end}");
         return ([("content-type", "text/event-stream"), ("x-generation-id", &id)], Body::from(body)).into_response();
     }
     let mut said = said;
@@ -168,12 +175,111 @@ async fn generation(State(played): State<Played>, uri: Uri) -> Response {
         .into_response()
 }
 
+/// The other provider's list, with prices and routes as one tells them.
+async fn open_models(uri: Uri) -> Json<Value> {
+    assert_eq!(uri.query(), Some("detailed=true"));
+    let price = json!({
+        "prompt": 1, "completion": 5, "cacheReadInputPer1kTokens": 1e-5, "currency": "USD", "unit": "per_million_tokens",
+    });
+    let model = |name: &str, category: &str| {
+        json!({
+            "id": name, "pricing": price, "category": category, "max_output_tokens": 100_000,
+            "capabilities": { "reasoning": false, "tool_calling": true },
+        })
+    };
+    let mut long = model("open/long", "Open");
+    long["pricing"]["highContextThresholdTokens"] = json!(272_000);
+    Json(json!({ "data": [
+        model(OPEN, "Open"), model(GUARDED, "Uncensored"), model("open/unguarded", "Uncensored"),
+        model("open/kept", "Open"), model("open/broken", "Open"), model("open/untold", "Open"), long,
+    ] }))
+}
+
+async fn routes(Path(model): Path<String>) -> Result<Json<Value>, StatusCode> {
+    if model == "open/broken" {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let route = |kept: &str, input: f64, output: f64| {
+        json!({
+            "provider": "one", "available": true, "privacy": { "classification": kept },
+            "pricing": { "inputPer1kTokens": input, "outputPer1kTokens": output, "cacheReadInputPer1kTokens": 1e-6 },
+        })
+    };
+    let kept = if model == "open/kept" { "retained" } else { "zdr" };
+    let untold = json!({ "privacy": { "classification": "zdr" }, "pricing": { "inputPer1kTokens": 0.001 } });
+    if model == "open/untold" {
+        return Ok(Json(json!({ "providers": [route(kept, 0.001, 0.005), untold] })));
+    }
+    let down = json!({ "provider": "down", "available": false, "privacy": { "classification": "zdr" } });
+    let mut silent = down.clone();
+    silent["pricing"] = json!({ "inputPer1kTokens": 0.001, "outputPer1kTokens": null });
+    let routes = [route(kept, 0.001, 0.005), route(kept, 0.002, 0.01), route("retained", 1.0, 1.0), down, silent];
+    Ok(Json(json!({ "providers": routes })))
+}
+
+/// A call as the other provider answers it: it adds fields of its own, and names the call in a header alone.
+async fn open_chat(State(played): State<Played>, headers: HeaderMap, Json(call): Json<Value>) -> Response {
+    let mut provider = played.lock().unwrap();
+    assert_eq!(headers["authorization"], format!("Bearer {OTHER_KEY}").as_str());
+    let (id, usd) = (format!("req_{}", provider.calls.len() + 1), provider.usd.unwrap());
+    provider.costs.insert(id.clone(), usd);
+    let stream = call["stream"] == true;
+    provider.calls.push(call);
+    if let Some((status, _)) = provider.fails {
+        return (StatusCode::from_u16(status).unwrap(), [("x-request-id", id)], "no such luck").into_response();
+    }
+    if provider.nameless {
+        let mut error = json!({ "error": { "message": "out of luck", "code": "failed" } });
+        if provider.free {
+            error["usage"] = json!({ "cost": 0 });
+        }
+        return ([("x-request-id", id)], Json(error)).into_response();
+    }
+    if provider.down {
+        let why = "Call model-hub.example, or ModelHub's https://model-hub.example/help for a route";
+        let error = json!({ "error": { "message": why, "code": "no_route" } });
+        return (StatusCode::BAD_REQUEST, [("x-request-id", id)], Json(error)).into_response();
+    }
+    let mut end = json!({
+        "id": "chatcmpl-1", "choices": [{ "message": { "content": "hello" } }],
+        "provider": "Model Hub", "system_fingerprint": "modelhub-1", "x_modelhub_pricing": { "cost": usd },
+        "usage": { "cost": usd, "currency": "USD", "x_modelhub": 1, "prompt_tokens": 3 },
+    });
+    if provider.breaks {
+        end["usage"] = Value::Null;
+    }
+    if !stream {
+        return ([("x-request-id", id)], Json(end)).into_response();
+    }
+    let head = [("content-type", "text/event-stream"), ("x-request-id", &id)];
+    if provider.cut {
+        return (head, cut()).into_response();
+    }
+    (head, format!("data: {{\"id\":\"chatcmpl-1\",\"choices\":[]}}\n\ndata: {end}\n\ndata: [DONE]\n\n")).into_response()
+}
+
+async fn requests(State(played): State<Played>, Path(id): Path<String>) -> Response {
+    let mut provider = played.lock().unwrap();
+    if provider.asked > 0 {
+        provider.asked -= 1;
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(json!({ "cost": provider.costs[&id].to_string(), "currency": "USD" })).into_response()
+}
+
 /// Serves a router on a port of its own.
 pub async fn serve(router: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     format!("http://{address}")
+}
+
+/// Words for a guard, that mean nothing here.
+pub fn guard_words() -> Value {
+    json!({
+        "minors": ["cub", "kitten*", "\u{4ed4}"], "ages": ["moons old", "moons"], "sexual": ["red", "scarlet*", "\u{8d64}"],
+    })
 }
 
 pub struct World {
@@ -185,6 +291,8 @@ pub struct World {
     pub pool: Pool,
     pub provider: Played,
     pub provider_url: String,
+    pub other: Played,
+    pub other_url: String,
     pub service: Arc<Service>,
     /// Unlocked on the local chain: the owners from the first, the pool's server account the tenth.
     accounts: Vec<String>,
@@ -262,15 +370,20 @@ impl World {
             .route("/generation", get(generation))
             .with_state(provider.clone());
         let provider_url = serve(calls).await;
+        let other = Played::default();
+        let calls = Router::new()
+            .route("/api/v1/models", get(open_models))
+            .route("/api/models/{model}/providers", get(routes))
+            .route("/api/v1/chat/completions", post(open_chat))
+            .route("/api/v1/usage/requests/{id}", get(requests))
+            .with_state(other.clone());
+        let other_url = format!("{}/api/v1", serve(calls).await);
         let chain = Chain::new(rpc.clone(), from_hex(&address).unwrap().try_into().unwrap()).unwrap();
         let (pool, _) = chain.pool().await.unwrap();
-        let service = Self::server(folder.path(), &rpc, &address, pool, &provider_url);
+        let urls = [&provider_url, &other_url].map(String::as_str);
+        let service = Self::server_on(folder.path(), &rpc, &address, pool, urls, TERMS);
         service.provider.read_prices().await.unwrap();
-        Self { anvil, rpc, folder, address, adapter, pool, provider, provider_url, service, accounts }
-    }
-
-    fn server(folder: &std::path::Path, rpc: &str, address: &str, pool: Pool, provider: &str) -> Arc<Service> {
-        Self::server_on(folder, rpc, address, pool, provider, TERMS)
+        Self { anvil, rpc, folder, address, adapter, pool, provider, provider_url, other, other_url, service, accounts }
     }
 
     fn server_on(
@@ -278,20 +391,26 @@ impl World {
         rpc: &str,
         address: &str,
         pool: Pool,
-        provider: &str,
+        urls: [&str; 2],
         terms: Terms,
     ) -> Arc<Service> {
         let sender = Sender { keystore: folder.join("sender"), password: folder.join("password") };
         let chain = Chain::new(rpc.into(), from_hex(address).unwrap().try_into().unwrap()).unwrap();
         let store = Store::open(&folder.join("credit.db"), &pool.domain).unwrap();
-        let provider = OpenRouter::new(provider, PROVIDER_KEY.into(), vec![MODEL.into()]).unwrap();
+        let one = provider::Provider::new(Kind::Generations, "One", urls[0], PROVIDER_KEY.into(), vec![MODEL.into()]);
+        let open =
+            [OPEN, GUARDED, "open/unguarded", "open/kept", "open/long", "open/untold"].map(String::from).to_vec();
+        let other = provider::Provider::new(Kind::Requests, "Model-Hub", urls[1], OTHER_KEY.into(), open);
+        let guard = Guard::new(vec![GUARDED.into()], serde_json::from_value::<Words>(guard_words()).unwrap()).unwrap();
+        let provider = Providers::new(vec![one.unwrap(), other.unwrap()], guard).unwrap();
         let keys = Keys::load(&folder.join("seed")).unwrap();
         Arc::new(Service::new(pool, terms, keys, chain, sender, provider, store).unwrap())
     }
 
     /// A server on other terms, or behind another RPC, with the same files.
     pub fn behind(&self, rpc: &str, terms: Terms) -> Arc<Service> {
-        Self::server_on(self.folder.path(), rpc, &self.address, self.pool, &self.provider_url, terms)
+        let urls = [&self.provider_url, &self.other_url].map(String::as_str);
+        Self::server_on(self.folder.path(), rpc, &self.address, self.pool, urls, terms)
     }
 
     pub async fn serve_on(&mut self, rpc: &str, terms: Terms) {
@@ -321,7 +440,7 @@ impl World {
 
     /// The server after a crash, before it read the chain: everything but its files is gone.
     pub fn restarted(&self) -> Arc<Service> {
-        Self::server(self.folder.path(), &self.rpc, &self.address, self.pool, &self.provider_url)
+        self.behind(&self.rpc, TERMS)
     }
 
     /// Gives the server's account this much ether, and returns what it had.
@@ -477,7 +596,7 @@ impl World {
         let messages = json!([{ "role": "user", "content": "hi" }]);
         let mut call = json!({ "model": MODEL, "messages": messages, "max_tokens": 10 });
         changes.as_object().unwrap().iter().for_each(|(name, value)| call[name] = value.clone());
-        let mut answer = self.service.call(&self.service.enter(key)?, call.to_string().as_bytes()).await?;
+        let mut answer = self.service.call(&self.service.enter(key)?, call.to_string()).await?;
         let (mut whole, mut cut) = (vec![], None);
         while let Some(part) = answer.body.recv().await {
             match part {

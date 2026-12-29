@@ -184,7 +184,7 @@ fn key_of(headers: &HeaderMap) -> &str {
 async fn models(State(service): App) -> Json<Value> {
     let model = |(name, price): (String, crate::provider::Price)| {
         json!({
-            "id": name, "object": "model", "max_completion_tokens": price.most, "max_tokens_unless_said": ANSWER,
+            "id": name, "object": "model", "guarded": service.provider.is_guarded(&name), "max_completion_tokens": price.most, "max_tokens_unless_said": ANSWER,
             "pricing": { "prompt": price.prompt, "completion": price.completion, "request": price.request },
         })
     };
@@ -213,7 +213,7 @@ async fn chat(
     let body = timeout(CALL, body::to_bytes(body, MOST_CALL)).await;
     let body = body.map_err(|_| refused(StatusCode::REQUEST_TIMEOUT, "the call took too long to come"))?;
     let body = body.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "a call is at most 1 MiB"))?;
-    let mut answer = service.call(&place, &body).await?;
+    let mut answer = service.call(&place, body).await?;
     let rest = futures_util::stream::poll_fn(move |context| {
         let _place = &place;
         answer.body.poll_recv(context)

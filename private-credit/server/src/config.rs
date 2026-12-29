@@ -1,10 +1,36 @@
 //! The server's settings: a JSON file that names the files of its secrets and holds none.
 
-use crate::chain::{Address, Sender};
+use crate::{
+    chain::{Address, Sender},
+    provider::Kind,
+};
 use anyhow::{Context, Result, ensure};
 use credit_host::from_hex;
 use serde::Deserialize;
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, path::Path, path::PathBuf};
+
+/// A model provider.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Source {
+    /// What it is called, which callers are never told.
+    pub name: String,
+    pub kind: Kind,
+    /// The URL of its chat completions API, up to the version.
+    pub url: String,
+    /// A file with the server's own key there, which pays for every call.
+    pub key: PathBuf,
+    /// The models sessions may call, by the provider's names.
+    pub models: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Guarded {
+    pub models: Vec<String>,
+    /// A file with the words it goes by.
+    pub words: PathBuf,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,12 +50,9 @@ pub struct Config {
     /// A file with the RPC's URL.
     pub rpc: PathBuf,
     pub sender: Sender,
-    #[serde(default = "openrouter")]
-    pub openrouter: String,
-    /// A file with an OpenRouter API key: the server's own, which pays for every call.
-    pub openrouter_key: PathBuf,
-    /// The models sessions may call, by OpenRouter's names.
-    pub models: Vec<String>,
+    pub providers: Vec<Source>,
+    /// What keeps some calls from the models that would answer anything.
+    pub guard: Option<Guarded>,
     /// How long a session lasts, in seconds.
     #[serde(default = "session")]
     pub session: u64,
@@ -50,9 +73,6 @@ fn log_blocks() -> u64 {
 fn poll() -> u64 {
     20
 }
-fn openrouter() -> String {
-    "https://openrouter.ai/api/v1".into()
-}
 fn session() -> u64 {
     3600
 }
@@ -67,7 +87,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read(path).with_context(|| path.display().to_string())?;
         let config: Self = serde_json::from_slice(&text).with_context(|| path.display().to_string())?;
-        ensure!(!config.models.is_empty(), "no models to call");
+        ensure!(config.providers.iter().any(|source| !source.models.is_empty()), "no models to call");
         ensure!((60..=86_400).contains(&config.session), "a session lasts a minute to a day");
         ensure!(config.log_blocks > 0, "logBlocks is 0");
         // No session is opened once the chain was not read for a minute.

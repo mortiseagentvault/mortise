@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod chain;
 pub mod config;
+pub mod guard;
 pub mod http;
 pub mod keys;
 pub mod provider;

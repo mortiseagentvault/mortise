@@ -66,16 +66,27 @@ and `forge build` at the repository's root.
   "store": "/var/lib/creditd/credit.db",
   "seed": "/etc/creditd/seed",
   "rpc": "/etc/creditd/rpc",
-  "openrouterKey": "/etc/creditd/openrouter",
-  "models": ["openai/gpt-4o-mini"],
+  "providers": [
+    { "name": "one", "kind": "generations", "url": "https://…/v1", "key": "/etc/creditd/provider", "models": ["openai/gpt-4o-mini"] },
+    { "name": "other", "kind": "requests", "url": "https://…/v1", "key": "/etc/creditd/provider-open", "models": ["z-ai/glm-5.3-uncensored"] }
+  ],
+  "guard": { "models": ["z-ai/glm-5.3-uncensored"], "words": "/etc/creditd/guard.json" },
   "sender": { "keystore": "/etc/creditd/sender.json", "password": "/etc/creditd/sender.pass" },
   "fee": 6
 }
 ```
 
+`providers` are the model providers' chat completions APIs, each with its name, which no caller is told, a file that
+holds the server's own key there and the models sessions may call. `kind` is how one tells prices and costs:
+`generations` prices a token, takes a limit on the price with a call, and tells what a call cost at `/generation`;
+`requests` prices a million tokens and each route to a model, and tells it at `/usage/requests`. `guard` names the
+models whose calls are looked at first, and a file with the words that is done by: `{"minors": […], "ages": […],
+"sexual": […]}`, where a word that ends in `*` stands for all that begin so. A model its provider lists as uncensored is
+not offered without it, and the server does not start when the guard names a model that no provider has.
+
 `fromBlock` is a block no later than the pool's own. The server refuses to start when its keys are not the pool's, a
 secret's file can be read by others, `cast` is missing, or the sender has ether for fewer than ten answers to escapes.
-`fee` is what a session pays on top of what its calls cost, in percent, since the provider takes a part of each payment
+`fee` is what a session pays on top of what its calls cost, in percent, since a provider may take a part of each payment
 to it. The calls may cost what the cap leaves room for: 1.88 USD at a cap of 2 and a fee of 6. A session keeps the fee
 it began with. The pool's cap must be a whole number of cents, and cannot be changed once the pool is there. Three
 things are its operator's to see to:
@@ -94,7 +105,7 @@ things are its operator's to see to:
   more requests. Open sessions, settling, closing and escaping go on. `mostLost` is in millionths of a dollar, and
   20000000, or 20 USDG, unless the config says otherwise.
 
-Without OpenRouter the server starts all the same, offers no model until it can read the prices, and does all else.
+Without a provider the server starts all the same, offers its models once it can read their prices, and does all else.
 Told to stop, it takes no more calls and waits up to 75 seconds for those under way. What the others cost it asks for
 after it is started again.
 
@@ -121,18 +132,25 @@ state that was spent, so do not serve from a copy older than the last session or
 
 `POST /v1/chat/completions` takes text and function tools, streamed or whole, for the models in the config. It refuses
 what costs an amount no one can work out before the call: searches, images, files, other models to fall back on. A call
-that does not say `max_tokens` gets 4096. It goes only to providers within the listed prices that OpenRouter lists as
-keeping nothing of a call and collecting no prompts.
+that does not say `max_tokens` gets 4096. It goes out from the server's own account to a model provider, which is told
+to pass it only to inference providers that keep nothing of it, and refuses it if there is none.
+
+Models that `/v1/models` marks as `guarded` are open weights that were made not to refuse. They are for adults, and for
+lawful work that stock models turn down, such as security research. A call to one is refused when its words read as
+sexualizing children, before it is sent. The server keeps nothing of it.
 
 A call is up to 1 MiB. A session has up to 16 under way, and up to 64 whose cost is not told yet. A caller that does not
-read its answer for 20 seconds is cut off, and pays for the call all the same. One that fails without an answer costs
-nothing, unless OpenRouter says it did.
+read its answer for 20 seconds is cut off, and pays for the call all the same. One that is refused costs nothing, and
+one that fails without an answer what the provider says it did.
 
-An answer that breaks off may not tell what it cost. The server then asks OpenRouter for it, and signs the session once
-it is told, or after an hour at most. What was not told by then is the server's loss. A call whose answer came to its
-end, and that OpenRouter does not know ten minutes later, cost nothing. The agent did not hear of a cost told so, and
-`settle` may tell of it as more than was seen. A model whose call cost more than was worked out is not offered for a
-day.
+An answer that breaks off may not tell what it cost. The server then asks the provider for it, and signs the session
+once it is told, or after an hour at most. What was not told by then is the server's loss. A call that failed before its
+answer began cost nothing if the provider does not know it ten minutes later, and so did one to a provider of
+`generations` whose answer came to its end. The agent did not hear of a cost told so, and `settle` may tell of it as
+more than was seen. A model whose call cost more than was worked out is not offered for a day.
+
+What a model says is passed on as it is, and besides that what the chat completions API has: the tokens it used, what it
+cost, and what went wrong.
 
 `GET /v1/models` lists the models and their prices, and `GET /v1/key` tells what a session has left.
 

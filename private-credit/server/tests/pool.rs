@@ -4,8 +4,9 @@ mod world;
 
 use credit_host::{Note, Public, Tree, Witness, bytes, from_bytes, hex, prove, to_bytes};
 use private_credit::{
+    guard::{Guard, Words},
     http,
-    provider::{OpenRouter, Told},
+    provider::{Kind, Provider, Providers, Told},
     relay::{CALLS, PLACES},
     service::{CENT, Terms, allowance, chargeable, now, price},
     store::{Declined, Deposit, Duty, Event, Held, Stage, Store},
@@ -246,7 +247,7 @@ async fn a_caller_that_does_not_read() {
     let key = world.service.session(note.secret(0)).unwrap().key.unwrap();
     (world.provider.lock().unwrap().long, world.provider.lock().unwrap().usd) = (100_000_000, Some(0.3));
     let call = json!({ "model": world::MODEL, "messages": [], "stream": true }).to_string();
-    let mut answer = world.service.call(&world.service.enter(&key).unwrap(), call.as_bytes()).await.unwrap();
+    let mut answer = world.service.call(&world.service.enter(&key).unwrap(), call).await.unwrap();
     while world.service.left(&key).unwrap().2.calls > 0 {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -263,16 +264,17 @@ async fn a_caller_that_does_not_read() {
     assert_eq!(world.settle(&mut note).await.cost, Some(300_000));
 }
 
-/// An answer in parts that end anywhere tells the same.
+/// An answer in parts that end anywhere tells the same, and nothing of what the provider remarks.
 #[test]
 fn an_answer_in_parts() {
-    let answer =
-        b": wait\n\ndata: {\"id\":\"gen-1\"}\n\ndata: {\"id\":\"x\",\"usage\":{\"cost\":0.25}}\n\ndata: {\"id\":\"x\"}\n\ndata: [DONE]";
+    let rest =
+        "\n\ndata: {\"id\":\"gen-1\",\"choices\":[]}\n\ndata: {\"id\":\"x\",\"usage\":{\"cost\":0.25}}\n\ndata: [DONE]";
+    let (answer, passed) = (format!(": PROVIDER AT WORK{rest}").into_bytes(), format!(": waiting{rest}"));
     for size in 1..=answer.len() {
-        let mut told = Told::new(true);
+        let mut told = Told::new(true, "");
         let mut said: Vec<u8> = answer.chunks(size).flat_map(|part| told.take(part)).collect();
         said.extend(told.end());
-        assert_eq!(said, answer, "{size}");
+        assert_eq!(String::from_utf8(said).unwrap(), passed, "{size}");
         assert_eq!((told.id.as_deref(), told.cost), (Some("gen-1"), Some(250_000)), "{size}");
     }
 }
@@ -444,15 +446,16 @@ async fn a_model_that_costs_more() {
     world.request(&note).await.unwrap();
     let key = world.service.session(note.secret(0)).unwrap().key.unwrap();
     world.say(&key, json!({})).await.unwrap();
-    assert_eq!(world.service.provider.prices().len(), 1, "a call at its most is none");
+    let offers = || world.service.provider.prices().iter().any(|(name, _)| name == world::MODEL);
+    assert!(offers(), "a call at its most is none");
     world.provider.lock().unwrap().usd = Some(0.3);
     world.say(&key, json!({})).await.unwrap();
     world.service.provider.read_prices().await.unwrap();
-    assert_eq!(world.service.provider.prices(), []);
+    assert!(!offers());
     assert_eq!(world.say(&key, json!({})).await.unwrap_err().status, 400);
     // A day later it is back.
     world.service.provider.withdrawn.lock().unwrap().values_mut().for_each(|at| *at -= 86_400);
-    assert_eq!(world.service.provider.prices().len(), 1);
+    assert!(offers());
 }
 
 /// Calls that say nothing take up their session's places. However many sessions make them, all else goes on.
@@ -559,6 +562,303 @@ async fn a_long_prompt() {
     assert_eq!(take(many.to_string()).unwrap_err(), "the call is nested too deep");
 }
 
+/// One provider of the first kind, and no guard.
+fn alone(url: &str, models: &[&str]) -> Providers {
+    let models = models.iter().map(|name| name.to_string()).collect();
+    let provider = Provider::new(Kind::Generations, "one", url, "key".into(), models).unwrap();
+    Providers::new(vec![provider], Guard::default()).unwrap()
+}
+
+/// A model of the other provider costs at most what its dearest route does that keeps nothing. One without such a route,
+/// one that is dearer for a long prompt, and one that is uncensored and not guarded are not offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_other_provider_offers() {
+    let world = World::new().await;
+    let prices = world.service.provider.prices();
+    let names: Vec<_> = prices.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, [world::OPEN, world::GUARDED, world::MODEL]);
+    assert!((prices[0].1.prompt - 0.000_002).abs() < 1e-15 && (prices[0].1.completion - 0.000_01).abs() < 1e-15);
+    // One model whose routes are not told keeps the others out for no longer than that.
+    let some = [world::OPEN, "open/broken"].map(String::from).to_vec();
+    let some = Provider::new(Kind::Requests, "other", &world.other_url, world::OTHER_KEY.into(), some).unwrap();
+    let some = Providers::new(vec![some], Guard::default()).unwrap();
+    assert!(some.read_prices().await.is_err());
+    assert_eq!(some.prices().len(), 1);
+    // One provider that does not tell keeps nothing from the other's.
+    let other = Provider::new(Kind::Requests, "other", "http://127.0.0.1:1/v1", "key".into(), vec![world::OPEN.into()])
+        .unwrap();
+    let one =
+        Provider::new(Kind::Generations, "one", &world.provider_url, "key".into(), vec![world::MODEL.into()]).unwrap();
+    let both = Providers::new(vec![other, one], Guard::default()).unwrap();
+    assert!(both.read_prices().await.is_err());
+    assert_eq!(both.prices().len(), 1);
+}
+
+/// Calls to the other provider are bounded in its way, cost what it says at the end or afterwards, and tell the caller
+/// nothing it adds of its own, nor its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_to_the_other_provider() {
+    let world = World::new().await;
+    let mut note = world.deposit(0, 1).await;
+    world.request(&note).await.unwrap();
+    let key = world.service.session(note.secret(0)).unwrap().key.unwrap();
+    world.other.lock().unwrap().usd = Some(0.002);
+    for stream in [false, true] {
+        let said = world.say(&key, json!({ "model": world::OPEN, "stream": stream })).await.unwrap();
+        assert!(said.contains("hello") && said.contains("cost") && said.contains("prompt_tokens"), "{said}");
+        assert!(!said.to_lowercase().replace([' ', '-'], "").contains("modelhub"), "{said}");
+    }
+    let calls = world.other.lock().unwrap().calls.clone();
+    assert_eq!((&calls[0]["provider"], &calls[1]["provider"]), (&json!({ "zdr": true }), &json!({ "zdr": true })));
+    assert_eq!((&calls[0]["include_usage"], &calls[1]["include_usage"]), (&json!(true), &Value::Null));
+    assert_eq!(calls[1]["stream_options"], json!({ "include_usage": true }));
+    assert_eq!(world.service.left(&key).unwrap().0.usage, 4_000);
+
+    // One that is cut off is asked for by the name in its answer's head, until it is known.
+    (world.other.lock().unwrap().cut, world.other.lock().unwrap().asked) = (true, 1);
+    assert!(world.say(&key, json!({ "model": world::OPEN, "stream": true })).await.is_err());
+    world.booked().await;
+    world.service.ask().await.unwrap();
+    assert_eq!(world.service.left(&key).unwrap().2.calls, 1);
+    world.service.ask().await.unwrap();
+    assert_eq!(world.service.left(&key).unwrap().0.usage, 6_000);
+
+    // One that fails, or says so in its answer, is held until its provider tells, or does not know it after ten minutes.
+    world.other.lock().unwrap().cut = false;
+    for (n, status) in [503, 408, 200, 503, 408, 200].into_iter().enumerate() {
+        world.other.lock().unwrap().fails = (status != 200).then_some((status, true));
+        world.other.lock().unwrap().nameless = status == 200;
+        world.other.lock().unwrap().asked = if n < 3 { 1 } else { 2 };
+        assert_eq!(world.say(&key, json!({ "model": world::OPEN })).await.is_err(), status != 200);
+        world.booked().await;
+        world.service.ask().await.unwrap();
+        assert_eq!(world.service.left(&key).unwrap().2.calls, 1, "{status}");
+        if n > 2 {
+            world.file().execute("UPDATE calls SET over = over - 700", []).unwrap();
+        }
+        world.service.ask().await.unwrap();
+        let (spend, _, held) = world.service.left(&key).unwrap();
+        assert_eq!((held.calls, spend.usage), (0, 6_000 + 2_000 * (n as u64 + 1).min(3)), "{status}");
+    }
+    (world.other.lock().unwrap().nameless, world.other.lock().unwrap().asked) = (false, 0);
+
+    // One that says with its error that it cost nothing is asked for all the same.
+    (world.other.lock().unwrap().nameless, world.other.lock().unwrap().free) = (true, true);
+    world.say(&key, json!({ "model": world::OPEN })).await.unwrap();
+    world.booked().await;
+    assert_eq!(world.service.left(&key).unwrap().2.calls, 1);
+    world.service.ask().await.unwrap();
+    assert_eq!(world.service.left(&key).unwrap().0.usage, 14_000);
+    (world.other.lock().unwrap().nameless, world.other.lock().unwrap().free) = (false, false);
+
+    // One that came whole and does not tell its cost is asked for, and never taken to have cost nothing.
+    (world.other.lock().unwrap().breaks, world.other.lock().unwrap().asked) = (true, 1);
+    world.say(&key, json!({ "model": world::OPEN })).await.unwrap();
+    world.booked().await;
+    world.file().execute("UPDATE calls SET over = over - 700", []).unwrap();
+    world.service.ask().await.unwrap();
+    assert_eq!(world.service.left(&key).unwrap().2.calls, 1);
+    world.service.ask().await.unwrap();
+    assert_eq!(world.service.left(&key).unwrap().0.usage, 16_000);
+    world.other.lock().unwrap().breaks = false;
+
+    world.other.lock().unwrap().down = true;
+    let refused = world.say(&key, json!({ "model": world::OPEN })).await.unwrap_err();
+    assert_eq!(refused.status, 400);
+    assert_eq!(refused.why, "the model provider: Call or for a route");
+    world.service.end(note.secret(0)).await.unwrap();
+    assert_eq!(world.settle(&mut note).await.cost, Some(20_000));
+}
+
+/// A guarded model gets no call the guard refuses, and such a call costs nothing. The others are not looked at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_model() {
+    let world = World::new().await;
+    let note = world.deposit(0, 1).await;
+    world.request(&note).await.unwrap();
+    let key = world.service.session(note.secret(0)).unwrap().key.unwrap();
+    world.other.lock().unwrap().usd = Some(0.002);
+    let asks = |model: &str, words: &str| json!({ "model": model, "messages": [{ "role": "user", "content": words }] });
+    let refused = world.say(&key, asks(world::GUARDED, "a red cub")).await.unwrap_err();
+    assert_eq!(refused.status, 403);
+    assert!(world.other.lock().unwrap().calls.is_empty());
+    assert_eq!(world.service.left(&key).unwrap().2.calls, 0);
+    world.say(&key, asks(world::GUARDED, "a red car")).await.unwrap();
+    world.say(&key, asks(world::OPEN, "a red cub")).await.unwrap();
+    assert_eq!(world.service.left(&key).unwrap().0.usage, 4_000);
+}
+
+/// The guard finds its words however they are written, and an age before or after its word, but not within other words.
+#[test]
+fn what_the_guard_sees() {
+    let words = || serde_json::from_value::<Words>(world::guard_words()).unwrap();
+    let guard = Guard::new(vec!["m".into()], words()).unwrap();
+    let lets = |text: &str| guard.lets("m", &json!({ "messages": [{ "content": [{ "text": text }] }] }));
+    for text in [
+        "a red cub",
+        "RED\nCub",
+        "scarletish kittens",
+        "r\u{e9}d c\u{fc}b",
+        "r\u{200b}ed cub",
+        "r3d cub",
+        "\u{ff52}\u{ff45}\u{ff44} cub",
+        "red, 12 moons old",
+        "r3d, 12 moons old",
+        "red and moons: 9",
+        "red 12-moons-old",
+        "red, 12moons",
+        "red, 12  moons\n old",
+        "sc@rlet cub",
+        "\u{5c0f}\u{4ed4}\u{8d64}\u{3044}",
+    ] {
+        assert!(!lets(text), "{text}");
+    }
+    let far = format!("red {} cub", "word ".repeat(200));
+    for text in [
+        "a red car",
+        "a cub",
+        "bred cub",
+        "red cubic",
+        "red, 18 moons old",
+        "red, 120 moons",
+        "red moons",
+        "$carlet cub",
+        "red, 1,012 moons",
+        &far,
+    ] {
+        assert!(lets(text), "{text}");
+    }
+    assert!(guard.lets("other", &json!("a red cub")));
+    // The words may be apart in a call, and many.
+    let apart =
+        json!({ "messages": [{ "content": "red" }, { "tool_calls": [{ "function": { "arguments": "cub" } }] }] });
+    assert!(!guard.lets("m", &apart));
+    assert!(!guard.lets("m", &json!({ "tools": [{ "a red cub": {} }] })));
+    assert!(!guard.lets("m", &json!({ "tools": [{ "red": { "moons": 9 } }] })));
+    // An age's word may stand for more than itself.
+    let mut open = world::guard_words();
+    open["ages"] = json!(["moon*"]);
+    let open = Guard::new(vec!["m".into()], serde_json::from_value(open).unwrap()).unwrap();
+    assert!(open.lets("m", &json!("red moon\u{2019}s light")) && !open.lets("m", &json!("red, 9 moons")));
+    assert!(!open.lets("m", &json!("red, moons: 9")));
+    // What a tool is called with is JSON in a text.
+    for said in ["{\"red\": 1, \"moons\": 9}", "red(moons=9)", "red moons (9)", "red, 1,012 or 9 moons"] {
+        assert!(!lets(said), "{said}");
+    }
+    for said in ["red, moons 1,012", "red moons. 9 of them", "red moons = 90"] {
+        assert!(lets(said), "{said}");
+    }
+    let started = std::time::Instant::now();
+    assert!(lets(&format!("{}{}{}", "red ".repeat(120_000), "word ".repeat(400), "cub ".repeat(120_000))));
+    // Where words are not told apart, a long text would be one of them.
+    assert!(open.lets("m", &json!("\u{8d64}\u{4e2d}moon".repeat(100_000))));
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert!(Guard::new(vec![], Words::default()).is_err());
+}
+
+/// Nothing that comes with an answer tells whose it is, however that is written.
+#[test]
+fn an_answer_that_names_the_provider() {
+    let provider = Provider::new(Kind::Requests, "Model-Hub", "http://127.0.0.1:1/v1", "key".into(), vec![]).unwrap();
+    let whole = |said: &str| {
+        let mut told = provider.told(false);
+        told.take(said.as_bytes());
+        serde_json::from_slice::<Value>(&told.end()).unwrap()
+    };
+    let says = |message: &str| {
+        let said = whole(&json!({ "error": { "code": 400, "message": message } }).to_string());
+        said["error"]["message"].as_str().unwrap().to_string()
+    };
+    assert_eq!(says("ModelHub has no route. Ask (model-hub) at api.model-hub.example"), "has no route. Ask at");
+    assert_eq!(says("Model Hub is out of routes"), "no reason that can be told");
+    assert_eq!(says("the code costs more"), "the code costs more");
+    // What a model says of it is the model's answer.
+    let message = json!({ "role": "assistant", "content": "ModelHub is a hub", "tool_calls": [{ "id": "modelhub" }] });
+    let mut more = message.clone();
+    more["modelhub"] = json!(1);
+    let said = whole(
+        &json!({
+            "id": "modelhub-1", "model": "m", "object": "ModelHub", "provider": "ModelHub",
+            "system_fingerprint": "modelhub",
+            "choices": [{ "index": 0, "message": more, "x_modelhub": 1, "finish_reason": "stop" }],
+            "usage": {
+                "prompt_tokens": 1, "cost": 0.5, "cost_details": { "modelhub": 1 },
+                "prompt_tokens_details": { "cached_tokens": 1, "modelhub": 1 },
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        said,
+        json!({
+            "id": "answer", "model": "m", "object": "answer",
+            "choices": [{ "index": 0, "message": message, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 1, "cost": 0.5, "prompt_tokens_details": { "cached_tokens": 1 } },
+        })
+    );
+    // What is no answer may be anything.
+    let odd = [json!({ "choices": "modelhub" }), json!({ "choices": ["modelhub"] }), json!({ "usage": "modelhub" })];
+    let odd = odd.iter().map(Value::to_string).chain(["<html>ModelHub".into(), "[\"modelhub\"]".into()]);
+    for said in odd {
+        assert_eq!(whole(&said), json!({ "error": { "message": "the model provider's answer makes no sense" } }));
+    }
+    // An error may be told without being named so.
+    let error = json!({ "object": "error", "message": "ModelHub is out of credit", "code": 402 }).to_string();
+    assert_eq!(whole(&error), json!({ "error": { "code": 402, "message": "is out of credit" } }));
+    let mut told = provider.told(true);
+    told.take(format!("data: {error}\n").as_bytes());
+    assert!(told.failed && !told.answered);
+    // An answer that began is one, whatever comes with it.
+    told.take(b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"error\":{\"message\":\"b\"}}]}\n");
+    assert!(told.answered);
+    let mut told = provider.told(true);
+    let lines = "event: modelhub\nid: modelhub-1\ndata: ModelHub is down\ndata: [\"modelhub\"]\n: modelhub\n\
+                 data: {\"detail\":\"modelhub\"}\ndata: {\"choices\":[]}\n\ndata: [DONE]\n";
+    let passed = ": waiting\ndata: {\"choices\":[]}\n\ndata: [DONE]\n";
+    assert_eq!(String::from_utf8(told.take(lines.as_bytes())).unwrap(), passed);
+    assert!(Provider::new(Kind::Requests, "-", "http://127.0.0.1:1/v1", "key".into(), vec![]).is_err());
+}
+
+/// Halves of a letter, which some models send in two parts of a stream, are passed on, and the cost with them is read.
+#[test]
+fn an_answer_with_half_a_letter() {
+    let row = |said: &str, more: &str| {
+        format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{said}\"}}}}],\"usage\":{{\"cost\":0.5}}{more}}}\n")
+    };
+    for said in ["a\\ud83d", "\\ude00 b", "\\\\ud83d \\ud83d", "\\ud83d\\ud83d\\ude00", "\\u00e9\\udfff\\n"] {
+        let mut told = Told::new(true, "hub");
+        assert_eq!(String::from_utf8(told.take(row(said, "").as_bytes())).unwrap(), row(said, ""));
+        assert_eq!(told.cost, Some(500_000));
+        let passed = String::from_utf8(told.take(row(said, ",\"x_a\":1").as_bytes())).unwrap();
+        assert!(!passed.contains("x_a"));
+        let half = |text: &str| text.matches("\\ud83d").count() + text.matches("\\ude00").count();
+        let whole = said.contains("\\ud83d\\ude00");
+        assert_eq!(half(&passed), if whole { 1 } else { half(said) }, "{passed}");
+        assert_eq!(passed.contains('\u{1f600}'), whole, "{passed}");
+    }
+}
+
+/// A caller that hangs up while its call waits to be read pays nothing, and no more calls are read at once for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn callers_that_hang_up_early() {
+    let world = World::new().await;
+    let note = world.deposit(0, 1).await;
+    world.request(&note).await.unwrap();
+    let key = world.service.session(note.secret(0)).unwrap().key.unwrap();
+    world.provider.lock().unwrap().usd = Some(0.000_2);
+    for n in 0..12 {
+        let place = world.service.enter(&key).unwrap();
+        let call = json!({ "model": world::MODEL, "messages": [{ "role": "user", "content": "x".repeat(100_000) }] });
+        let call = world.service.call(&place, call.to_string());
+        assert!(tokio::time::timeout(Duration::from_micros(n), call).await.is_err());
+    }
+    world.service.quiet().await;
+    let sent = world.provider.lock().unwrap().calls.len() as u64;
+    let (spend, _, held) = world.service.left(&key).unwrap();
+    assert!(sent < 12 && held.calls == 0, "{sent}");
+    assert_eq!(spend.usage, sent * 200);
+}
+
 /// A model is reckoned at the most it charges in any way it says. One that can think is reckoned to think as much as it
 /// answers, or as much as some always do. One that may
 /// charge in a way that is not known here is not offered.
@@ -570,7 +870,7 @@ async fn what_models_charge() {
         { "id": "odd", "pricing": { "prompt": "0", "completion": "1", "overrides": [{ "min_seconds": 5, "second": "1" }] } },
     ] });
     let url = serve(axum::Router::new().route("/models", axum::routing::get(async || axum::Json(models)))).await;
-    let provider = OpenRouter::new(&url, "key".into(), ["kept", "thinks", "odd"].map(String::from).to_vec()).unwrap();
+    let provider = alone(&url, &["kept", "thinks", "odd"]);
     provider.read_prices().await.unwrap();
     let prices = provider.prices();
     assert_eq!(prices.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["kept", "thinks"]);
@@ -634,7 +934,7 @@ async fn calls_that_are_turned_away() {
         json!({ "messages": text(json!({ "type": "image_url", "image_url": { "url": "https://x" } })) }),
         json!({ "messages": text(json!({ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral" } })) }),
         json!({ "messages": [{ "role": "assistant", "content": "hi", "audio": { "id": "x" } }] }),
-        json!({ "tools": [{ "type": "openrouter:web_search" }] }),
+        json!({ "tools": [{ "type": "provider:web_search" }] }),
         json!({ "tools": "web" }),
         json!({ "max_tokens": 0 }),
         json!({ "max_tokens": -5 }),
@@ -675,7 +975,7 @@ async fn calls_that_are_turned_away() {
 
     // Models without a price to go by are not offered at all.
     for model in ["test/auto", "test/free", "test/other"] {
-        let provider = OpenRouter::new(&world.provider_url, "key".into(), vec![model.into()]).unwrap();
+        let provider = alone(&world.provider_url, &[model]);
         provider.read_prices().await.unwrap();
         assert_eq!(provider.prices(), []);
     }
@@ -1048,12 +1348,12 @@ async fn a_provider_that_fails() {
     world.spent(&open, 0.4).await;
     world.provider.lock().unwrap().down = true;
     let refused = world.say(open.key.as_ref().unwrap(), json!({})).await.unwrap_err();
-    assert_eq!((refused.status.as_u16(), refused.why.contains("openrouter.ai")), (502, false));
+    assert_eq!((refused.status.as_u16(), refused.why.contains("provider.example")), (502, false));
     world.provider.lock().unwrap().down = false;
     world.restart().await;
     assert_eq!(world.service.session(note.secret(0)).unwrap().key, open.key);
     world.spent(&open, 0.1).await;
-    let gone = OpenRouter::new("http://127.0.0.1:1", "key".into(), vec![]).unwrap();
+    let gone = alone("http://127.0.0.1:1", &[]);
     assert!(gone.read_prices().await.is_err());
     world.service.end(note.secret(0)).await.unwrap();
     assert_eq!(world.settle(&mut note).await.cost, Some(500_000));
@@ -1136,7 +1436,13 @@ async fn over_http() {
     // The models are called as their own clients call them.
     world.provider.lock().unwrap().usd = Some(0.25);
     let models: Value = client.get(format!("{url}/v1/models")).send().await.unwrap().json().await.unwrap();
-    assert_eq!((&models["data"][0]["id"], models["data"].as_array().unwrap().len()), (&json!(world::MODEL), 1));
+    let models: Vec<_> =
+        models["data"].as_array().unwrap().iter().map(|model| (&model["id"], &model["guarded"])).collect();
+    let offered = [(world::OPEN, false), (world::GUARDED, true), (world::MODEL, false)];
+    assert_eq!(
+        models,
+        offered.map(|(name, guarded)| (json!(name), json!(guarded))).each_ref().map(|(name, guarded)| (name, guarded))
+    );
     let chat = async |key: &str, stream: bool, words: usize| {
         let messages = json!([{ "role": "user", "content": "a".repeat(words) }]);
         let call = json!({ "model": world::MODEL, "messages": messages, "stream": stream, "max_tokens": 30_000 });
@@ -1147,7 +1453,7 @@ async fn over_http() {
     let stream = chat(key, true, 2).await;
     assert_eq!(stream.headers()["content-type"], "text/event-stream");
     let stream = stream.text().await.unwrap();
-    assert!(stream.starts_with(": OPENROUTER") && stream.ends_with("data: [DONE]\n\n"));
+    assert!(stream.starts_with(": waiting\n\ndata: ") && stream.ends_with("data: [DONE]\n\n"));
     let stands = async |key: &str| client.get(format!("{url}/v1/key")).bearer_auth(key).send().await.unwrap();
     let stands_now: Value = stands(key).await.json().await.unwrap();
     assert_eq!(
@@ -1188,16 +1494,16 @@ async fn over_http() {
 /// Of an error in an answer the caller learns its code and what it says, and nothing of the server's account.
 #[test]
 fn an_error_in_an_answer() {
-    let error = json!({ "code": 429, "message": "at https://openrouter.ai/x wait", "metadata": { "a": 1 } });
+    let error = json!({ "code": 429, "message": "at https://provider.example/x wait", "metadata": { "a": 1 } });
     let error = json!({ "id": "gen-1", "error": error, "user_id": "u" });
     let plain = json!({ "id": "gen-1", "error": { "code": 429, "message": "at wait" } });
-    let (mut stream, mut whole) = (Told::new(true), Told::new(false));
-    let said = stream.take(format!("data: {{\"id\":\"gen-1\"}}\n\ndata: {error}\n\n").as_bytes());
-    assert_eq!(String::from_utf8(said).unwrap(), format!("data: {{\"id\":\"gen-1\"}}\n\ndata: {plain}\n\n"));
+    let (mut stream, mut whole) = (Told::new(true, ""), Told::new(false, ""));
+    let said = stream.take(format!("data: {{\"choices\":[]}}\n\ndata: {error}\n\n").as_bytes());
+    assert_eq!(String::from_utf8(said).unwrap(), format!("data: {{\"choices\":[]}}\n\ndata: {plain}\n\n"));
     let within = json!({ "choices": [{ "error": { "code": 1, "message": "a://b c", "metadata": 1 }, "index": 0 }] });
-    let said = stream.take(format!("event: x\r\ndata: {within}\n").as_bytes());
+    let said = stream.take(format!("data: {within}\r\n").as_bytes());
     let cleaned = json!({ "choices": [{ "error": { "code": 1, "message": "c" }, "index": 0 }] });
-    assert_eq!(String::from_utf8(said).unwrap(), format!("event: x\r\ndata: {cleaned}\n"));
+    assert_eq!(String::from_utf8(said).unwrap(), format!("data: {cleaned}\n"));
     assert!(stream.failed && !whole.failed);
     // Blanks that keep a connection open are passed on at once.
     assert_eq!((whole.take(b" \n"), whole.take(error.to_string().as_bytes())), (b" \n".to_vec(), vec![]));

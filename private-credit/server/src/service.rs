@@ -3,7 +3,7 @@
 use crate::{
     chain::{Chain, Sender, closing},
     keys::{Keys, Signed},
-    provider::OpenRouter,
+    provider::Providers,
     relay::{GIVEN_UP, PLACES},
     store::{Declined, Deposit, Duty, Spend, Stage, Store},
 };
@@ -70,7 +70,7 @@ pub struct Terms {
     pub idle: u64,
     /// How long a duty that failed waits before it is tried again.
     pub again: u64,
-    /// What a session pays on top of what its calls cost, in percent: the provider takes a part of each payment to it.
+    /// What a session pays on top of what its calls cost, in percent: a provider may take a part of each payment to it.
     pub fee: u64,
     /// What the server loses in a day to calls it could not charge before it accepts no more requests.
     pub most_lost: u64,
@@ -81,7 +81,7 @@ pub struct Terms {
 pub struct Service {
     pub pool: Pool,
     pub terms: Terms,
-    pub provider: OpenRouter,
+    pub provider: Providers,
     keys: Keys,
     chain: Chain,
     sender: Sender,
@@ -92,6 +92,8 @@ pub struct Service {
     tree: Mutex<Tree>,
     /// One proof is checked per core.
     proofs: Arc<Semaphore>,
+    /// One call is read per core.
+    pub(crate) reading: Arc<Semaphore>,
     /// One session is finished at a time.
     finishing: tokio::sync::Mutex<()>,
     /// When the chain was last read.
@@ -115,7 +117,7 @@ impl Service {
         keys: Keys,
         chain: Chain,
         sender: Sender,
-        provider: OpenRouter,
+        provider: Providers,
         mut store: Store,
     ) -> Result<Self> {
         store.untold(None, now(), false)?;
@@ -134,6 +136,7 @@ impl Service {
             taken: Mutex::default(),
             tree: Mutex::new(tree),
             proofs: Arc::new(Semaphore::new(cores)),
+            reading: Arc::new(Semaphore::new(cores)),
             finishing: tokio::sync::Mutex::default(),
             read: AtomicU64::new(0),
             failed: tokio::sync::Mutex::default(),

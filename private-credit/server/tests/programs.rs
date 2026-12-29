@@ -44,7 +44,9 @@ impl Files {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let files = Self { world, listen: format!("127.0.0.1:{port}") };
         write(&files.at("rpc"), &files.world.rpc, 0o600);
-        write(&files.at("openrouter"), "provider-key\n", 0o600);
+        write(&files.at("provider"), "provider-key\n", 0o600);
+        write(&files.at("other"), "other-key\n", 0o600);
+        write(&files.at("words"), &world::guard_words().to_string(), 0o600);
         files.server_config(json!({}));
         let agent = json!({
             "server": format!("http://{}", files.listen), "pool": files.world.address,
@@ -61,10 +63,15 @@ impl Files {
     }
 
     fn server_config(&self, changes: Value) {
+        let source = |kind: &str, url: &str, key: &str, model: &str| json!({ "name": key, "kind": kind, "url": url, "key": self.at(key), "models": [model] });
         let mut config = json!({
             "listen": self.listen, "pool": self.world.address, "fromBlock": 0, "store": self.at("server.db"),
-            "seed": self.at("seed"), "rpc": self.at("rpc"), "openrouter": self.world.provider_url,
-            "openrouterKey": self.at("openrouter"), "models": [world::MODEL],
+            "seed": self.at("seed"), "rpc": self.at("rpc"),
+            "providers": [
+                source("generations", &self.world.provider_url, "provider", world::MODEL),
+                source("requests", &self.world.other_url, "other", world::GUARDED),
+            ],
+            "guard": { "models": [world::GUARDED], "words": self.at("words") },
             "fee": 6, "poll": 1,
             "sender": { "keystore": self.at("sender"), "password": self.at("password") },
         });
@@ -153,7 +160,8 @@ async fn a_session_outlives_a_killed_server() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_without_its_provider() {
     let files = Files::new().await;
-    files.server_config(json!({ "openrouter": "http://127.0.0.1:1" }));
+    let gone = json!({ "name": "gone", "kind": "generations", "url": "http://127.0.0.1:1", "key": files.at("provider"), "models": [world::MODEL] });
+    files.server_config(json!({ "providers": [gone], "guard": null }));
     let mut server = files.serve().await;
     let models = reqwest::get(format!("http://{}/v1/models", files.listen)).await.unwrap();
     assert_eq!(models.json::<Value>().await.unwrap()["data"], json!([]));
@@ -176,8 +184,15 @@ async fn a_server_that_must_not_start() {
         server.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
         assert!(said.contains(why), "{said}");
     };
-    files.server_config(json!({ "models": [] }));
+    files.server_config(json!({ "providers": [] }));
     refused("no models to call");
+    let one = json!({ "name": "other", "kind": "requests", "url": files.world.other_url, "key": files.at("other"), "models": [world::MODEL] });
+    files.server_config(json!({ "providers": [one, one] }));
+    refused("a model that two providers are named for");
+    files.server_config(json!({ "guard": { "models": [world::GUARDED], "words": files.at("none") } }));
+    refused("none");
+    files.server_config(json!({ "guard": { "models": ["open/uncensord"], "words": files.at("words") } }));
+    refused("the guard names open/uncensord, which no provider has");
     files.server_config(json!({ "fee": 600 }));
     refused("a fee of 600 percent");
     files.server_config(json!({ "poll": 60 }));
@@ -198,7 +213,7 @@ async fn a_server_that_must_not_start() {
     files.server_config(json!({}));
     refused("too few");
     files.world.ether(&gas);
-    for secret in ["openrouter", "rpc", "seed", "sender", "password"] {
+    for secret in ["provider", "other", "words", "rpc", "seed", "sender", "password"] {
         fs::set_permissions(files.at(secret), fs::Permissions::from_mode(0o644)).unwrap();
         refused(&format!("{secret} can be read by others"));
         fs::set_permissions(files.at(secret), fs::Permissions::from_mode(0o600)).unwrap();
