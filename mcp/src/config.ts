@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { createPublicClient, createWalletClient, http, isAddress, isHex, type Account, type Address, type Chain, type Hex, type PublicClient, type Transport, type WalletClient } from "viem";
 
 type Wallet = WalletClient<Transport, Chain, Account>;
@@ -29,6 +30,7 @@ import {
   type QuantumAgentKey,
 } from "@mortiseagentvault/sdk";
 import { fileIndexStore } from "@mortiseagentvault/sdk/node";
+import { VaultCredit } from "@mortiseagentvault/sdk/credit";
 import { payerKeyStore } from "./payerKeys.ts";
 
 const PUBLIC_RPC = "https://rpc.mainnet.chain.robinhood.com";
@@ -52,6 +54,8 @@ export interface Config {
   lease: Address | undefined;
   /** Where one-time x402 payer keys are kept; without it, x402 pays through the escrow only. */
   x402KeyDir: string | undefined;
+  /** Where the vault's private AI credit is kept; without it, the credit tools are left out. */
+  creditDir: string | undefined;
 }
 
 /**
@@ -67,6 +71,8 @@ export interface Config {
  *                           through the lease, which the vault names in its Gate, and stops when the owner stops renewing
  *   MORTISE_X402_KEY_DIR    where one-time x402 payer keys are kept, a directory readable by its owner only (optional;
  *                           without it, x402 pays through the escrow only)
+ *   MORTISE_CREDIT_DIR      where private AI credit is kept, a directory readable by its owner only (optional; without
+ *                           it, the credit tools are left out; MORTISE_HOME keeps it in its own "credit")
  * A quantum agent (MortiseQuantumAgent, signed by a hash-based key) instead takes:
  *   MORTISE_QUANTUM_PHRASE_FILE  a file holding the agent's 24-word backup phrase, readable by its owner only
  *   MORTISE_QUANTUM_KEY_NUMBER   which key of the phrase the agent holds now (optional; default 0)
@@ -102,7 +108,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
   const lease = env.MORTISE_LEASE === undefined ? undefined : envAddress("MORTISE_LEASE", env.MORTISE_LEASE, "the lease's address");
   if (lease && quantum) throw new Error("MORTISE_LEASE is for an ECDSA operator key, not a quantum agent");
   const x402KeyDir = env.MORTISE_X402_KEY_DIR?.trim() || undefined;
-  return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum, lease, x402KeyDir };
+  const creditDir = env.MORTISE_CREDIT_DIR?.trim() || undefined;
+  // From another working directory a relative one would hold no credit.
+  if (creditDir && !isAbsolute(creditDir)) throw new Error("MORTISE_CREDIT_DIR must be a whole path, from the root on");
+  return { vault, keyFile, rpcUrl: rpcUrlFromEnv(env), quantum, lease, x402KeyDir, creditDir };
 }
 
 /** The RPC URL from MORTISE_RPC_URL_FILE or MORTISE_RPC_URL, else the public Robinhood Chain RPC. */
@@ -171,7 +180,8 @@ export async function connect(cfg: Config) {
   if (cfg.lease) await checkLeaseOf(client, cfg.lease, cfg.vault, account.address);
   const quantum = q ? await quantumStart(q, client, wallet) : undefined;
   const payerKeys = cfg.x402KeyDir ? payerKeyStore(cfg.x402KeyDir, cfg.vault) : undefined;
-  return { client, wallet, agent: quantum ? quantum.agent : (cfg.lease ?? account.address), vault: cfg.vault, quantum, lease: cfg.lease, payerKeys };
+  const credit = cfg.creditDir ? new VaultCredit({ dir: cfg.creditDir, vault: cfg.vault, rpcUrl: cfg.rpcUrl }) : undefined;
+  return { client, wallet, agent: quantum ? quantum.agent : (cfg.lease ?? account.address), vault: cfg.vault, quantum, lease: cfg.lease, payerKeys, credit };
 }
 
 /** The lease must be one of Mortise's, for this vault and this key; whether it is live is the lease's own business. */

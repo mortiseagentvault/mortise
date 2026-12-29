@@ -2,13 +2,14 @@
 
 mod world;
 
+use credit_agent::terms::{CENT, allowance, chargeable, price};
 use credit_host::{Note, Public, Tree, Witness, bytes, from_bytes, hex, prove, to_bytes};
 use private_credit::{
     guard::{Guard, Words},
     http,
     provider::{Kind, Provider, Providers, Told},
     relay::{CALLS, PLACES},
-    service::{CENT, Terms, allowance, chargeable, now, price},
+    service::{Terms, now},
     store::{Declined, Deposit, Duty, Event, Held, Stage, Store},
 };
 use serde_json::{Value, json};

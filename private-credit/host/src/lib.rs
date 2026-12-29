@@ -43,6 +43,11 @@ impl Pool {
         (now + self.window + 60).div_ceil(HOUR) * HOUR
     }
 
+    /// The last moment at which a request can be made from a note that expires then.
+    pub fn last(&self, expiry: u64) -> u64 {
+        (expiry / HOUR * HOUR).saturating_sub(self.window + 60)
+    }
+
     /// Whether the server takes that time.
     pub fn takes(&self, until: u64, now: u64) -> bool {
         let earliest = now + self.window;

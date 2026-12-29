@@ -2,15 +2,16 @@
 //! creditd serve <config.json>   runs the server
 
 use anyhow::{Context, Result, bail, ensure};
+use credit_agent::{native::secret, terms::chargeable};
 use credit_host::{hex, to_bytes};
 use private_credit::{
     chain::Chain,
-    config::{Config, secret},
+    config::Config,
     guard::Guard,
     http,
     keys::Keys,
     provider::{Provider, Providers},
-    service::{Service, Terms, chargeable},
+    service::{Service, Terms},
     store::Store,
 };
 use std::{path::Path, sync::Arc, time::Duration};

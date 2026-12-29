@@ -4,6 +4,8 @@
 //! Needs anvil and cast, and the pool built: `forge build` at the repository's root.
 #![allow(dead_code)]
 
+pub mod agent;
+
 use axum::{
     Json, Router,
     body::Body,
@@ -287,7 +289,7 @@ pub struct World {
     pub rpc: String,
     pub folder: tempfile::TempDir,
     pub address: String,
-    adapter: String,
+    pub adapter: String,
     pub pool: Pool,
     pub provider: Played,
     pub provider_url: String,
@@ -307,9 +309,15 @@ impl Drop for World {
 
 impl World {
     pub async fn new() -> Self {
+        Self::since(0).await
+    }
+
+    /// A chain that begins this many seconds ago.
+    pub async fn since(seconds: u64) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
         let anvil = Command::new("anvil")
             .args(["--port", &port, "--chain-id", "4663", "--slots-in-an-epoch", "1", "--silent"])
+            .args(["--timestamp", &(now() - seconds).to_string()])
             .stdout(Stdio::null())
             .spawn()
             .expect("anvil");
@@ -529,7 +537,11 @@ impl World {
     /// Lets a time pass on the chain, and makes every block so far final.
     pub fn pass(&self, seconds: u64) {
         self.ask("evm_increaseTime", &[&seconds.to_string()]);
-        self.ask("anvil_mine", &["0x3"]);
+        self.mine(3);
+    }
+
+    pub fn mine(&self, blocks: u64) {
+        self.ask("anvil_mine", &[&format!("{blocks:#x}")]);
     }
 
     /// An owner's note: deposited, final, and known to the server.

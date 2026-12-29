@@ -3,7 +3,7 @@
 use crate::{
     provider::ANSWER,
     relay::{Refused, refused},
-    service::{Failure, Service, allowance},
+    service::{Failure, Service},
     store::{Declined, Spend, Stage},
 };
 use axum::{
@@ -15,6 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use credit_agent::terms::allowance;
 use credit_host::{CLOSE, Hash, Public, REQUEST, bytes, from_bytes, from_hex, hex, to_bytes, words};
 use hyper::server::conn::http1;
 use hyper_util::{

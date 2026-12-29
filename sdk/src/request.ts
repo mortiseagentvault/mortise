@@ -88,6 +88,7 @@ export const REQUEST_ADAPTERS = {
   x402Payer: "payerLimit",
   lighter: "fixed",
   familyTransfer: "token",
+  credit: "fixed",
 } as const satisfies Partial<Record<keyof typeof mortise, RequestMarketKind>>;
 
 export type RequestAdapterKey = keyof typeof REQUEST_ADAPTERS;

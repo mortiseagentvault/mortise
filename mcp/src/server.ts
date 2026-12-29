@@ -63,6 +63,7 @@ import {
 import { generatePrivateKey } from "viem/accounts";
 import { actionSchema, address, callStepOf, toAction, type ActionInput } from "./actions.ts";
 import { inTurn, type Connection } from "./config.ts";
+import { addCreditTools, gateOf } from "./credit.ts";
 import { changeRequest, changeRequestInput } from "./requests.ts";
 
 const adapters = {
@@ -96,6 +97,7 @@ const adapters = {
   erc8004: mortise.erc8004,
   x402: mortise.x402,
   x402Payer: mortise.x402Payer,
+  credit: mortise.credit,
 } as const;
 const adapterName = new Map(Object.entries(adapters).map(([name, a]) => [a.toLowerCase(), name]));
 const modules = { dca: mortise.dca, automation: mortise.automation, rebalance: mortise.rebalance, compound: mortise.compound } as const;
@@ -784,6 +786,11 @@ export function addWorkTools(server: McpServer, c: Connection, hide: (s: string)
     },
     () => run(() => quantumSignal(c.client, c.vault)),
   );
+
+  if (c.credit) {
+    const send = (action: Action, o: SendOptions) => sendGate({ kind: "execute", vault: c.vault, actions: [action] }, o);
+    addCreditTools(server, c, c.credit, { ok, fail, explain: (err) => hide(explain(err)), act, send, asks: !c.quantum && !o.selfRun, ...gateOf(c) });
+  }
 
   // Only a key can sign a request: a quantum agent's address is a contract. On a self-run vault the agent holds the
   // root and changes its limits with the owner tools, so it has no owner to ask.

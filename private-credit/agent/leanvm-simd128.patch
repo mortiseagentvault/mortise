@@ -1,0 +1,401 @@
+diff --git a/crates/pcs/src/ntt.rs b/crates/pcs/src/ntt.rs
+index a17e3b9..7b29d95 100644
+--- a/crates/pcs/src/ntt.rs
++++ b/crates/pcs/src/ntt.rs
+@@ -43,6 +43,28 @@ use primitives::log2_strict_usize;
+ use primitives::stream::Stream;
+ use std::cell::RefCell;
+ 
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++mod simd128;
++
++/// A twiddle as the butterflies take it: where products are looked up, with their table.
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++struct Twiddle(F64, Option<simd128::Table>);
++#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
++struct Twiddle(F64);
++
++impl Twiddle {
++    #[inline(always)]
++    fn new(twiddle: F64, _lanes: usize) -> Self {
++        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++        {
++            let looked_up = _lanes >= simd128::LANES && twiddle != F64::ZERO;
++            Self(twiddle, looked_up.then(|| simd128::Table::new(twiddle)))
++        }
++        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
++        Self(twiddle)
++    }
++}
++
+ /// Table of the normalized subspace polynomials at the basis `b_0, b_1, ...`.
+ ///
+ /// ```text
+@@ -943,28 +965,29 @@ fn fused_rows<const N: usize>(
+ /// - The eight rows stay in L1 across all twelve butterflies.
+ /// - The seven twiddles are breadth-first: one for layer L, two for L+1, four for L+2.
+ fn butterfly_interleaved_fused_3layer(block: &mut [F64], t: &[F64; 7], eighth: usize, num_ntts: usize) {
+-    fused_rows::<8>(block, eighth, num_ntts, |rows| radix8_butterflies(rows, t));
++    let t = t.map(|t| Twiddle::new(t, num_ntts));
++    fused_rows::<8>(block, eighth, num_ntts, |rows| radix8_butterflies(rows, &t));
+ }
+ 
+ /// The twelve butterflies of one radix-8 row group, with its seven twiddles breadth-first.
+ #[inline(always)]
+-fn radix8_butterflies(rows: &mut [&mut [F64]; 8], t: &[F64; 7]) {
++fn radix8_butterflies(rows: &mut [&mut [F64]; 8], t: &[Twiddle; 7]) {
+     let [r0, r1, r2, r3, r4, r5, r6, r7] = rows;
+     // Layer L: rows 4 apart, one twiddle for the whole block.
+-    butterfly_lanes(r0, r4, t[0]);
+-    butterfly_lanes(r1, r5, t[0]);
+-    butterfly_lanes(r2, r6, t[0]);
+-    butterfly_lanes(r3, r7, t[0]);
++    butterfly_lanes(r0, r4, &t[0]);
++    butterfly_lanes(r1, r5, &t[0]);
++    butterfly_lanes(r2, r6, &t[0]);
++    butterfly_lanes(r3, r7, &t[0]);
+     // Layer L+1: rows 2 apart, one twiddle per half.
+-    butterfly_lanes(r0, r2, t[1]);
+-    butterfly_lanes(r1, r3, t[1]);
+-    butterfly_lanes(r4, r6, t[2]);
+-    butterfly_lanes(r5, r7, t[2]);
++    butterfly_lanes(r0, r2, &t[1]);
++    butterfly_lanes(r1, r3, &t[1]);
++    butterfly_lanes(r4, r6, &t[2]);
++    butterfly_lanes(r5, r7, &t[2]);
+     // Layer L+2: adjacent rows, one twiddle per quarter.
+-    butterfly_lanes(r0, r1, t[3]);
+-    butterfly_lanes(r2, r3, t[4]);
+-    butterfly_lanes(r4, r5, t[5]);
+-    butterfly_lanes(r6, r7, t[6]);
++    butterfly_lanes(r0, r1, &t[3]);
++    butterfly_lanes(r2, r3, &t[4]);
++    butterfly_lanes(r4, r5, &t[5]);
++    butterfly_lanes(r6, r7, &t[6]);
+ }
+ 
+ /// Column sums of rows weighted by a table, as unreduced 128-bit carry-less products.
+@@ -1305,14 +1328,15 @@ fn butterfly_interleaved_fused_2layer(
+     quarter: usize,
+     num_ntts: usize,
+ ) {
++    let [t_outer, t_inner_a, t_inner_b] = [t_outer, t_inner_a, t_inner_b].map(|t| Twiddle::new(t, num_ntts));
+     fused_rows::<4>(block, quarter, num_ntts, |rows| {
+         let [row_a, row_b, row_c, row_d] = rows;
+         // Layer L: rows 2 apart, one twiddle for the block.
+-        butterfly_lanes(row_a, row_c, t_outer);
+-        butterfly_lanes(row_b, row_d, t_outer);
++        butterfly_lanes(row_a, row_c, &t_outer);
++        butterfly_lanes(row_b, row_d, &t_outer);
+         // Layer L+1: adjacent rows, one twiddle per half.
+-        butterfly_lanes(row_a, row_b, t_inner_a);
+-        butterfly_lanes(row_c, row_d, t_inner_b);
++        butterfly_lanes(row_a, row_b, &t_inner_a);
++        butterfly_lanes(row_c, row_d, &t_inner_b);
+     });
+ }
+ 
+@@ -1320,6 +1344,7 @@ fn butterfly_interleaved_fused_2layer(
+ #[inline]
+ fn butterfly_interleaved_block(block: &mut [F64], twiddle: F64, block_size_half: usize, num_ntts: usize) {
+     let half_offset = block_size_half * num_ntts;
++    let twiddle = &Twiddle::new(twiddle, num_ntts);
+     let (top, bot) = block.split_at_mut(half_offset);
+     for r in 0..block_size_half {
+         let off = r * num_ntts;
+@@ -1329,7 +1354,7 @@ fn butterfly_interleaved_block(block: &mut [F64], twiddle: F64, block_size_half:
+ 
+ /// The forward butterfly on every lane of a row pair, with a shared twiddle: `u' = u + v * t`, then `v' = v + u'`.
+ #[inline]
+-fn butterfly_lanes(top: &mut [F64], bot: &mut [F64], twiddle: F64) {
++fn butterfly_lanes(top: &mut [F64], bot: &mut [F64], twiddle: &Twiddle) {
+     lane_butterflies::<false>(top, bot, twiddle);
+ }
+ 
+@@ -1338,7 +1363,7 @@ fn butterfly_lanes(top: &mut [F64], bot: &mut [F64], twiddle: F64) {
+ /// It is the inverse of the forward butterfly with top and bottom exchanged, on both input and output.
+ #[inline]
+ pub(crate) fn transposed_butterfly_lanes(top: &mut [F64], bot: &mut [F64], twiddle: F64) {
+-    lane_butterflies::<true>(top, bot, twiddle);
++    lane_butterflies::<true>(top, bot, &Twiddle::new(twiddle, top.len()));
+ }
+ 
+ /// One lane's butterfly, forward or transposed.
+@@ -1361,8 +1386,9 @@ fn butterfly_one<const TRANSPOSED: bool>(u: &mut F64, v: &mut F64, t: F64) {
+ /// - On NEON a call takes eight lanes as four independent reductions, so their PMULL chains overlap.
+ /// - There a two-lane kernel takes an even tail, and the scalar butterfly an odd last lane.
+ #[inline]
+-fn lane_butterflies<const TRANSPOSED: bool>(top: &mut [F64], bot: &mut [F64], twiddle: F64) {
++fn lane_butterflies<const TRANSPOSED: bool>(top: &mut [F64], bot: &mut [F64], prepared: &Twiddle) {
+     debug_assert_eq!(top.len(), bot.len());
++    let twiddle = prepared.0;
+     if twiddle == F64::ZERO {
+         if TRANSPOSED {
+             for (u, v) in top.iter_mut().zip(bot) {
+@@ -1434,9 +1460,12 @@ fn lane_butterflies<const TRANSPOSED: bool>(top: &mut [F64], bot: &mut [F64], tw
+     };
+     #[cfg(not(any(
+         all(target_arch = "aarch64", target_feature = "aes"),
+-        all(target_arch = "x86_64", target_feature = "vpclmulqdq", target_feature = "avx2")
++        all(target_arch = "x86_64", target_feature = "vpclmulqdq", target_feature = "avx2"),
++        all(target_arch = "wasm32", target_feature = "simd128")
+     )))]
+     let done = 0;
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    let done = (prepared.1.as_ref()).map_or(0, |table| table.butterflies::<TRANSPOSED>(top, bot));
+     for (u, v) in top[done..].iter_mut().zip(&mut bot[done..]) {
+         butterfly_one::<TRANSPOSED>(u, v, twiddle);
+     }
+diff --git a/crates/pcs/src/ntt/simd128.rs b/crates/pcs/src/ntt/simd128.rs
+new file mode 100644
+index 0000000..a3344c1
+--- /dev/null
++++ b/crates/pcs/src/ntt/simd128.rs
+@@ -0,0 +1,117 @@
++//! Butterflies on WebAssembly's 128-bit vectors, which have no carry-less product.
++//!
++//! A product by one twiddle is linear in the other factor, so it is a sum of table lookups:
++//!
++//! ```text
++//!     x * t = sum_i  N_i(x) * x^{4i} * t        N_i the word's nibble i, sixteen of them
++//!     byte j of it  =  xor_i  T[i][j][N_i(x)]   T[i][j] sixteen bytes: one byte shuffle for sixteen words
++//! ```
++//!
++//! The words go through it sixteen at a time as eight vectors, one per byte of a word.
++
++use core::arch::wasm32::*;
++
++use primitives::field::F64;
++
++/// Lanes per kernel call.
++pub(super) const LANES: usize = 16;
++
++/// The products of one twiddle by every nibble at every place, by byte.
++pub(super) struct Table([[v128; 8]; 16]);
++
++/// An 8x8 byte transpose of each half, its own inverse.
++#[inline(always)]
++fn transpose(x: [v128; 8]) -> [v128; 8] {
++    let [x0, x1, x2, x3, x4, x5, x6, x7] = x;
++    #[inline(always)]
++    fn bytes(a: v128, b: v128) -> [v128; 2] {
++        [
++            i8x16_shuffle::<0, 16, 2, 18, 4, 20, 6, 22, 8, 24, 10, 26, 12, 28, 14, 30>(a, b),
++            i8x16_shuffle::<1, 17, 3, 19, 5, 21, 7, 23, 9, 25, 11, 27, 13, 29, 15, 31>(a, b),
++        ]
++    }
++    #[inline(always)]
++    fn pairs(a: v128, b: v128) -> [v128; 2] {
++        [
++            i16x8_shuffle::<0, 8, 2, 10, 4, 12, 6, 14>(a, b),
++            i16x8_shuffle::<1, 9, 3, 11, 5, 13, 7, 15>(a, b),
++        ]
++    }
++    #[inline(always)]
++    fn quads(a: v128, b: v128) -> [v128; 2] {
++        [i32x4_shuffle::<0, 4, 2, 6>(a, b), i32x4_shuffle::<1, 5, 3, 7>(a, b)]
++    }
++    let ([a0, a1], [a2, a3], [a4, a5], [a6, a7]) = (bytes(x0, x1), bytes(x2, x3), bytes(x4, x5), bytes(x6, x7));
++    let ([b0, b2], [b1, b3], [b4, b6], [b5, b7]) = (pairs(a0, a2), pairs(a1, a3), pairs(a4, a6), pairs(a5, a7));
++    let ([c0, c4], [c1, c5], [c2, c6], [c3, c7]) = (quads(b0, b4), quads(b1, b5), quads(b2, b6), quads(b3, b7));
++    [c0, c1, c2, c3, c4, c5, c6, c7]
++}
++
++impl Table {
++    #[inline(never)]
++    pub(super) fn new(twiddle: F64) -> Self {
++        let mut power = twiddle.0;
++        let mut double = || {
++            let was = power;
++            power = was << 1 ^ (was >> 63).wrapping_neg() & 0x1b;
++            was
++        };
++        // The words go in as the transpose reads them: word `l` of sixteen in half `l / 8` of vector `l % 8`.
++        Self(core::array::from_fn(|_| {
++            let [p0, p1, p2, p3] = [double(), double(), double(), double()];
++            let low = u64x2(0, p3);
++            let (s0, s1, s2) = (u64x2_splat(p0), u64x2_splat(p1), u64x2_splat(p2));
++            let v1 = v128_xor(low, s0);
++            let (v2, v3) = (v128_xor(low, s1), v128_xor(v1, s1));
++            let [v4, v5, v6, v7] = [low, v1, v2, v3].map(|v| v128_xor(v, s2));
++            transpose([low, v1, v2, v3, v4, v5, v6, v7])
++        }))
++    }
++
++    /// Butterflies on the first multiple of sixteen lanes, and how many that is.
++    #[inline]
++    pub(super) fn butterflies<const TRANSPOSED: bool>(&self, top: &mut [F64], bot: &mut [F64]) -> usize {
++        let mut done = 0;
++        for (top, bot) in top.chunks_exact_mut(LANES).zip(bot.chunks_exact_mut(LANES)) {
++            // SAFETY: sixteen words each, and `F64` is a word.
++            unsafe { self.sixteen::<TRANSPOSED>(top.as_mut_ptr().cast(), bot.as_mut_ptr().cast()) };
++            done += LANES;
++        }
++        done
++    }
++
++    /// # Safety
++    ///
++    /// Eight readable and writable vectors at each pointer.
++    #[inline(always)]
++    unsafe fn sixteen<const TRANSPOSED: bool>(&self, top: *mut v128, bot: *mut v128) {
++        // SAFETY: forwarded from the caller.
++        unsafe {
++            let u: [v128; 8] = core::array::from_fn(|i| v128_load(top.add(i)));
++            let v: [v128; 8] = core::array::from_fn(|i| v128_load(bot.add(i)));
++            let x = if TRANSPOSED { core::array::from_fn(|i| v128_xor(u[i], v[i])) } else { v };
++            let bytes = transpose(x);
++            let nibble = u8x16_splat(0xf);
++            let mut sums = [u64x2_splat(0); 8];
++            for (b, byte) in bytes.into_iter().enumerate() {
++                let (low, high) = (v128_and(byte, nibble), u8x16_shr(byte, 4));
++                let (l, h) = (&self.0[2 * b], &self.0[2 * b + 1]);
++                for j in 0..8 {
++                    let both = v128_xor(u8x16_swizzle(l[j], low), u8x16_swizzle(h[j], high));
++                    sums[j] = v128_xor(sums[j], both);
++                }
++            }
++            let product = transpose(sums);
++            for i in 0..8 {
++                let (up, down) = if TRANSPOSED {
++                    (x[i], v128_xor(v[i], product[i]))
++                } else {
++                    let up = v128_xor(u[i], product[i]);
++                    (up, v128_xor(v[i], up))
++                };
++                v128_store(top.add(i), up);
++                v128_store(bot.add(i), down);
++            }
++        }
++    }
++}
+diff --git a/crates/primitives/src/hash/mod.rs b/crates/primitives/src/hash/mod.rs
+index 132e214..dc895af 100644
+--- a/crates/primitives/src/hash/mod.rs
++++ b/crates/primitives/src/hash/mod.rs
+@@ -10,9 +10,15 @@
+ 
+ #[cfg(target_arch = "aarch64")]
+ use arm::Neon;
+-#[cfg(not(any(all(target_arch = "x86_64", target_feature = "avx2"), target_arch = "aarch64")))]
++#[cfg(not(any(
++    all(target_arch = "x86_64", target_feature = "avx2"),
++    target_arch = "aarch64",
++    all(target_arch = "wasm32", target_feature = "simd128")
++)))]
+ use batch::Scalar8;
+ use batch::{Lanes32, hash_many_with};
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++use wasm::Simd128;
+ #[cfg(all(target_arch = "x86_64", not(target_feature = "avx512f"), target_feature = "avx2"))]
+ use x86::Avx2;
+ #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+@@ -22,6 +28,8 @@ mod batch;
+ 
+ #[cfg(target_arch = "aarch64")]
+ mod arm;
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++mod wasm;
+ #[cfg(target_arch = "x86_64")]
+ mod x86;
+ 
+@@ -32,7 +40,13 @@ type Backend = Avx512;
+ type Backend = Avx2;
+ #[cfg(target_arch = "aarch64")]
+ type Backend = Neon;
+-#[cfg(not(any(all(target_arch = "x86_64", target_feature = "avx2"), target_arch = "aarch64")))]
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++type Backend = Simd128;
++#[cfg(not(any(
++    all(target_arch = "x86_64", target_feature = "avx2"),
++    target_arch = "aarch64",
++    all(target_arch = "wasm32", target_feature = "simd128")
++)))]
+ type Backend = Scalar8;
+ 
+ /// BLAKE2s initial values: the SHA-256 IV.
+diff --git a/crates/primitives/src/hash/wasm.rs b/crates/primitives/src/hash/wasm.rs
+new file mode 100644
+index 0000000..c438f25
+--- /dev/null
++++ b/crates/primitives/src/hash/wasm.rs
+@@ -0,0 +1,79 @@
++//! The WebAssembly backend: 128-bit vectors.
++
++use super::OUT_LEN;
++use super::batch::Lanes32;
++use core::arch::wasm32::*;
++
++/// Four lanes.
++#[derive(Clone, Copy)]
++pub(super) struct Simd128(v128);
++
++/// Four rows of four words, transposed.
++#[inline(always)]
++fn transpose4([a, b, c, d]: [v128; 4]) -> [v128; 4] {
++    let (ab, cd) = (i32x4_shuffle::<0, 4, 1, 5>(a, b), i32x4_shuffle::<0, 4, 1, 5>(c, d));
++    let (ef, gh) = (i32x4_shuffle::<2, 6, 3, 7>(a, b), i32x4_shuffle::<2, 6, 3, 7>(c, d));
++    [
++        i64x2_shuffle::<0, 2>(ab, cd),
++        i64x2_shuffle::<1, 3>(ab, cd),
++        i64x2_shuffle::<0, 2>(ef, gh),
++        i64x2_shuffle::<1, 3>(ef, gh),
++    ]
++}
++
++impl Lanes32 for Simd128 {
++    const WIDTH: usize = 4;
++
++    #[inline(always)]
++    unsafe fn load(p: *const u32) -> Self {
++        // SAFETY: the caller guarantees 4 readable words at `p`.
++        Self(unsafe { v128_load(p.cast()) })
++    }
++    #[inline(always)]
++    unsafe fn store(self, p: *mut u32) {
++        // SAFETY: the caller guarantees 4 writable words at `p`.
++        unsafe { v128_store(p.cast(), self.0) }
++    }
++    #[inline(always)]
++    fn splat(x: u32) -> Self {
++        Self(u32x4_splat(x))
++    }
++    #[inline(always)]
++    fn add(self, o: Self) -> Self {
++        Self(u32x4_add(self.0, o.0))
++    }
++    #[inline(always)]
++    fn xor(self, o: Self) -> Self {
++        Self(v128_xor(self.0, o.0))
++    }
++    #[inline(always)]
++    fn rotr<const N: u32>(self) -> Self {
++        let x = self.0;
++        Self(match N {
++            16 => i8x16_shuffle::<2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13>(x, x),
++            8 => i8x16_shuffle::<1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12>(x, x),
++            _ => v128_or(u32x4_shr(x, N), u32x4_shl(x, 32 - N)),
++        })
++    }
++
++    /// Four 4x4 transposes, one per quarter of the block.
++    #[inline(always)]
++    unsafe fn transpose(src: *const u8, stride: usize, block: &mut [Self; 16]) {
++        for (q, words) in block.chunks_exact_mut(4).enumerate() {
++            // SAFETY: bytes `16q..16q + 16` of each of the four inputs, inside their 64.
++            let rows = std::array::from_fn(|l| unsafe { v128_load(src.add(l * stride + 16 * q).cast()) });
++            words.copy_from_slice(&transpose4(rows).map(Self));
++        }
++    }
++
++    #[inline(always)]
++    unsafe fn store_digests(h: &[Self; 8], out: *mut u8) {
++        for q in 0..2 {
++            let rows = transpose4(std::array::from_fn(|i| h[4 * q + i].0));
++            for (l, row) in rows.into_iter().enumerate() {
++                // SAFETY: half `q` of digest `l < 4`, inside the caller's window.
++                unsafe { v128_store(out.add(l * OUT_LEN + 16 * q).cast(), row) };
++            }
++        }
++    }
++}

@@ -1,8 +1,10 @@
 // Shared esbuild step for the published packages. The output carries its
 // dependencies inline, so installing a package pulls no third-party code.
 import { build } from "esbuild";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const LICENSES = new Set(["MIT", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause"]);
 // Only viem's WebSocket transport reaches these, and the packages use HTTP.
@@ -31,6 +33,17 @@ export async function bundle({ entry, outfile, platform, alias = {} }) {
   if (left.length > 0) throw new Error(`${outfile} still imports ${left.join(", ")}`);
   const used = Object.entries(output.inputs).filter(([, i]) => i.bytesInOutput > 0).map(([p]) => resolve(p));
   writeNotices(used, join(dirname(outfile), "THIRD_PARTY_NOTICES.txt"));
+}
+
+/** Puts the credit agent's thread and WebAssembly module where the bundle beside them looks for them. */
+export async function bundleCredit(dir) {
+  const from = (path) => fileURLToPath(new URL(path, import.meta.url));
+  await bundle({ entry: from("../src/credit/worker.ts"), outfile: join(dir, "credit-worker.js"), platform: "node" });
+  const module = readFileSync(from("../../private-credit/agent/credit.wasm"));
+  const [hash] = readFileSync(from("../../private-credit/agent/credit.wasm.sha256"), "utf8").split(" ");
+  if (createHash("sha256").update(module).digest("hex") !== hash) throw new Error("credit.wasm is not the module its hash names");
+  writeFileSync(join(dir, "credit.wasm"), module);
+  copyFileSync(from("../../private-credit/agent/NOTICES.txt"), join(dir, "credit.wasm.NOTICES.txt"));
 }
 
 function packageRoot(file) {

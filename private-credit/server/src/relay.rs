@@ -3,11 +3,12 @@
 
 use crate::{
     provider::Call,
-    service::{Service, allowance, lock, now},
+    service::{Service, lock, now},
     store::{Held, Spend, Store, Untold},
 };
 use anyhow::Result;
 use axum::body::Bytes;
+use credit_agent::terms::allowance;
 use credit_host::Hash;
 use reqwest::{StatusCode, header::CONTENT_TYPE};
 use std::{io, sync::Arc, time::Duration};

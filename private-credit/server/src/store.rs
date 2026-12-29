@@ -1,8 +1,8 @@
 //! Everything the server must not forget, in one SQLite file. Each method is one transaction, on disk before it returns:
 //! the server answers only with what a crash cannot take back.
 
-use crate::keys::evidence;
 use anyhow::{Result, ensure};
+use credit_agent::keys::evidence;
 use credit_host::{Hash, Public, REQUEST, bytes, hex, words};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{

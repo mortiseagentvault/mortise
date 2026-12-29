@@ -66,7 +66,7 @@ interface HomeState {
 const PENDING_FOR = REQUEST_FIND_WINDOW;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
-export const homeFiles = (home: string) => ({ dir: resolve(home), key: join(resolve(home), "agent.key"), state: join(resolve(home), "home.json") });
+export const homeFiles = (home: string) => ({ dir: resolve(home), key: join(resolve(home), "agent.key"), state: join(resolve(home), "home.json"), credit: join(resolve(home), "credit") });
 
 /** The home directory, made if missing; refused when another user owns it or can read it. */
 function ensureHome(home: string) {
@@ -138,9 +138,10 @@ export function homeWorkEnv(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; h
   const home = env.MORTISE_HOME!;
   ensureHome(home);
   const s = readState(home);
-  if (s.mode === "self") return { env: { ...env, MORTISE_VAULT: s.vault, MORTISE_AGENT_KEY_FILE: homeFiles(home).key }, human: s.human };
+  const kept = { ...env, MORTISE_CREDIT_DIR: env.MORTISE_CREDIT_DIR ?? homeFiles(home).credit, MORTISE_AGENT_KEY_FILE: homeFiles(home).key };
+  if (s.mode === "self") return { env: { ...kept, MORTISE_VAULT: s.vault }, human: s.human };
   if (!s.vault || !s.lease) return undefined;
-  return { env: { ...env, MORTISE_VAULT: s.vault, MORTISE_LEASE: s.lease, MORTISE_AGENT_KEY_FILE: homeFiles(home).key } };
+  return { env: { ...kept, MORTISE_VAULT: s.vault, MORTISE_LEASE: s.lease } };
 }
 
 /** Whether the owner's tools are on: MORTISE_OWNER_TOOLS=off keeps an agent that only works from ever using the root. */

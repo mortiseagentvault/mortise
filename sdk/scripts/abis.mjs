@@ -73,6 +73,7 @@ const contracts = {
   callAdapterFactory: "MortiseCallAdapter.sol/MortiseCallAdapterFactory",
   callAdapterV2: "MortiseCallAdapterV2.sol/MortiseCallAdapterV2",
   callAdapterFactoryV2: "MortiseCallAdapterV2.sol/MortiseCallAdapterFactoryV2",
+  creditPool: "MortiseCreditPool.sol/MortiseCreditPool",
   account: "IERC7579Account.sol/IERC7579Account",
   entryPoint: "IEntryPoint.sol/IEntryPoint",
   erc20: "IERC20.sol/IERC20",

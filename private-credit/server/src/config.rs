@@ -1,13 +1,11 @@
 //! The server's settings: a JSON file that names the files of its secrets and holds none.
 
-use crate::{
-    chain::{Address, Sender},
-    provider::Kind,
-};
+use crate::{chain::Sender, provider::Kind};
 use anyhow::{Context, Result, ensure};
+use credit_agent::chain::Address;
 use credit_host::from_hex;
 use serde::Deserialize;
-use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, path::Path, path::PathBuf};
+use std::{fs, net::SocketAddr, path::Path, path::PathBuf};
 
 /// A model provider.
 #[derive(Deserialize)]
@@ -98,19 +96,4 @@ impl Config {
     pub fn pool(&self) -> Result<Address> {
         from_hex(&self.pool).and_then(|bytes| bytes.try_into().ok()).context("pool is not an address")
     }
-}
-
-/// Refuses a secret's file that others than its owner can read.
-pub fn private(path: &Path) -> Result<()> {
-    let mode = fs::metadata(path).with_context(|| path.display().to_string())?.permissions().mode();
-    ensure!(mode & 0o077 == 0, "{} can be read by others than its owner", path.display());
-    Ok(())
-}
-
-/// What a secret's file says: one word.
-pub fn secret(path: &Path) -> Result<String> {
-    private(path)?;
-    let text = fs::read_to_string(path)?.trim().to_string();
-    ensure!(!text.is_empty() && !text.contains(char::is_whitespace), "{} is not one word", path.display());
-    Ok(text)
 }

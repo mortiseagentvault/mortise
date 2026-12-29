@@ -18,6 +18,7 @@ import {
   encodeRootCall,
   erc20Abi,
   executeActions,
+  creditPool,
   external,
   gate,
   gateAbi,
@@ -82,7 +83,13 @@ let ownerSigner: RootKeySigner;
 
 test("addresses match deployments/4663.json", () => {
   const d = JSON.parse(readFileSync(new URL("../../deployments/4663.json", import.meta.url), "utf8"));
-  for (const [name, address] of Object.entries(mortise)) assert.equal(address, d.contracts[name], name);
+  const { credit, ...rest } = mortise;
+  for (const [name, address] of Object.entries(rest)) assert.equal(address, d.contracts[name], name);
+  assert.equal(credit, d.privateCredit.contracts.adapter.address);
+  assert.equal(creditPool.address, d.privateCredit.contracts.pool.address);
+  assert.equal(creditPool.fromBlock, d.privateCredit.contracts.pool.block);
+  assert.equal(creditPool.server, d.privateCredit.url);
+  assert.deepEqual([creditPool.cap, creditPool.limit], [BigInt(d.privateCredit.terms.cap), BigInt(d.privateCredit.terms.limit)]);
   assert.equal(external.safe7579, d.safe7579);
 });
 

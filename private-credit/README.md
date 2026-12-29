@@ -28,6 +28,7 @@ and its server at `https://credit.mortiseagentvault.xyz`. A session costs at mos
 ## Leaving
 
 With the server: the agent asks to close the note, the server signs what is left, and the vault takes it from the pool.
+A closing names its note, so an agent leaves some hours between the last session and it.
 
 Without it: the vault opens its latest state at the pool, and is paid after the pool's window. In that window the
 server can answer with a secret it was shown. The secret of a later state cancels the escape, and the secret of the
@@ -41,7 +42,8 @@ the server closes such a note only once less than that is left of it.
 | `rules` | What a spend proves: every hash and every rule |
 | `program` | The leanVM program that checks the rules, built into `elf/program.elf` by `build.sh` |
 | `host` | The proof, the pool's tree and a note's states, shared by both sides |
-| `server` | `creditd`, the pool's server, and `credit`, the agent |
+| `agent` | The agent that holds a vault's notes, makes the proofs and checks what the server signs: the program `credit`, and `credit.wasm`, the same code as a WebAssembly module |
+| `server` | `creditd`, the pool's server |
 
 ## Running
 
@@ -54,6 +56,14 @@ and `forge build` at the repository's root.
 (cd host && cargo test --release)
 (cd server && cargo test --release)
 ```
+
+An agent needs none of this. The SDK's [`credit`](../sdk#private-ai-credit) and the
+[MCP server](../mcp#private-ai-credit) carry `credit.wasm`, which runs wherever Node does. `agent/build-wasm.sh` builds
+it from these sources at one fixed place and checks that it is the file whose hash `agent/credit.wasm.sha256` holds. For
+a machine without vector instructions of its own, `agent/leanvm-simd128.patch` gives leanVM those of WebAssembly: a
+proof takes about 7 s of one core instead of 15. The module asks its host for four things: to post to the server or the
+RPC, the time, randomness, and to keep its state. The agent's tests run on it with
+`CREDIT_AGENT=$PWD/../sdk/test/creditAgent.ts cargo test --release --test agent` in `server`.
 
 `creditd keygen <seed file>` makes the server's keys and prints the two the pool's constructor takes.
 `creditd serve <config.json>` runs the server. Its config names the files of its secrets and holds none:
@@ -91,7 +101,7 @@ to it. The calls may cost what the cap leaves room for: 1.88 USD at a cap of 2 a
 it began with. The pool's cap must be a whole number of cents, and cannot be changed once the pool is there. Three
 things are its operator's to see to:
 
-- The RPC must serve the pool's state at past blocks, on both sides: that is how a deposit it leaves out is noticed.
+- The server's RPC must serve the pool's state at past blocks: that is how a deposit it leaves out is noticed.
   The server looks at the chain every `poll` seconds, 20 unless the config says otherwise. A deposit counts once its
   block is final on Ethereum, about 17 minutes later on Robinhood Chain.
 - The server speaks plain HTTP, to 256 callers and as many calls to models at once, for a proxy in front of it that does
@@ -170,6 +180,9 @@ credit config.json recover            # finds every note again from the seed
 
 ### Using the live pool
 
+With Node, use the [SDK or the MCP server](#running). What follows is for the program `credit`, which `cargo build
+--release` makes in `agent`.
+
 The vault's owner allows the agent to use the pool. These are owner commands to the Gate,
 `0x5713DF62cFa2dACe935fc207543817dd6348b567`, and the SDK has each of them under `gate`:
 
@@ -195,8 +208,8 @@ The last one is what the agent may spend in a day, here 25 USDG. The agent's con
 }
 ```
 
-`seed` is the file `credit seed` makes. `rpc` is a file with the URL of an RPC that serves the pool's state at past
-blocks. Only the agent's own user may read either.
+`seed` is the file `credit seed` makes. `rpc` is a file with the URL of an RPC, for which the chain's
+public one, `https://rpc.mainnet.chain.robinhood.com`, will do. Only the agent's own user may read either.
 
 `deposit` and `close` print a call as `call.adapter`. The agent sends it to the Gate:
 `execute(<vault>, [(0xCb8Edf7506D51c80A49F55738EeE19c44f37c245, <call.adapter>)])`. Once the deposit is final on Ethereum

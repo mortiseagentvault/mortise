@@ -1,13 +1,13 @@
 //! The agent of a vault: it holds the secrets and states of the vault's notes, proves, and checks what the server signs.
 //!
-//! Its state is one file, written before each step that shows the server anything, so that a crash loses no money. It
-//! takes the pool's terms and tree from the chain, never from the server, which could use them to mark it.
+//! Its state is kept before each step that shows the server anything, so that a crash loses no money. It takes the
+//! pool's terms and tree from the chain, never from the server, which could use them to mark it.
 
 use crate::{
-    chain::{Chain, Deposited, closing, number},
-    config::secret,
+    Host,
+    chain::{Chain, Deposited, closing, keccak, number, too_long},
     keys::{evidence, signs_close, signs_state},
-    service::{CENT, allowance, chargeable, price},
+    terms::{CENT, allowance, chargeable, price},
 };
 use anyhow::{Context, Result, bail, ensure};
 use credit_host::{
@@ -15,14 +15,7 @@ use credit_host::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha3::{Digest, Keccak256};
-use std::{
-    fs,
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::time::Duration;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -32,25 +25,22 @@ pub struct Settings {
     /// The vault, which owns the notes.
     pub vault: String,
     pub from_block: u64,
-    #[serde(default = "log_blocks")]
-    pub log_blocks: u64,
-    /// A file with the RPC's URL.
-    pub rpc: PathBuf,
-    /// A file with the seed of every note's secrets, in hexadecimal.
-    pub seed: PathBuf,
-    pub state: PathBuf,
+    /// The most blocks one eth_getLogs may span, if the RPC has a limit that it does not tell by refusing.
+    pub log_blocks: Option<u64>,
     /// What the server says it takes on top of what a session spent, in percent. A charge past that is told.
     pub fee: u64,
 }
 
-fn log_blocks() -> u64 {
-    10_000
-}
-
 /// Numbers whose deposit was never made leave gaps. One this long is the end.
 const GAP: usize = 100;
-/// How long the server is asked where a note stands, when the answer is not needed to go on.
+/// How long the server may take to answer.
+const ANSWER: Duration = Duration::from_secs(60);
+/// How long the server or the chain is asked where a note stands, when the answer is not needed to go on.
 const ASK: Duration = Duration::from_secs(10);
+/// Blocks behind the latest at which the pool is asked for its count, so that every node of an RPC has the block.
+const LAG: u64 = 20;
+/// A range of blocks up to this long is not halved, if an RPC refuses to give its logs.
+const LEAST: u64 = 500;
 
 /// How far the state's one session has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +61,9 @@ struct Held {
     number: u64,
     /// Its place in the pool, once the deposit is final.
     index: Option<u64>,
+    /// The deposit was made, and is not final yet.
+    #[serde(default)]
+    waiting: bool,
     deposit: u64,
     expiry: u64,
     spends: u64,
@@ -103,6 +96,7 @@ impl Held {
         Self {
             number,
             index: None,
+            waiting: false,
             deposit,
             expiry: 0,
             spends: 0,
@@ -129,17 +123,15 @@ struct State {
     block: Option<u64>,
 }
 
-pub struct Agent {
+pub struct Agent<H> {
+    host: H,
     settings: Settings,
-    http: reqwest::Client,
-    chain: Chain,
+    chain: Chain<H>,
     pool: Pool,
     pool_key: [u8; 32],
     master: Hash,
     vault: Hash,
     state: State,
-    /// Held as long as the agent, so no other works on the same notes.
-    _lock: fs::File,
 }
 
 /// Where a note's present state stands with the server.
@@ -181,60 +173,54 @@ fn tail(data: &[u8]) -> Vec<u8> {
 /// A call as the vault's Gate takes it for the adapter, and as the pool takes it from the vault itself.
 fn call(op: Op, function: &str, arguments: &[u8]) -> Value {
     let adapter = [&number(op as u64)[..], &number(64), &tail(arguments)].concat();
-    let pool = [&Keccak256::digest(function.as_bytes())[..4], arguments].concat();
+    let pool = [&keccak(function.as_bytes())[..4], arguments].concat();
     json!({ "adapter": hex(&adapter), "pool": hex(&pool) })
 }
 
-/// Makes the seed of an owner's notes.
-pub fn create_seed(path: &Path) -> Result<()> {
-    let mut seed = [0; 32];
-    getrandom::fill(&mut seed).map_err(|error| anyhow::anyhow!("no randomness: {error}"))?;
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    writeln!(file, "{}", hex(&seed))?;
-    Ok(file.sync_all()?)
+fn address(text: &str) -> Option<[u8; 20]> {
+    from_hex(text)?.try_into().ok()
 }
 
-impl Agent {
-    pub async fn open(settings: Settings) -> Result<Self> {
-        let lock = fs::File::create(settings.state.with_extension("lock"))?;
-        lock.try_lock().context("another agent works on these notes")?;
-        let state = match fs::read(&settings.state) {
-            Ok(state) => serde_json::from_slice(&state).context("the agent's state")?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(error) => return Err(error.into()),
-        };
-        let address = |text: &str| from_hex(text).and_then(|bytes| <[u8; 20]>::try_from(bytes).ok());
+fn parse(state: Option<&str>) -> Result<State> {
+    state.map_or(Ok(State::default()), |state| serde_json::from_str(state).context("the agent's state"))
+}
+
+/// What an agent is told to do, by [`Agent::act`].
+pub const USAGE: &str = "deposit <amount> | session | end <note> <seen> | settle [note] | close <note> | \
+                         escape <note> [insist] | notes | recover";
+
+impl<H: Host> Agent<H> {
+    /// An agent in the state it saved last, if any. `seed` is the seed of every note's secrets, in hexadecimal.
+    pub async fn open(host: H, settings: Settings, rpc: String, seed: &str, state: Option<&str>) -> Result<Self> {
         let mut vault = [0; 32];
         vault[12..].copy_from_slice(&address(&settings.vault).context("vault is not an address")?);
-        let chain = Chain::new(secret(&settings.rpc)?, address(&settings.pool).context("pool is not an address")?)?;
+        let chain = Chain::new(host.clone(), rpc, address(&settings.pool).context("pool is not an address")?);
+        let master = from_hex(seed).and_then(|bytes| bytes.try_into().ok()).context("not a seed")?;
+        let state = parse(state)?;
         let (pool, pool_key) = chain.pool().await?;
         chargeable(pool.cap, settings.fee)?;
-        let master =
-            from_hex(&secret(&settings.seed)?).and_then(|bytes| bytes.try_into().ok()).context("not a seed")?;
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(60)).build()?;
-        Ok(Self {
-            settings,
-            http,
-            chain,
-            pool,
-            pool_key,
-            master: words(master),
-            vault: words(vault),
-            state,
-            _lock: lock,
-        })
+        Ok(Self { host, settings, chain, pool, pool_key, master: words(master), vault: words(vault), state })
     }
 
-    /// Writes the state beside the old one, then puts it in its place.
+    /// Does what the words say, as [`USAGE`] lists them. Amounts are in millionths of a dollar.
+    pub async fn act(&mut self, words: &[&str]) -> Result<Value> {
+        match words {
+            ["deposit", amount] => self.deposit(amount.parse()?).await,
+            ["session"] => self.session(self.host.now() / 1000).await,
+            ["end", note, seen] => self.end(note.parse()?, seen.parse()?).await,
+            ["settle"] => self.settle(None).await,
+            ["settle", note] => self.settle(Some(note.parse()?)).await,
+            ["close", note] => self.close(note.parse()?).await,
+            ["escape", note] => self.escape(note.parse()?, false).await,
+            ["escape", note, "insist"] => self.escape(note.parse()?, true).await,
+            ["notes"] => self.look().await,
+            ["recover"] => self.recover().await,
+            _ => bail!("no such call: {}. There are: {USAGE}", words.join(" ")),
+        }
+    }
+
     fn save(&self) -> Result<()> {
-        let beside = self.settings.state.with_extension("new");
-        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&beside)?;
-        serde_json::to_writer(&mut file, &self.state)?;
-        file.sync_all()?;
-        fs::rename(&beside, &self.settings.state)?;
-        // The rename itself must last too.
-        let folder = self.settings.state.parent().filter(|folder| !folder.as_os_str().is_empty());
-        Ok(fs::File::open(folder.unwrap_or(Path::new(".")))?.sync_all()?)
+        self.host.save(&serde_json::to_string(&self.state)?)
     }
 
     fn seed(&self, number: u64) -> Hash {
@@ -245,14 +231,26 @@ impl Agent {
         start(&self.seed(number), &self.pool.domain)
     }
 
-    /// The deposit of a new note, for the vault to make.
-    pub async fn deposit(&mut self, amount: u64) -> Result<Value> {
-        // Under a state that was lost, or an old copy of it, a note bought before would be taken for a new one.
-        self.sync().await?;
+    /// Whether the pool has notes of this owner that the state does not: it was lost, or is an old copy.
+    fn misses(&self) -> bool {
         let next = self.state.notes.len() as u64;
         let starts: Vec<_> = (next..next + GAP as u64).map(|number| self.start(number)).collect();
         let made = |deposit: &Deposited| deposit.owner == self.vault && starts.contains(&deposit.start);
-        ensure!(!self.state.deposits.iter().any(made), "the vault has notes this state lost: recover them first");
+        self.state.deposits.iter().any(made)
+    }
+
+    /// The notes, after a look at the chain. Those the state does not hold are found again.
+    async fn look(&mut self) -> Result<Value> {
+        self.sync().await?;
+        if self.misses() { self.recover().await } else { Ok(self.notes()) }
+    }
+
+    /// The deposit of a new note, for the vault to make.
+    pub async fn deposit(&mut self, amount: u64) -> Result<Value> {
+        self.sync().await?;
+        // One bought before would be taken for a new one.
+        ensure!(!self.misses(), "the vault has notes this state lost: recover them first");
+        let next = self.state.notes.len() as u64;
         let number_ = next;
         self.state.notes.push(Held::new(number_, amount));
         self.save()?;
@@ -261,31 +259,99 @@ impl Agent {
         Ok(json!({ "note": number_, "amount": amount, "start": hex(&start), "call": call }))
     }
 
-    /// Reads the pool's final deposits, and finds this owner's among them.
+    /// Reads the pool's final deposits, and finds this owner's among them. The pool's own count says whether the RPC left
+    /// one out. It is asked for near the latest block, whose state every RPC still has, so the deposits are read to there.
     pub async fn sync(&mut self) -> Result<()> {
         let (last, _) = self.chain.head("finalized").await?;
-        let mut from = self.state.block.map_or(self.settings.from_block, |block| block + 1);
-        while from <= last {
-            let to = last.min(from + self.settings.log_blocks - 1);
-            let known = self.state.deposits.len() as u64;
-            self.state.deposits.extend(self.chain.deposits(known, from, to).await?);
-            self.state.block = Some(to);
-            from = to + 1;
+        let looked_for = self.state.notes.iter().any(|held| held.index.is_none());
+        let mut new = vec![];
+        if looked_for || self.from() <= last {
+            new = self.read_on(last, looked_for).await?;
         }
         let mut notes = std::mem::take(&mut self.state.notes);
-        notes.iter_mut().filter(|held| held.index.is_none()).for_each(|held| self.adopt(held));
+        for held in notes.iter_mut().filter(|held| held.index.is_none()) {
+            self.adopt(held);
+            held.waiting = held.index.is_none() && new.iter().any(|deposit| self.made(held.number, deposit));
+        }
         self.state.notes = notes;
         self.save()
     }
 
+    /// The first block that was not read yet.
+    fn from(&self) -> u64 {
+        self.state.block.map_or(self.settings.from_block, |block| block + 1)
+    }
+
+    /// Takes in the deposits up to the last final block, and gives those after it: up to the latest if `newest`.
+    async fn read_on(&mut self, last: u64, newest: bool) -> Result<Vec<Deposited>> {
+        let latest = self.chain.head("latest").await?.0;
+        let tip = latest.saturating_sub(LAG).max(last);
+        let mut new = vec![];
+        // Unless this node is behind one that was asked before.
+        if self.from() <= tip {
+            let mut deposits = self.all_to(tip).await?;
+            new = deposits.split_off(deposits.partition_point(|(block, _)| *block <= last));
+            self.state.deposits.extend(deposits.into_iter().map(|(_, deposit)| deposit));
+            self.state.block = self.state.block.max(Some(last));
+        }
+        let next = self.from().max(tip + 1);
+        if newest && next <= latest {
+            // Not every node may have these blocks yet, so nothing rests on them.
+            new.extend(self.chain.deposits(next, latest).await.unwrap_or_default());
+        }
+        Ok(new.into_iter().map(|(_, deposit)| deposit).collect())
+    }
+
+    /// The deposits from the first block that was not read yet to `tip`, if with those before they are all there are.
+    async fn all_to(&mut self, tip: u64) -> Result<Vec<(u64, Deposited)>> {
+        let count = self.chain.count(tip).await?;
+        loop {
+            let deposits = self.deposits(self.from(), tip).await?;
+            let known = self.state.deposits.len() as u64;
+            let next = |(at, (_, deposit)): (usize, &(u64, Deposited))| deposit.index == known + at as u64;
+            if known + deposits.len() as u64 == count && deposits.iter().enumerate().all(next) {
+                return Ok(deposits);
+            }
+            ensure!(self.state.block.is_some(), "the RPC left out a deposit");
+            // Or what it told before was wrong. The pool still has all of it, and says where the notes not used yet are.
+            (self.state.deposits, self.state.block) = (vec![], None);
+            let unused = |held: &&mut Held| held.spends == 0 && !matches!(held.step, Some(Step::Shown | Step::Again));
+            self.state.notes.iter_mut().filter(unused).for_each(|held| held.index = None);
+        }
+    }
+
+    /// The deposits in a range of blocks, in as few calls as the RPC allows.
+    async fn deposits(&self, mut from: u64, last: u64) -> Result<Vec<(u64, Deposited)>> {
+        let mut span = self.settings.log_blocks.unwrap_or(u64::MAX).max(1);
+        let mut deposits: Vec<(u64, Deposited)> = vec![];
+        while from <= last {
+            let to = last.min(from.saturating_add(span - 1));
+            match self.chain.deposits(from, to).await {
+                Ok(more) => {
+                    let blocks: Vec<_> = more.iter().map(|(block, _)| *block).collect();
+                    let within = blocks.iter().all(|block| (from..=to).contains(block));
+                    ensure!(within && blocks.is_sorted(), "the RPC told of blocks it was not asked for");
+                    deposits.extend(more);
+                    from = to + 1;
+                }
+                Err(error) if too_long(&error) && to - from >= LEAST => span = (to - from).div_ceil(2),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(deposits)
+    }
+
     /// Gives a note its deposit, if the pool has it.
     fn adopt(&self, held: &mut Held) {
-        let start = self.start(held.number);
-        let made = |deposit: &&Deposited| deposit.start == start && deposit.owner == self.vault;
-        if let Some(deposit) = self.state.deposits.iter().find(made) {
+        if let Some(deposit) = self.state.deposits.iter().find(|deposit| self.made(held.number, deposit)) {
             (held.index, held.expiry) = (Some(deposit.index), deposit.expiry);
             (held.deposit, held.amount) = (deposit.amount, deposit.amount);
         }
+    }
+
+    /// Whether a deposit is this owner's note of that number.
+    fn made(&self, number: u64, deposit: &Deposited) -> bool {
+        deposit.owner == self.vault && deposit.start == self.start(number)
     }
 
     fn tree(&self) -> Tree {
@@ -295,7 +361,10 @@ impl Agent {
     }
 
     fn held(&mut self, number: u64) -> Result<&mut Held> {
-        self.state.notes.get_mut(number as usize).with_context(|| format!("no note {number}"))
+        usize::try_from(number)
+            .ok()
+            .and_then(|at| self.state.notes.get_mut(at))
+            .with_context(|| format!("no note {number}"))
     }
 
     /// The note as the proofs and the pool see it.
@@ -310,39 +379,76 @@ impl Agent {
         Ok(note)
     }
 
-    async fn post(&self, path: &str, body: impl Into<reqwest::Body>) -> Result<Value> {
+    async fn post(&self, path: &str, body: impl Into<Vec<u8>>, limit: Duration) -> Result<Value> {
         let url = format!("{}{path}", self.settings.server.trim_end_matches('/'));
-        let answer = self.http.post(url).header("content-type", "application/json").body(body).send().await?;
-        let status = answer.status();
-        let said: Value = answer.json().await.with_context(|| format!("the server answered {status}"))?;
-        ensure!(status.is_success(), "the server declined: {}", said["error"].as_str().unwrap_or("no reason"));
+        let (status, said) =
+            self.host.post(&url, "application/json", body.into(), limit).await.context("the server")?;
+        let said: Value = serde_json::from_slice(&said).with_context(|| format!("the server answered {status}"))?;
+        let fine = (200..300).contains(&status);
+        ensure!(fine, "the server declined: {}", said["error"].as_str().unwrap_or("no reason"));
         Ok(said)
     }
 
     async fn spend(&self, public: &Public, proof: Vec<u8>) -> Result<Value> {
-        self.post("/v1/spend", [to_bytes(public), proof].concat()).await
+        self.post("/v1/spend", [to_bytes(public), proof].concat(), ANSWER).await
     }
 
     /// Opens a session from a note that covers one, or goes on with one that was not opened to its end. The answer
-    /// holds the session's key.
+    /// holds the session's key, and what was settled on the way: a session gone on with may be over, and its key never
+    /// came.
     pub async fn session(&mut self, now: u64) -> Result<Value> {
+        let (mut over, mut settled, mut stuck) = (vec![], vec![], None);
+        loop {
+            let (number, gone_on) = match self.pays(now, &over).await {
+                Ok(pays) => pays,
+                Err(error) => return Err(stuck.unwrap_or(error)),
+            };
+            let opened = self.open_session(number, now).await?;
+            if opened["key"].is_string() {
+                self.held(number)?.seen = None;
+                self.save()?;
+                let limit = allowance(self.pool.cap, self.settings.fee);
+                let url = format!("{}/v1", self.settings.server);
+                return Ok(json!({
+                    "note": number, "url": url, "key": opened["key"], "ends": opened["ends"], "limit": limit,
+                    "settled": settled,
+                }));
+            }
+            // A server that takes a new request and gives no key gets no other secret.
+            ensure!(gone_on, "note {number}'s session has no key: it is {}", opened["stage"]);
+            match self.settle(Some(number)).await {
+                Ok(steps) if steps[0]["stage"] == "settled" => settled.push(steps[0].clone()),
+                Ok(_) => over.push(number),
+                // Another note may still pay.
+                Err(error) => {
+                    over.push(number);
+                    stuck.get_or_insert(error);
+                }
+            }
+        }
+    }
+
+    /// The note the next session is paid from, and whether the server has its secret already. Not one in `over`.
+    async fn pays(&mut self, now: u64, over: &[u64]) -> Result<(u64, bool)> {
         let until = self.pool.until(now);
         // Near its expiry a note is spent no more: it is closed, or escaped from, while there is time.
         let lives = |note: &&Held| note.expiry >= until && !note.leaving && !note.unsure;
         // One that ended is not gone on with, unless the server says it never began.
         let goes_on = |note: &&Held| note.step == Some(Step::Again) || note.step.is_some() && note.seen.is_none();
-        let begun = |note: &&Held| lives(note) && goes_on(note);
-        let number = match self.state.notes.iter().find(begun) {
-            Some(note) => note.number,
-            None => {
-                self.sync().await?;
-                let covers = |note: &&Held| {
-                    let left = note.amount - note.cost;
-                    lives(note) && note.index.is_some() && note.step.is_none() && left >= self.pool.cap
-                };
-                self.state.notes.iter().find(covers).context("no note covers a session")?.number
-            }
+        let begun = |note: &&Held| lives(note) && goes_on(note) && !over.contains(&note.number);
+        if let Some(note) = self.state.notes.iter().find(begun) {
+            return Ok((note.number, note.step == Some(Step::Shown)));
+        }
+        self.sync().await?;
+        let covers = |note: &&Held| {
+            let left = note.amount - note.cost;
+            lives(note) && note.index.is_some() && note.step.is_none() && left >= self.pool.cap
         };
+        Ok((self.state.notes.iter().find(covers).context("no note covers a session")?.number, false))
+    }
+
+    /// Shows the server the note's secret, after its request if that is not accepted yet.
+    async fn open_session(&mut self, number: u64, now: u64) -> Result<Value> {
         let held = self.held(number)?.clone();
         let note = self.note(&held)?;
         if held.step != Some(Step::Shown) {
@@ -360,28 +466,26 @@ impl Agent {
             self.save()?;
         }
         let secret = json!({ "secret": hex(&bytes(note.secret(note.spends))) });
-        let opened = match self.post("/v1/session", secret.to_string()).await {
-            Ok(opened) => opened,
-            Err(error) => return Err(self.behind(number, error).await),
-        };
-        ensure!(opened["key"].is_string(), "note {number}'s session has no key: it is {}", opened["stage"]);
-        self.held(number)?.seen = None;
-        self.save()?;
-        let limit = allowance(self.pool.cap, self.settings.fee);
-        let url = format!("{}/v1", self.settings.server);
-        Ok(json!({ "note": number, "url": url, "key": opened["key"], "ends": opened["ends"], "limit": limit }))
+        match self.post("/v1/session", secret.to_string(), ANSWER).await {
+            Ok(opened) => Ok(opened),
+            Err(error) => Err(self.behind(number, error).await),
+        }
     }
 
     /// Where the server says a note's present state stands.
-    async fn stage(&self, note: &Note) -> Result<Value> {
-        self.post("/v1/status", json!({ "nullifier": hex(&bytes(note.nullifier(note.spends))) }).to_string()).await
+    async fn stage(&self, note: &Note, limit: Duration) -> Result<Value> {
+        let nullifier = json!({ "nullifier": hex(&bytes(note.nullifier(note.spends))) });
+        self.post("/v1/status", nullifier.to_string(), limit).await
     }
 
     /// Brings a note to where the server shows that it stands, through every state it signed, and tells what each cost.
     async fn catch_up(&self, held: &mut Held, settled: &mut Vec<Value>) -> Result<()> {
+        let started = self.host.now();
         loop {
             let note = self.note(held)?;
-            let said = self.stage(&note).await?;
+            let left = ASK.saturating_sub(Duration::from_millis(self.host.now().saturating_sub(started)));
+            ensure!(!left.is_zero(), "the server takes too long");
+            let said = self.stage(&note, left).await?;
             match where_it_stands(&note, &said) {
                 Some(Place::Settled) => {
                     held.stand(Step::Shown);
@@ -400,23 +504,23 @@ impl Agent {
 
     /// Whether the server showed in time where the note stands. What it signed before it failed is taken all the same.
     async fn caught_up(&self, held: &mut Held, settled: &mut Vec<Value>) -> bool {
-        matches!(tokio::time::timeout(ASK, self.catch_up(held, settled)).await, Ok(Ok(())))
+        self.catch_up(held, settled).await.is_ok()
     }
 
     /// After the server refused a call: asks where the note stands, so that the next call goes on from there. A state
     /// the server signed is left for `settle` to take, which tells what it cost. Nor is the state after it asked for,
     /// or the server would learn which sessions are one note's.
     async fn behind(&mut self, number: u64, error: anyhow::Error) -> anyhow::Error {
-        match self.look(number).await {
+        match self.where_now(number).await {
             Ok(()) => error.context(format!("note {number}")),
             Err(error) => error,
         }
     }
 
-    async fn look(&mut self, number: u64) -> Result<()> {
+    async fn where_now(&mut self, number: u64) -> Result<()> {
         let held = self.held(number)?.clone();
         let note = self.note(&held)?;
-        let Ok(Ok(said)) = tokio::time::timeout(ASK, self.stage(&note)).await else { return Ok(()) };
+        let Ok(said) = self.stage(&note, ASK).await else { return Ok(()) };
         let held = self.held(number)?;
         match where_it_stands(&note, &said) {
             Some(Place::Settled) => held.stand(Step::Shown),
@@ -437,7 +541,7 @@ impl Agent {
         self.save()?;
         let note = self.note(&held)?;
         let secret = json!({ "secret": hex(&bytes(note.secret(note.spends))) });
-        let ended = match self.post("/v1/session/end", secret.to_string()).await {
+        let ended = match self.post("/v1/session/end", secret.to_string(), ANSWER).await {
             Ok(ended) => ended,
             Err(error) => return Err(self.behind(number, error).await),
         };
@@ -453,7 +557,7 @@ impl Agent {
         for number in waiting {
             let mut held = self.held(number)?.clone();
             let note = self.note(&held)?;
-            let said = self.stage(&note).await?;
+            let said = self.stage(&note, ANSWER).await?;
             if said["stage"] != "settled" {
                 settled.push(json!({ "note": number, "stage": said["stage"] }));
                 continue;
@@ -538,9 +642,9 @@ impl Agent {
         self.save()?;
         let note = self.note(&held)?;
         // Without an answer from the chain the owner still gets its call.
-        let most = tokio::time::timeout(ASK, self.chain.most(note.index)).await;
+        let most = self.chain.most(note.index, ASK).await;
         let mut payout = note.left();
-        if let Ok(Ok(most)) = most {
+        if let Ok(most) = most {
             let cancelled = held.left_from.is_some_and(|(spends, before)| spends == note.spends && most < before);
             ensure!(
                 insist || !cancelled,
@@ -617,11 +721,14 @@ impl Agent {
     }
 
     pub fn notes(&self) -> Value {
+        let now = self.host.now() / 1000;
         let notes = self.state.notes.iter().map(|note| {
+            let (left, last) = (note.amount - note.cost, self.pool.last(note.expiry));
+            let covers = note.index.is_some() && !note.leaving && !note.unsure && now <= last && left >= self.pool.cap;
             json!({
-                "note": note.number, "index": note.index, "expiry": note.expiry, "left": note.amount - note.cost,
+                "note": note.number, "index": note.index, "waiting": note.waiting, "expiry": note.expiry, "left": left,
                 "sessions": note.spends, "step": note.step, "leaving": note.leaving, "unsure": note.unsure,
-                "recovered": note.recovered,
+                "recovered": note.recovered, "lastSession": last, "covers": covers,
             })
         });
         json!({ "notes": notes.collect::<Vec<_>>(), "poolNotes": self.state.deposits.len() })

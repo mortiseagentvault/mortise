@@ -8,9 +8,9 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{StatusCode, Uri},
 };
+use credit_agent::native::create_seed;
 use credit_host::{Public, from_bytes, hex, to_bytes, words};
 use private_credit::{
-    agent::{Agent, create_seed},
     http,
     keys::Keys,
     service::{Terms, now},
@@ -25,7 +25,7 @@ use std::{
     },
     time::Duration,
 };
-use world::{AMOUNT, CAP, TERM, TERMS, WINDOW, World, serve};
+use world::{AMOUNT, CAP, TERM, TERMS, WINDOW, World, agent::Agent, serve};
 
 struct Desk {
     world: World,
@@ -57,7 +57,7 @@ impl Desk {
     }
 
     async fn agent_at(&self, state: &str, server: &str) -> anyhow::Result<Agent> {
-        Agent::open(serde_json::from_value(self.settings(state, server))?).await
+        Agent::open(self.settings(state, server)).await
     }
 
     /// The agent's state as it is on disk.
@@ -80,6 +80,21 @@ impl Desk {
             (status, Json(said))
         };
         serve(Router::new().fallback(relay).layer(DefaultBodyLimit::max(1 << 20))).await
+    }
+
+    /// The settings of an agent whose RPC passes calls on to the real one, and changes what comes back of some.
+    async fn told(&self, change: impl Fn(&Value, &mut Value) -> u16 + Clone + Send + Sync + 'static) -> Value {
+        let (real, client) = (self.world.rpc.clone(), reqwest::Client::new());
+        let relay = move |Json(call): Json<Value>| async move {
+            let mut said = client.post(real).json(&call).send().await.unwrap().json().await.unwrap();
+            let status = change(&call, &mut said);
+            (StatusCode::from_u16(status).unwrap(), Json(said))
+        };
+        fs::copy(self.file("rpc"), self.file("changed")).unwrap();
+        fs::write(self.file("changed"), serve(Router::new().fallback(relay)).await).unwrap();
+        let mut settings = self.settings("agent.json", &self.server);
+        (settings["rpc"], settings["logBlocks"]) = (json!(self.file("changed")), Value::Null);
+        settings
     }
 
     async fn agent(&self) -> Agent {
@@ -219,7 +234,7 @@ async fn one_agent_at_a_time() {
     let desk = Desk::new().await;
     let _agent = desk.agent().await;
     let second = desk.agent_at("agent.json", &desk.server).await.err().unwrap();
-    assert!(second.to_string().contains("another agent"));
+    assert!(second.to_string().contains("another "));
 }
 
 /// A server that lies: the agent keeps the state it can prove, and is told when it was charged too much.
@@ -379,6 +394,67 @@ async fn an_end_that_got_no_answer() {
     assert_eq!(asked.load(Relaxed), 1);
 }
 
+/// A session whose key never came, and that is over when the agent comes back, does not stand in the way of the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_never_came() {
+    let mut desk = Desk::new().await;
+    desk.world.serve_on(&desk.world.rpc.clone(), Terms { idle: 600, ..TERMS }).await;
+    desk.server = serve(http::router(desk.world.service.clone())).await;
+    let mut agent = desk.agent().await;
+    desk.buy(&mut agent).await;
+    desk.buy(&mut agent).await;
+    drop(agent);
+    let age = |seconds: u64| desk.world.file().execute("UPDATE spends SET ends = ends - ?1", [seconds]).unwrap();
+    let silent = desk.lying("/v1/session", |said| *said = Value::Null).await;
+    let mut agent = desk.agent_at("agent.json", &silent).await.unwrap();
+    assert!(agent.session(now()).await.is_err());
+    drop(agent);
+    // Before the server signs what is left, another note pays, and when what it signs does not hold.
+    age(700);
+    desk.world.service.settle().await.unwrap();
+    let forged = desk.lying("/v1/status", |said| *said = json!({ "stage": "settled", "cost": 0 })).await;
+    let mut agent = desk.agent_at("agent.json", &forged).await.unwrap();
+    assert_eq!(agent.session(now()).await.unwrap()["note"], 1);
+    drop(agent);
+    let mut agent = desk.agent().await;
+    assert_eq!(agent.session(now()).await.unwrap()["note"], 1);
+    age(700);
+    desk.world.service.settle().await.unwrap();
+    let settled = agent.settle(Some(0)).await.unwrap();
+    assert_eq!((&settled[0]["cost"], &settled[0]["overcharged"]), (&json!(0), &Value::Null));
+    drop(agent);
+    // After it, the same note does.
+    let mut agent = desk.agent_at("agent.json", &silent).await.unwrap();
+    agent.end(1, 0).await.unwrap();
+    assert!(agent.session(now()).await.is_err());
+    drop(agent);
+    for _ in [1, 2] {
+        age(700);
+        desk.world.service.settle().await.unwrap();
+    }
+    let opened = desk.agent().await.session(now()).await.unwrap();
+    assert_eq!((&opened["note"], &opened["settled"][0]["stage"]), (&json!(0), &json!("settled")));
+}
+
+/// A server that takes requests and secrets, and gives no key for them, is shown one secret and not every note's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_gives_no_key() {
+    let desk = Desk::new().await;
+    let mut agent = desk.agent().await;
+    desk.buy(&mut agent).await;
+    desk.buy(&mut agent).await;
+    drop(agent);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let mute = desk.lying("/v1/session", move |said| {
+        counted.fetch_add(1, Relaxed);
+        said["key"] = Value::Null;
+    });
+    let mut agent = desk.agent_at("agent.json", &mute.await).await.unwrap();
+    assert!(agent.session(now()).await.unwrap_err().to_string().contains("no key"));
+    assert_eq!((asked.load(Relaxed), &agent.notes()["notes"][1]["step"]), (1, &Value::Null));
+}
+
 /// A recovery that is cut off leaves notes that are known to be unsure, and goes on from there.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recovery_that_is_cut_off() {
@@ -413,6 +489,9 @@ async fn a_recovery_that_is_cut_off() {
 /// A caller that stops waiting for a recovery finds the notes unsure.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recovery_nobody_waits_for() {
+    if Agent::elsewhere() {
+        return;
+    }
     let desk = Desk::new().await;
     let mut agent = desk.agent().await;
     desk.buy(&mut agent).await;
@@ -532,6 +611,77 @@ async fn a_note_too_new_to_be_found() {
     assert_eq!((&found["notes"][1]["index"], &found["notes"][1]["unsure"]), (&json!(1), &json!(false)));
 }
 
+/// An agent reads the pool's deposits through an RPC that takes short ranges only, and not too many calls.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_rpc_with_limits() {
+    let desk = Desk::new().await;
+    let mut agent = desk.agent().await;
+    desk.buy(&mut agent).await;
+    drop(agent);
+    desk.world.mine(5000);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let limits = move |call: &Value, said: &mut Value| {
+        let block = |name: &str| u64::from_str_radix(&call["params"][0][name].as_str().unwrap()[2..], 16).unwrap();
+        if call["method"] == "eth_getLogs" && counted.fetch_add(1, Relaxed) == 1 {
+            *said = json!({ "error": { "code": 429, "message": "slow down" } });
+            return 429;
+        }
+        if call["method"] == "eth_getLogs" && block("toBlock") - block("fromBlock") > 2000 {
+            *said = json!({ "error": { "code": -32000, "message": "too many blocks" } });
+        }
+        200
+    };
+    let mut settings = desk.told(limits).await;
+    settings["state"] = json!(desk.file("new.json"));
+    let found = Agent::open(settings).await.unwrap().recover().await.unwrap();
+    assert_eq!(found["notes"][0]["index"], 0);
+    // 5000 blocks, 2500 twice since the RPC was busy, and four of at most 1250.
+    assert!(calls.load(Relaxed) <= 8);
+}
+
+/// What an RPC once told wrong does not stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_rpc_that_lied_once() {
+    let desk = Desk::new().await;
+    // The last final block, and the one the deposit is said to be in, if not what they are.
+    let lies = Arc::new(Mutex::new((Some("0x5"), None)));
+    let told = lies.clone();
+    let lying = move |call: &Value, said: &mut Value| {
+        let (last, block) = *told.lock().unwrap();
+        if let (Some(last), true) = (last, call["params"][0] == "finalized") {
+            said["result"]["number"] = json!(last);
+        }
+        if let (Some(block), true) = (block, call["method"] == "eth_getLogs" && !said["result"][0].is_null()) {
+            said["result"][0]["blockNumber"] = json!(block);
+        }
+        200
+    };
+    let mut agent = Agent::open(desk.told(lying).await).await.unwrap();
+    desk.world.mine(30);
+    desk.world.fund(0, AMOUNT);
+    let deposit = agent.deposit(AMOUNT).await.unwrap();
+    desk.world.call(0, &deposit["call"]).unwrap();
+    // It is known of at once, and not good for anything before it is final.
+    let notes = agent.look().await.unwrap();
+    assert_eq!((&notes["notes"][0]["index"], &notes["notes"][0]["waiting"]), (&Value::Null, &json!(true)));
+    desk.world.mine(30);
+    *lies.lock().unwrap() = (Some("0x8"), Some("0x99999"));
+    assert!(agent.look().await.unwrap_err().to_string().contains("not asked for"));
+    *lies.lock().unwrap() = (Some("0x8"), Some("0x7"));
+    assert_eq!(agent.look().await.unwrap()["poolNotes"], 1);
+    *lies.lock().unwrap() = (Some("0x9"), None);
+    let notes = agent.look().await.unwrap();
+    assert_eq!((&notes["poolNotes"], &notes["notes"][0]["index"]), (&json!(0), &Value::Null));
+    // A node behind the one asked before says nothing new.
+    *lies.lock().unwrap() = (None, None);
+    assert_eq!(agent.look().await.unwrap()["poolNotes"], 1);
+    *lies.lock().unwrap() = (Some("0x5"), None);
+    assert_eq!(agent.look().await.unwrap()["poolNotes"], 1);
+    desk.world.service.follow().await.unwrap();
+    desk.session(&mut agent, 0.1).await;
+}
+
 /// The fee is part of the price, and more than it is an overcharge.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fee_is_part_of_the_price() {
@@ -542,7 +692,7 @@ async fn a_fee_is_part_of_the_price() {
     for (at, fee, overcharged) in [(0, 6, false), (1, 5, true)] {
         let mut settings = desk.settings("agent.json", &desk.server);
         settings["fee"] = json!(fee);
-        let mut agent = Agent::open(serde_json::from_value(settings).unwrap()).await.unwrap();
+        let mut agent = Agent::open(settings).await.unwrap();
         if at == 0 {
             desk.buy(&mut agent).await;
         }
@@ -581,7 +731,7 @@ async fn a_new_seed() {
     desk.buy(&mut old).await;
     let mut settings = desk.settings("new.json", &desk.server);
     settings["seed"] = json!(desk.file("new.seed"));
-    let mut new = Agent::open(serde_json::from_value(settings).unwrap()).await.unwrap();
+    let mut new = Agent::open(settings).await.unwrap();
     assert_eq!(new.recover().await.unwrap()["notes"], json!([]));
     desk.buy(&mut new).await;
     assert_eq!(new.session(now()).await.unwrap()["note"], 0);
@@ -631,7 +781,7 @@ async fn one_seed_for_two_vaults() {
     let mut one = desk.agent().await;
     let mut settings = desk.settings("other.json", &desk.server);
     settings["vault"] = json!(desk.world.account(1));
-    let mut other = Agent::open(serde_json::from_value(settings).unwrap()).await.unwrap();
+    let mut other = Agent::open(settings).await.unwrap();
     let (one, other) = (one.deposit(AMOUNT).await.unwrap(), other.deposit(AMOUNT).await.unwrap());
     assert_eq!(one["note"], other["note"]);
     assert_ne!(one["start"], other["start"]);

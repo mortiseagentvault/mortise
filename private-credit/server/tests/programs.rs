@@ -33,6 +33,13 @@ fn text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned() + &String::from_utf8_lossy(&output.stdout)
 }
 
+/// The agent's program, which is in a crate of its own.
+fn credit() -> Command {
+    let mut command = Command::new("cargo");
+    command.args(["run", "--release", "--quiet", "--manifest-path", "../agent/Cargo.toml", "--"]);
+    command
+}
+
 struct Files {
     world: World,
     listen: String,
@@ -97,7 +104,7 @@ impl Files {
 
     fn credit(&self, arguments: &[&str]) -> Result<Value, String> {
         let config = self.at("agent.config");
-        let done = Command::new(env!("CARGO_BIN_EXE_credit")).arg(config).args(arguments).output().unwrap();
+        let done = credit().arg(config).args(arguments).output().unwrap();
         if done.status.success() { Ok(serde_json::from_slice(&done.stdout).unwrap()) } else { Err(text(&done)) }
     }
 }
@@ -106,9 +113,7 @@ impl Files {
 async fn a_session_outlives_a_killed_server() {
     let files = Files::new().await;
     let seed = files.at("agent.seed");
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_credit")).args(["seed", seed.to_str().unwrap()]).status().unwrap().success()
-    );
+    assert!(credit().args(["seed", seed.to_str().unwrap()]).status().unwrap().success());
     let server = files.serve().await;
     files.world.fund(0, AMOUNT);
     let deposit = files.credit(&["deposit", &AMOUNT.to_string()]).unwrap();

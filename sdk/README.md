@@ -575,6 +575,54 @@ deployed v1 agent is not signed. A v1 agent already named keeps working until it
 - New quantum agents are co-signed (`predictCosignedAgent`, `createCosignedAgent`); agents made with 0.3 keep
   working.
 
+## Private AI credit
+
+`@mortiseagentvault/sdk/credit` lets a vault's agent ask language models on [private credit](../private-credit): the
+vault prepays USDG, and the model server cannot tell which vault pays for a session. It needs Node, for a thread and a
+few files. The agent that holds the credit, makes the proofs and checks what the server signs is a WebAssembly module in
+the package, so there is nothing to compile.
+
+```ts
+import { creditPool, gate, markets, mortise, sendActions } from "@mortiseagentvault/sdk";
+import { VaultCredit } from "@mortiseagentvault/sdk/credit";
+
+// The owner allows it, once: the adapter, its market, and at most 25 USDG in 30 days.
+const allow = [
+  gate.setAdapterAccess(agent, mortise.credit, true),
+  gate.setMarket(mortise.credit, markets.credit(), true),
+  gate.setCap(agent, USDG, creditPool.limit, 30n * 86_400n),
+];
+
+// The agent. The folder is for its user only, and holds the credit of any number of vaults.
+const credit = new VaultCredit({ dir: "/home/you/.mortise/credit", vault, rpcUrl });
+const { action } = await credit.buy(5_000_000n); // 5 USDG
+await sendActions(client, wallet, vault, [action]);
+
+// About 17 minutes later, once the purchase is final on Ethereum:
+const [model] = await credit.models();
+const answer = await credit.ask({ model: model!.id, messages: [{ role: "user", content: "Hello" }], maxTokens: 500 });
+
+// Or a session for any client of the chat completions API, good for an hour or its limit.
+const session = await credit.session(); // { url, key, ends, limit, note }
+
+const { action: close } = await credit.close(session.note);
+await sendActions(client, wallet, vault, [close]); // brings back to the vault what is left
+```
+
+Opening a session and closing credit take a proof, some seconds of one processor; asking takes none. `notes()` tells what
+the vault holds and until when each part opens sessions (`lastSession`) and has to be closed (`expiry`, 30 days after it
+was bought: what is left then goes to the pool's server). Nothing here closes it by itself; the
+[MCP server](../mcp#private-ai-credit) does. `escape(note)` leaves without the server, and `ownerCall` in its result and
+in `close`'s is the call for the vault's root to make when the agent may not. `overcharged` lists sessions the server
+charged more for than their answers told. `backup` names the two files that bring the credit back on another machine;
+from the seed alone it is found again by the first call.
+
+A close names the purchase it closes, so leave some hours between the last session and it. Any purchase in the pool may
+be the one that pays for a session: the more of them there are, the less a session tells.
+
+The module is built from [`private-credit/agent`](../private-credit/agent) and its hash is recorded there:
+`build-wasm.sh` checks that the sources give the same file.
+
 ## Tenny
 
 Tenny, the agent of Mortise, opens and seals Bellwether speed tests, maps every day which rights to change
@@ -616,6 +664,10 @@ npm run build
 npm test                     # forks the public RPC
 FORK_RPC=<url> npm test      # or a private RPC
 ```
+
+The credit tests run the pool, its server and the USDG code of Robinhood Chain on a local chain, and play only the model
+provider. They need what [`private-credit`](../private-credit#running) needs; set `CREDIT_STAND=1` to run them, and
+`CREDIT_KILL=1` for the one that kills an agent before and after each of its requests.
 
 The Tenny tests read a Tenny API; set `TENNY_TEST_URL=https://tenny.mortiseagentvault.xyz` to run them.
 

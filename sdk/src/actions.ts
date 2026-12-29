@@ -1,5 +1,5 @@
 import { encodeAbiParameters, keccak256, pad, toHex, type Address, type Hex } from "viem";
-import { external, mortise } from "./addresses.ts";
+import { creditPool, external, mortise } from "./addresses.ts";
 import { callMarket, encodeCallSteps, type CallStep } from "./callAdapter.ts";
 
 /** One step for the Gate: an adapter and its input. */
@@ -377,6 +377,13 @@ export const actions = {
     return { adapter: mortise.aeroLiquidity, data: encodeAbiParameters([{ type: "uint8" }, { type: "bytes" }], [op, args]) };
   },
 
+  /**
+   * Private AI credit: buys a note of the credit pool, closes one at what the pool's server signed is left of it, or
+   * leaves without the server. The credit agent of "@mortiseagentvault/sdk/credit" makes the arguments, and `creditCall`
+   * reads them.
+   */
+  credit: (data: Hex): Action => ({ adapter: mortise.credit, data }),
+
   /** USDG margin in the vault's own Lighter account: deposit (at least Lighter's 1 USDG minimum), withdraw (paid back to
    * the vault), claim a pending balance, or cancel every open order. Amounts in USDG raw units. */
   lighter: (
@@ -534,6 +541,8 @@ export const markets = {
   beefy: (target: Address) => addressMarket(target),
   pendle: (market: Address) => addressMarket(market),
   lighter: () => keccak256(toHex("lighter.usdg")),
+  /** The pool of private AI credit (CreditAdapter). */
+  credit: () => addressMarket(creditPool.address),
   layerZeroRoute: (r: { dstEid: number; to: Hex; minRate: bigint; maxFee: bigint }) =>
     keccak256(encodeAbiParameters([{ type: "uint32" }, { type: "bytes32" }, { type: "uint256" }, { type: "uint256" }], [r.dstEid, r.to, r.minRate, r.maxFee])),
   ccipRoute: (r: { destinationChainSelector: bigint; receiver: Address; token: Address; maxFee: bigint }) =>

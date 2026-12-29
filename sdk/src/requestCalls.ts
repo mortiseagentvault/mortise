@@ -79,7 +79,7 @@ export async function requestMarketId(client: PublicClient, adapter: Address, m:
     case "none":
       return key === "weth" ? markets.weth() : undefined;
     case "fixed":
-      return markets.lighter();
+      return key === "credit" ? markets.credit() : markets.lighter();
     case "pool":
     case "address":
       return word(getAddress(m.a!));

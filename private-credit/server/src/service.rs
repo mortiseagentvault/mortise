@@ -1,13 +1,14 @@
 //! What the server does for an owner, and what it does by itself.
 
 use crate::{
-    chain::{Chain, Sender, closing},
+    chain::{Chain, Sender},
     keys::{Keys, Signed},
     provider::Providers,
     relay::{GIVEN_UP, PLACES},
     store::{Declined, Deposit, Duty, Spend, Stage, Store},
 };
 use anyhow::{Context, Result, ensure};
+use credit_agent::{chain::closing, terms::price};
 use credit_host::{CLOSE, Hash, Pool, Public, REQUEST, Tree, bytes, hex, proves, to_bytes};
 use std::{
     collections::HashMap,
@@ -19,25 +20,6 @@ use tokio::{
     task::{block_in_place, spawn_blocking},
 };
 
-/// Costs are whole cents, so a note's total does not tell which sessions it paid.
-pub const CENT: u64 = 10_000;
-
-/// What a session pays for what its calls cost: that and `fee` percent of it, in whole cents, rounded up.
-pub fn price(usage: u64, fee: u64) -> u64 {
-    usage.saturating_mul(100 + fee).div_ceil(100).div_ceil(CENT).saturating_mul(CENT)
-}
-
-/// The most a session's calls may cost for its price to stay within the cap.
-pub fn allowance(cap: u64, fee: u64) -> u64 {
-    cap * 100 / (100 + fee) / CENT * CENT
-}
-
-/// Whether sessions can be charged at a pool's cap and a fee. A cost is whole cents, so the cap must be too.
-pub fn chargeable(cap: u64, fee: u64) -> Result<()> {
-    ensure!(fee <= 100, "a fee of {fee} percent is more than what is spent");
-    ensure!(cap.is_multiple_of(CENT) && allowance(cap, fee) > 0, "the pool's cap of {cap} is no whole number of cents");
-    Ok(())
-}
 /// No secret is taken once the chain was last read this many seconds ago.
 const STALE: u64 = 60;
 /// Events are read again this many blocks back, in case the chain's last blocks changed.

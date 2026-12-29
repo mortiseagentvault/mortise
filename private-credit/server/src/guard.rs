@@ -1,8 +1,8 @@
 //! Keeps calls that sexualize children from the models that would answer them. The words it goes by are the operator's,
 //! in a file of the server.
 
-use crate::config::private;
 use anyhow::{Context, Result, ensure};
+use credit_agent::native::private;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{fs, path::Path};

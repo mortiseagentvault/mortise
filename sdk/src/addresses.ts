@@ -88,7 +88,22 @@ export const mortise = {
   agentLeasesV2: "0xbA4441168557a3feA0897b897A00A8F0333791C8",
   callAdaptersV2: "0xaeBed45522ed82333Def55E4eB530948039391F5",
   lockV2CheckV2: "0x7E10Eb55c35FA565A0aDE2F0D88592358e9E9ecc",
+  credit: "0xCb8Edf7506D51c80A49F55738EeE19c44f37c245",
 } as const satisfies Record<string, Address>;
+
+/** The pool of private AI credit that the adapter `credit` buys from, its server, and the terms both hold to. */
+export const creditPool = {
+  address: "0xBf9D8893432b55744c4B5bd6447C76D421b7B8e7",
+  server: "https://credit.mortiseagentvault.xyz",
+  /** The pool's own block, where its deposits start. */
+  fromBlock: 148319439,
+  /** What one session may cost at most, and what one purchase holds at least, in USDG's smallest unit. */
+  cap: 2_000_000n,
+  /** What one purchase holds at most. */
+  limit: 25_000_000n,
+  /** Percent the server adds to what a session's calls cost. */
+  fee: 6,
+} as const;
 
 /** The block of the first Mortise deployment transaction, where log queries can start. */
 export const deployBlock = 127492191n;

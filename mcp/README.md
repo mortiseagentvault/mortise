@@ -30,6 +30,12 @@ runs a vault of its own guarded by a human's wallet. See [Setup with MORTISE_HOM
 | `mortise_creator_fees` | For a Pons v3 launch: what waits for the vault in the Pons fee escrow, the claim adapter, and the call steps that claim every credit; with the keeper's split shares, the claims and the moves to each sub-vault, ready for `mortise_execute` |
 | `mortise_lease` | With an agent lease: until when the owner renewed it, whether the Gate still names it, whether the agent can act now |
 | `mortise_request_change` | A link for the owner, signed with the agent's key, asking for adapters, markets, caps and price floors (agents with a wallet key in an owner's vault) |
+| `mortise_credit_status` | The vault's private AI credit and until when it is good, the models and what they cost at most, and what the owner still has to allow |
+| `mortise_credit_buy` | Buys 2 to 25 USDG of credit from the vault, within the owner's cap |
+| `mortise_credit_ask` | Asks a model on the credit and returns its answer |
+| `mortise_credit_session` | A session for another program: the base URL of a chat completions API and a file with its key |
+| `mortise_credit_close` | Brings back to the vault what was not spent |
+| `mortise_credit_escape` | Brings it back without the credit server, after 7 days |
 | `mortise_tenny_status` | What Tenny, the agent of Mortise, reads from the chain now: the Bellwether signal, the ladder, its own vault, lease and gas, and its latest report |
 | `mortise_tenny_report` | Tenny's daily report for one UTC day, or the days that have one |
 | `mortise_exposure_map` | The quantum exposure map of Robinhood Chain: rights to own or upgrade contracts by the kind of key behind them, totals only, or the days that have a map |
@@ -69,6 +75,33 @@ them. `MORTISE_TENNY_URL` points them at another Tenny API.
 
 The server needs Node.js 20 or later. It is published as one bundled file with no runtime dependencies;
 the licenses of the bundled code are in `dist/THIRD_PARTY_NOTICES.txt`.
+
+### Private AI credit
+
+The agent asks language models and its vault pays in USDG, while the model server cannot tell which vault pays
+([how it works](../private-credit)). Nothing has to be compiled: the agent that holds the credit and makes its
+proofs is a WebAssembly module in this package, run in a thread of its own.
+
+1. The owner allows it once: `mortise_request_change` with
+   `{"adapter": "credit", "caps": [{"token": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "amount": "25", "days": 30}]}`
+   makes one link for the adapter, its market and the cap. A new vault can have it from the start, as the adapter of
+   `mortise_request_vault`.
+2. `mortise_credit_buy` buys credit. It is good about 17 minutes later, once the purchase is final on Ethereum.
+3. `mortise_credit_ask` asks a model. The first question of an hour opens a session, which takes some seconds of proving.
+4. `mortise_credit_close` brings back what is left.
+
+Credit is good for sessions for about 23 days and has to be closed within 30. This server does that: when it starts,
+and every six hours while it runs, it closes credit that no session can use any more, in a transaction of the agent's.
+In the last three days it leaves without the credit server if that one does not agree. So let it run for a few hours in
+the week before the 30 days are over, and if it could not close the credit then, once more in the last three days;
+`mortise_credit_status` says what went wrong. When the vault no longer lets the agent send it, the status names the file
+with the call for the owner to make. A close names the purchase it closes: leave some hours between the last question and
+it, as this server does.
+
+The seed and the state of the credit are kept in `MORTISE_CREDIT_DIR`, or in `credit` under `MORTISE_HOME`, readable by
+their user only. `mortise_credit_status` names the two files to back up; from the seed alone the credit is found again.
+Several MCP clients on one machine may share
+the folder: they work on the credit one at a time.
 
 ## Setup with MORTISE_HOME
 
@@ -161,6 +194,7 @@ from the agent's key, work and owner tools alike, waits its turn, so two never p
 | `MORTISE_LEASE` | An agent lease whose operator the key is (optional): the agent acts through the lease |
 | `MORTISE_OWNER_TOOLS` | `off` leaves the owner tools of a self-run vault out (optional) |
 | `MORTISE_X402_KEY_DIR` | Where one-time x402 payer keys are kept, mode 700, on Linux or macOS (optional; needed for `payer: "key"`). Back it up: a payment the seller did not collect comes back only with its key. After restoring a backup, wait a day before paying or refunding from the restored keys, so no payment newer than the backup is still open |
+| `MORTISE_CREDIT_DIR` | Where private AI credit is kept, mode 700 (optional; `MORTISE_HOME` keeps it in its `credit` folder, and without either the credit tools are left out). Back it up |
 
 ### An agent on a lease
 
