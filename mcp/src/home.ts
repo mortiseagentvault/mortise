@@ -133,15 +133,21 @@ function readKey(home: string): Hex | undefined {
   return hex;
 }
 
+/** What the work tools take from MORTISE_HOME, whichever way the vault came to be: the agent's key and its credit. */
+const workEnv = (env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv => ({
+  ...env,
+  MORTISE_CREDIT_DIR: env.MORTISE_CREDIT_DIR ?? homeFiles(home).credit,
+  MORTISE_AGENT_KEY_FILE: homeFiles(home).key,
+});
+
 /** The environment the work tools start from, when home.json names a vault; else undefined (setup mode). */
 export function homeWorkEnv(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; human?: Address } | undefined {
   const home = env.MORTISE_HOME!;
   ensureHome(home);
   const s = readState(home);
-  const kept = { ...env, MORTISE_CREDIT_DIR: env.MORTISE_CREDIT_DIR ?? homeFiles(home).credit, MORTISE_AGENT_KEY_FILE: homeFiles(home).key };
-  if (s.mode === "self") return { env: { ...kept, MORTISE_VAULT: s.vault }, human: s.human };
+  if (s.mode === "self") return { env: { ...workEnv(env, home), MORTISE_VAULT: s.vault }, human: s.human };
   if (!s.vault || !s.lease) return undefined;
-  return { env: { ...kept, MORTISE_VAULT: s.vault, MORTISE_LEASE: s.lease } };
+  return { env: { ...workEnv(env, home), MORTISE_VAULT: s.vault, MORTISE_LEASE: s.lease } };
 }
 
 /** Whether the owner's tools are on: MORTISE_OWNER_TOOLS=off keeps an agent that only works from ever using the root. */
@@ -261,7 +267,7 @@ export function createSetupServer(env: NodeJS.ProcessEnv, rpcUrl: string, hide: 
           };
         }
         const chosen = pick[0]!;
-        const work = { ...env, MORTISE_VAULT: chosen.vault, MORTISE_LEASE: chosen.lease, MORTISE_AGENT_KEY_FILE: homeFiles(home).key };
+        const work = { ...workEnv(env, home), MORTISE_VAULT: chosen.vault, MORTISE_LEASE: chosen.lease };
         // Checks the key against the vault's root and guardians, and the lease against the key, before anything is kept.
         const connection = await connect(configFromEnv(work));
         addWorkTools(server, connection, hide);
@@ -398,8 +404,7 @@ export function createSetupServer(env: NodeJS.ProcessEnv, rpcUrl: string, hide: 
           await runRoot({ client, wallet, vault } as never, o, lockV2Timelock.install(input.timelockDays * 86_400, [human]));
         }
         const agentUntil = Number(await client.readContract({ address: mortise.gate, abi: gateAbi, functionName: "agentUntil", args: [vault, work.address] }));
-        const env2 = { ...env, MORTISE_VAULT: vault, MORTISE_AGENT_KEY_FILE: homeFiles(home).key };
-        const connection = await connect(configFromEnv(env2));
+        const connection = await connect(configFromEnv({ ...workEnv(env, home), MORTISE_VAULT: vault }));
         addWorkTools(server, connection, hide, { selfRun: true });
         if (ownerToolsOn(env)) addOwnerTools(server, connection, home, human, hide);
         switched = true;

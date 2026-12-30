@@ -280,7 +280,7 @@ agent's limits and simulates every action before it sends it.
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp@1.3.0"],
+      "args": ["-y", "@mortiseagentvault/mcp@1.4.0"],
       "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }
@@ -291,6 +291,10 @@ For work where no owner is at hand to sign, an agent can create and run its own 
 human's wallet is the guardian, the pause watcher and the one destination for funds, and a timelock makes every
 change that widens the agent's room wait longer than the guardian's recovery. See
 [Self-run vaults](https://docs.mortiseagentvault.xyz/agents/self-run/).
+
+Either agent can pay for its own language models from the vault. The server's credit tools buy
+[private AI credit](mcp/README.md#private-ai-credit) within the vault's cap, ask a model, open a session for another
+program, and bring back what is left.
 
 To run the agent with a post-quantum key, make its keys on the machine it runs on:
 
@@ -316,8 +320,8 @@ npm install @mortiseagentvault/sdk viem
 
 | Package | For |
 |---|---|
-| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; vaults born locked with HSS signing from a backup phrase, gas tanks and quantum agents; Lock v2 vaults with HSS, SLH-DSA or both, their key changes and their v2 tanks; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, call adapters for protocol keepers and Pons v3 creator fee vaults, simulation and execution |
-| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that sets an agent up by itself (its key, a signed vault request, the vault found, or a self-run vault with owner tools under a timelock), reads the agent's limits and the vault, Lock v2 schemes and pending key changes included, simulates actions and sends them through the Gate, asks the owner for more with a signed link, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent |
+| [`@mortiseagentvault/sdk`](sdk/README.md) | Owners and developers: user operations for the root (one key, several keys or a passkey), vault creation, the Gate, the timelock, sub-vaults, recovery and deposits; vaults born locked with HSS signing from a backup phrase, gas tanks and quantum agents; Lock v2 vaults with HSS, SLH-DSA or both, their key changes and their v2 tanks; agent actions and market ids for every adapter, x402 payments through the escrow, the circuit breaker and the compound module, call adapters for protocol keepers and Pons v3 creator fee vaults, private AI credit, simulation and execution |
+| [`@mortiseagentvault/mcp`](mcp/README.md) | AI agents: an MCP server that sets an agent up by itself (its key, a signed vault request, the vault found, or a self-run vault with owner tools under a timelock), reads the agent's limits and the vault, Lock v2 schemes and pending key changes included, simulates actions and sends them through the Gate, asks the owner for more with a signed link, and pays x402 resources from the vault, as an ECDSA agent or as a quantum agent. It also buys private AI credit from the vault and asks models with it |
 
 Both packages are published as bundles with no runtime dependencies. Root user operations go through an
 ERC-4337 bundler for EntryPoint v0.7 (Alchemy's serves Robinhood Chain) or straight to the EntryPoint from an

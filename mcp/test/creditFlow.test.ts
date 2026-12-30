@@ -67,11 +67,11 @@ function named(from: string, to: string, server: string, adapter: Address, block
 }
 const balance = (who = vault) => f.client.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [who] });
 /** USDG keeps its balances at slot 1. */
-const fund = (amount: bigint) =>
-  f.test.setStorageAt({ address: USDG, index: keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [vault, 1n])), value: pad(toHex(amount)) });
-async function start(extra: Record<string, string> = {}) {
+const fund = (amount: bigint, who = vault) =>
+  f.test.setStorageAt({ address: USDG, index: keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [who, 1n])), value: pad(toHex(amount)) });
+async function start(settings = env) {
   const c = new Client({ name: "credit-flow", version: "0" });
-  await c.connect(new StdioClientTransport({ command: process.execPath, args: [join(dir, "mcp", "main.js")], env: { ...env, ...extra }, stderr: "inherit" }));
+  await c.connect(new StdioClientTransport({ command: process.execPath, args: [join(dir, "mcp", "main.js")], env: settings, stderr: "inherit" }));
   open.push(c);
   return async (name: string, args: Record<string, unknown> = {}) => {
     const r = (await c.callTool({ name, arguments: args }, undefined, { timeout: 120_000 })) as { content: { text: string }[]; isError?: boolean };
@@ -102,6 +102,16 @@ async function buy(call: Call, amount = "5000000") {
   // The server looks at the chain every two seconds.
   await new Promise((r) => setTimeout(r, 5_000));
   assert.equal((await state(call)).credit.at(-1)!.state, "good for sessions");
+}
+/** Closes, which the server signs once it knows what the session's calls cost, and tells what came back. */
+async function close(call: Call) {
+  let closed = await call("mortise_credit_close");
+  for (let tries = 0; closed.error || closed.value.status === "pending"; tries++) {
+    assert.ok(tries < 200 && (!closed.error || /not settled yet/.test(closed.text)), closed.text);
+    await new Promise((r) => setTimeout(r, 3_000));
+    closed = await call("mortise_credit_close");
+  }
+  return Number(closed.value.backUsd);
 }
 const free = () =>
   new Promise<number>((resolve) => {
@@ -219,19 +229,35 @@ test("the owner approves one link, and the agent buys, asks and closes through i
   const { choices, usage } = JSON.parse(told);
   console.log(`${models[1]} answered ${JSON.stringify(choices[0].message.content)} for ${usage?.cost ?? "an untold number of"} USD, asked by another program in the same session`);
 
-  let closed = await call("mortise_credit_close");
-  for (let tries = 0; closed.error || closed.value.status === "pending"; tries++) {
-    // The server asks the provider what a call cost before it signs.
-    assert.ok(tries < 200 && (!closed.error || /not settled yet/.test(closed.text)), closed.text);
-    await new Promise((r) => setTimeout(r, 3_000));
-    closed = await call("mortise_credit_close");
-  }
-  const back = Number(closed.value.backUsd);
-  assert.ok(back < 5 && back >= 4.9, closed.text);
+  const back = await close(call);
+  assert.ok(back < 5 && back >= 4.9, String(back));
   console.log(`${back} of 5 USDG came back to the vault`);
   assert.equal(await balance(), 15_000_000n + BigInt(Math.round(back * 1e6)));
   assert.deepEqual((await state(call)).credit, []);
   assert.ok(!outputs.join("\n").includes(key) && !outputs.join("\n").includes(operatorKey.slice(2)));
+});
+
+test("an agent makes its own post-quantum vault with credit in it, and pays for a model with no owner at hand", { skip, timeout: 1_200_000 }, async () => {
+  const call = await start({ PATH: env.PATH!, MORTISE_RPC_URL_FILE: env.MORTISE_RPC_URL_FILE!, MORTISE_HOME: join(dir, "home") });
+  const { agent } = (await call("mortise_setup_keys")).value;
+  await f.test.setBalance({ address: agent, value: parseEther("1") });
+  // The gas tank does not pay in the last minutes of a UTC day.
+  const left = DAY - (Number((await f.client.getBlock()).timestamp) % DAY);
+  if (left < 1_800) await f.test.increaseTime({ seconds: left + 60 });
+  const plugs = [{ adapter: "credit", caps: [{ token: USDG, amount: "25", days: 30 }] }];
+  const made = await call("mortise_create_vault", { human: f.accounts[5]!.address, plugs, confirm: true });
+  assert.equal(made.error, false, made.text);
+  const own: Address = made.value.vault;
+  assert.deepEqual((await state(call)).mayBuy, { capLeftUsd: "25" });
+  await fund(5_000_000n, own);
+  await buy(call);
+  let said = await call("mortise_credit_ask", { model: models[1], prompt: "Name one bird. One word.", maxTokens: 1000 });
+  while (said.value?.status === "pending") said = await call("mortise_credit_ask", { id: said.value.id });
+  assert.ok(said.value?.answer, said.text);
+  const back = await close(call);
+  console.log(`${models[1]} answered ${JSON.stringify(said.value.answer)} to an agent that runs its own vault; ${back} of 5 USDG came back`);
+  assert.ok(back < 5 && back >= 4.9);
+  assert.equal(await balance(own), BigInt(Math.round(back * 1e6)));
 });
 
 test("an agent whose lease ran out hands its owner the call that closes", { skip, timeout: 600_000 }, async () => {
@@ -265,7 +291,7 @@ test("the agent leaves without the credit server", { skip, timeout: 600_000 }, a
   // After the pool's window anyone may send the last step.
   await f.test.increaseTime({ seconds: 7 * DAY + 60 });
   await f.test.mine({ blocks: 1 });
-  const hash = await f.wallets[1]!.writeContract({ address: pool, abi: poolAbi, functionName: "finish", args: [2n] });
+  const hash = await f.wallets[1]!.writeContract({ address: pool, abi: poolAbi, functionName: "finish", args: [3n] });
   assert.equal((await f.client.waitForTransactionReceipt({ hash })).status, "success");
   assert.equal((await balance()) - before, 2_000_000n);
 });

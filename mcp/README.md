@@ -85,7 +85,8 @@ proofs is a WebAssembly module in this package, run in a thread of its own.
 1. The owner allows it once: `mortise_request_change` with
    `{"adapter": "credit", "caps": [{"token": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "amount": "25", "days": 30}]}`
    makes one link for the adapter, its market and the cap. A new vault can have it from the start, as the adapter of
-   `mortise_request_vault`.
+   `mortise_request_vault`. An agent that runs its own vault gives it the same plug in
+   `mortise_create_vault`, or later in `mortise_plug`, which waits for the timelock.
 2. `mortise_credit_buy` buys credit. It is good about 17 minutes later, once the purchase is final on Ethereum.
 3. `mortise_credit_ask` asks a model. The first question of an hour opens a session, which takes some seconds of proving.
 4. `mortise_credit_close` brings back what is left.
@@ -110,7 +111,7 @@ the folder: they work on the credit one at a time.
   "mcpServers": {
     "mortise": {
       "command": "npx",
-      "args": ["-y", "@mortiseagentvault/mcp@1.3.0"],
+      "args": ["-y", "@mortiseagentvault/mcp@1.4.0"],
       "env": { "MORTISE_HOME": "/home/you/.mortise" }
     }
   }
